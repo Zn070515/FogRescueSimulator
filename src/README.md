@@ -2,7 +2,7 @@
 
 规划模块（见 `docs/07_STACK_AND_ADR.md`）：
 
-- `core/`（`sim_core`）：时钟、世界状态、事件、命名随机流 —— 当前仅有 `version` 占位与构建链 smoke test。
+- `core/`（`fogrescue_core`）：W1 已实现仿真时钟（`time`）、事件调度（`event_scheduler`）、延迟队列（`delay_queue`）、命名随机流与高斯指令扰动（`random`）、世界快照与会话复位（`world` / `session`）；渲染、观测、算法运行时与车辆模型尚未实现。
 - 后续按依赖逐步加入：`world/`、`mission/`、`vehicle_interface/`、`observation/`、`renderer/`、`runtime/`、`workbench/`、`cli/`。
 
 约束：`sim_core` 不依赖 GPU、UI、推理后端；渲染与算法不得直接推进或修改世界状态。

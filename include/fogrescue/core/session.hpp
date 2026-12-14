@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+#include "fogrescue/core/event_scheduler.hpp"
+#include "fogrescue/core/random.hpp"
+#include "fogrescue/core/time.hpp"
+#include "fogrescue/core/world.hpp"
+
+namespace fogrescue::core {
+
+struct SessionConfig
+{
+    DurationNs physics_step_ns = kDefaultPhysicsStepNs;
+    std::uint64_t master_seed = 0;
+    std::size_t max_events_per_instant = 1024;
+};
+
+/// Owns the simulation clock, event scheduler, named RNG registry and
+/// authoritative world snapshot for one run session.
+class SimulationSession
+{
+   public:
+    explicit SimulationSession(SessionConfig config = {});
+
+    auto config() const noexcept -> const SessionConfig&;
+    auto now_ns() const noexcept -> TimeNs;
+    auto generation() const noexcept -> std::uint64_t;
+
+    auto clock() noexcept -> SimClock&;
+    auto clock() const noexcept -> const SimClock&;
+    auto scheduler() noexcept -> EventScheduler&;
+    auto scheduler() const noexcept -> const EventScheduler&;
+
+    /// Returns the named RNG stream owned by this session.
+    auto random_stream(std::string_view name) -> RandomStream&;
+
+    void pause() noexcept;
+    void resume() noexcept;
+    auto is_paused() const noexcept -> bool;
+
+    /// Advances one fixed physics step unless paused, committing a new immutable snapshot.
+    auto step_physics() -> bool;
+
+    /// Processes scheduler events due at the current simulation time.
+    auto process_due_events() -> EventScheduler::ProcessStats;
+
+    /// Latest committed immutable world snapshot (never null).
+    auto current_snapshot() const noexcept -> WorldSnapshot;
+
+    /// Rejects results/commands produced in a previous session generation.
+    auto accepts_generation(std::uint64_t generation) const noexcept -> bool;
+
+    /// Starts a new session generation: clock to start_ns, scheduler and RNG streams
+    /// cleared, world snapshot/revision reset, unpaused. Returns the new generation.
+    auto reset(TimeNs start_ns = 0) -> std::uint64_t;
+
+   private:
+    void publish_snapshot();
+
+    SessionConfig config_;
+    SimClock clock_;
+    EventScheduler scheduler_;
+    RngRegistry rng_;
+    std::uint64_t generation_ = 1;
+    std::uint64_t revision_ = 0;
+    WorldState state_;
+    WorldSnapshot snapshot_;
+};
+
+}  // namespace fogrescue::core

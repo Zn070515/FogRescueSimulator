@@ -1,0 +1,122 @@
+#include "fogrescue/core/session.hpp"
+
+#include <memory>
+
+namespace fogrescue::core {
+
+SimulationSession::SimulationSession(SessionConfig config)
+    : config_(config), clock_(config.physics_step_ns), rng_(config.master_seed, 1)
+{
+    state_.simulation_time_ns = clock_.now_ns();
+    state_.revision = 0;
+    state_.session_generation = generation_;
+    state_.competition.session_generation = generation_;
+    publish_snapshot();
+}
+
+auto SimulationSession::config() const noexcept -> const SessionConfig&
+{
+    return config_;
+}
+
+auto SimulationSession::now_ns() const noexcept -> TimeNs
+{
+    return clock_.now_ns();
+}
+
+auto SimulationSession::generation() const noexcept -> std::uint64_t
+{
+    return generation_;
+}
+
+auto SimulationSession::clock() noexcept -> SimClock&
+{
+    return clock_;
+}
+
+auto SimulationSession::clock() const noexcept -> const SimClock&
+{
+    return clock_;
+}
+
+auto SimulationSession::scheduler() noexcept -> EventScheduler&
+{
+    return scheduler_;
+}
+
+auto SimulationSession::scheduler() const noexcept -> const EventScheduler&
+{
+    return scheduler_;
+}
+
+auto SimulationSession::random_stream(std::string_view name) -> RandomStream&
+{
+    return rng_.random_stream(name);
+}
+
+void SimulationSession::pause() noexcept
+{
+    clock_.pause();
+}
+
+void SimulationSession::resume() noexcept
+{
+    clock_.resume();
+}
+
+auto SimulationSession::is_paused() const noexcept -> bool
+{
+    return clock_.is_paused();
+}
+
+auto SimulationSession::step_physics() -> bool
+{
+    if (!clock_.step()) {
+        return false;
+    }
+    ++revision_;
+    state_.simulation_time_ns = clock_.now_ns();
+    state_.revision = revision_;
+    state_.session_generation = generation_;
+    state_.competition.session_generation = generation_;
+    publish_snapshot();
+    return true;
+}
+
+auto SimulationSession::process_due_events() -> EventScheduler::ProcessStats
+{
+    return scheduler_.process_due(clock_.now_ns(), config_.max_events_per_instant);
+}
+
+auto SimulationSession::current_snapshot() const noexcept -> WorldSnapshot
+{
+    return snapshot_;
+}
+
+auto SimulationSession::accepts_generation(std::uint64_t generation) const noexcept -> bool
+{
+    return generation == generation_;
+}
+
+auto SimulationSession::reset(TimeNs start_ns) -> std::uint64_t
+{
+    ++generation_;
+    clock_.reset(start_ns);
+    scheduler_.clear();
+    rng_.reset();
+    revision_ = 0;
+    state_ = WorldState{};
+    state_.simulation_time_ns = start_ns;
+    state_.revision = 0;
+    state_.session_generation = generation_;
+    state_.competition.session_generation = generation_;
+    publish_snapshot();
+    return generation_;
+}
+
+void SimulationSession::publish_snapshot()
+{
+    snapshot_ = std::make_shared<const WorldState>(state_);
+}
+
+}  // namespace fogrescue::core

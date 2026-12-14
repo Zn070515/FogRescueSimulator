@@ -1,4 +1,8 @@
 add_library(fogrescue_core STATIC
+    event_scheduler.cpp
+    random.cpp
+    session.cpp
+    time.cpp
     version.cpp
 )
 add_library(FogRescue::Core ALIAS fogrescue_core)

@@ -28,6 +28,7 @@
 - [`reports/toolchain-probe.txt`](reports/toolchain-probe.txt) — 本机 Windows 工具链探测原始输出（`tools/probe_toolchain.ps1` 生成）
 - [`reports/2026-12-14-baseline-build.md`](reports/2026-12-14-baseline-build.md) — W0 目录规范化与 Windows 构建链验证记录
 - [`reports/2026-12-14-wsl-linux-build.md`](reports/2026-12-14-wsl-linux-build.md) — uv 环境与 WSL Ubuntu-24.04 下 Linux Debug/Release 构建验证记录
+- [`reports/2026-12-14-w1-core.md`](reports/2026-12-14-w1-core.md) — W1 仿真核心初版（时钟/事件/延迟/随机流/扰动/会话）与 A02/A03/A04/A09 部分验证记录
 
 ## 基线与资料
 
