@@ -29,10 +29,13 @@ class DynamicAlgorithm : public IAlgorithm
     /// initialized, and atomically replaces the previous plugin (shutting the old
     /// one down). Returns false and keeps the current plugin untouched if loading,
     /// ABI validation or initialization of the new library fails.
-    /// Call only while the runtime is idle/paused (e.g. between step_physics calls).
+    /// Thread-safe with respect to on_step calls from an async worker: reload waits
+    /// for any in-flight plugin call and never unloads a library in use. For runtime
+    /// determinism, callers should still pause the runtime before reloading.
     auto reload(std::filesystem::path const& library_path) -> bool;
 
-    auto library_path() const -> std::filesystem::path const&;
+    /// Returns a copy of the current library path (safe under concurrent reload).
+    auto library_path() const -> std::filesystem::path;
 
    private:
     struct Impl;

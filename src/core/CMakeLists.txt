@@ -20,6 +20,7 @@ add_library(fogrescue_core STATIC
     session.cpp
     time.cpp
     vehicle.cpp
+    vehicle_camera.cpp
     version.cpp
     workbench.cpp
 )

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "fogrescue/core/command_channel.hpp"
+#include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/observation_pipeline.hpp"
 #include "fogrescue/core/scene.hpp"
@@ -93,6 +94,7 @@ struct RuntimeEventCallbacks
     std::function<void(AlgorithmTimingRecord const&)> on_algorithm_timing;
     std::function<void(AppliedCommand const&)> on_effective_command;
     std::function<void(std::string const&)> on_error;
+    std::function<void(MissionEvent const&)> on_mission_event;
 };
 
 struct RuntimeConfig
@@ -105,6 +107,9 @@ struct RuntimeConfig
     /// default origin pose unchanged. TestPoseProvider/TestVehicleStub report
     /// is_calibrated() == false and must not be treated as real vehicle dynamics.
     IVehicleModel* vehicle = nullptr;
+    /// Optional versioned experimental mission rules driven by the authoritative
+    /// world update transaction (events recorded in VirtualState).
+    std::optional<MissionDefinition> mission;
     RuntimeHistoryConfig history{};
 };
 
@@ -139,6 +144,8 @@ class SimulationRuntime
     auto vehicle_model() const noexcept -> IVehicleModel const*;
     auto vehicle_calibrated() const noexcept -> bool;
     auto active_vehicle_command() const noexcept -> std::optional<AppliedCommand> const&;
+    auto mission_engine() const noexcept -> MissionEngine const*;
+    auto mission_events_recorded() const noexcept -> std::uint64_t;
 
     auto is_healthy() const noexcept -> bool;
     auto error_count() const noexcept -> std::size_t;
@@ -206,6 +213,7 @@ class SimulationRuntime
     IAlgorithm* algorithm_ = nullptr;
     IVehicleModel* vehicle_ = nullptr;
     std::optional<AppliedCommand> active_vehicle_command_;
+    std::unique_ptr<MissionEngine> mission_engine_;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;

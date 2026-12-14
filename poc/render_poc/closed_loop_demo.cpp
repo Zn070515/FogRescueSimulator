@@ -5,6 +5,7 @@
 //
 // Usage: fogrescue_closed_loop_demo <scene_json> <qr_png> <out_dir> <window_w> <window_h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17,15 +18,20 @@
 #include <vector>
 
 #include "fogrescue/algorithms/demo_vision.hpp"
+#include "fogrescue/core/camera.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/runtime.hpp"
 #include "fogrescue/core/scene.hpp"
+#include "fogrescue/core/vehicle.hpp"
+#include "fogrescue/core/vehicle_camera.hpp"
 #include "raylib.h"
 #include "raymath.h"
 
 namespace {
 
 using fogrescue::algorithms::DemoVisionAlgorithm;
+using fogrescue::core::camera_pose_from_vehicle_pose;
+using fogrescue::core::CameraPose;
 using fogrescue::core::CommandNoiseConfig;
 using fogrescue::core::DurationNs;
 using fogrescue::core::EntityDefinition;
@@ -36,18 +42,20 @@ using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::load_scene_from_file;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
+using fogrescue::core::Pose2D;
 using fogrescue::core::RuntimeConfig;
 using fogrescue::core::SceneDefinition;
 using fogrescue::core::SceneLoadError;
 using fogrescue::core::SimulationRuntime;
+using fogrescue::core::TestVehicleStub;
+using fogrescue::core::TestVehicleStubConfig;
 using fogrescue::core::TimeNs;
 using fogrescue::core::Vec3;
+using fogrescue::core::VehicleCameraMount;
 
 constexpr int kOutputWidth = 720;
 constexpr int kOutputHeight = 540;
 constexpr float kFovYDeg = 60.0f;
-const Vec3 kFrontPos{0.15, 1.2, 0.85};
-const Vec3 kFrontTarget{2.0, 1.2, 0.42};
 
 Vector3 to_render(Vec3 world)
 {
@@ -64,6 +72,13 @@ Camera3D make_raylib_camera(Vec3 position, Vec3 target)
     cam.fovy = kFovYDeg;
     cam.projection = CAMERA_PERSPECTIVE;
     return cam;
+}
+
+Camera3D make_raylib_camera(CameraPose const& pose)
+{
+    const Vec3 target{pose.position_m.x + pose.forward.x, pose.position_m.y + pose.forward.y,
+                      pose.position_m.z + pose.forward.z};
+    return make_raylib_camera(pose.position_m, target);
 }
 
 Color color_for(EntityKind kind)
@@ -218,6 +233,14 @@ int main(int argc, char** argv)
     runtime_config.command.noise = CommandNoiseConfig{0.05, 0.008726646};
     runtime_config.command.capacity = 64;
 
+    // Demo-only uncalibrated vehicle stub: camera follows its authoritative pose.
+    // This is NOT a real vehicle dynamics model or calibrated trajectory.
+    TestVehicleStubConfig vehicle_config;
+    vehicle_config.test_speed_scale = 1.0;
+    TestVehicleStub vehicle(vehicle_config, Pose2D{0.15, 1.2, 0.0});
+    runtime_config.vehicle = &vehicle;
+    VehicleCameraMount camera_mount;  // defaults reproduce the original front camera
+
     DemoVisionAlgorithm algorithm;
     SimulationRuntime runtime(runtime_config, algorithm);
 
@@ -250,21 +273,28 @@ int main(int argc, char** argv)
     sign_model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = qr_texture;
 
     RenderTexture2D target = LoadRenderTexture(kOutputWidth, kOutputHeight);
-    const Camera3D front_cam = make_raylib_camera(kFrontPos, kFrontTarget);
 
     constexpr DurationNs capture_interval_ns = 20'000'000;  // 50 Hz
     constexpr TimeNs capture_stop_ns = 200'000'000;
     constexpr int total_steps = 120;  // 300 ms at 2.5 ms steps
     std::uint64_t frames_rendered = 0;
     std::uint64_t submit_rejected = 0;
+    std::vector<std::array<double, 8>> pose_trace;
 
     auto capture_and_submit = [&]() {
         ++frames_rendered;
         char name[64] = {};
         std::snprintf(name, sizeof(name), "frame_%04llu.png",
                       static_cast<unsigned long long>(frames_rendered));
-        Frame frame = capture_frame(target, front_cam, *scene, sign_model, frames_rendered,
-                                    runtime.generation(), runtime.now_ns(), out_dir / name);
+        const Pose2D pose = runtime.current_snapshot()->physical.vehicle_pose;
+        const CameraPose camera_pose = camera_pose_from_vehicle_pose(pose, camera_mount);
+        pose_trace.push_back(std::array<double, 8>{
+            static_cast<double>(frames_rendered), static_cast<double>(runtime.now_ns()), pose.x_m,
+            pose.y_m, pose.yaw_rad, camera_pose.position_m.x, camera_pose.position_m.y,
+            camera_pose.position_m.z});
+        Frame frame =
+            capture_frame(target, make_raylib_camera(camera_pose), *scene, sign_model,
+                          frames_rendered, runtime.generation(), runtime.now_ns(), out_dir / name);
         if (runtime.submit_frame(frame) != FrameSubmissionResult::kAccepted) {
             ++submit_rejected;
         }
@@ -279,7 +309,18 @@ int main(int argc, char** argv)
         }
     }
 
-    // Persist command provenance CSV and algorithm debug output.
+    // Persist vehicle/camera pose trace, command provenance CSV and debug output.
+    {
+        std::ofstream pose_csv(out_dir / "pose_trace.csv");
+        pose_csv << "frame_id,time_ns,vehicle_x_m,vehicle_y_m,vehicle_yaw_rad,camera_x_m,"
+                    "camera_y_m,camera_z_m\n";
+        pose_csv << std::setprecision(9);
+        for (auto const& row : pose_trace) {
+            pose_csv << row[0] << ',' << static_cast<long long>(row[1]) << ',' << row[2] << ','
+                     << row[3] << ',' << row[4] << ',' << row[5] << ',' << row[6] << ',' << row[7]
+                     << '\n';
+        }
+    }
     {
         std::ofstream csv(out_dir / "commands.csv");
         csv << "command_sequence,session_generation,steering_kind,issued_time_ns,"
@@ -312,15 +353,21 @@ int main(int argc, char** argv)
         }
     }
 
+    const Pose2D final_pose = runtime.current_snapshot()->physical.vehicle_pose;
     std::printf(
         "closed_loop scene=%s window=%dx%d frames_rendered=%llu submit_rejected=%llu "
         "observations_delivered=%zu debug_outputs=%zu commands_submitted=%llu "
-        "commands_effective=%zu errors=%zu healthy=%d\n",
+        "commands_effective=%zu errors=%zu healthy=%d vehicle_model=%s calibrated=%d "
+        "final_pose=(%.4f,%.4f,%.4f)\n",
         scene->id.c_str(), window_w, window_h, static_cast<unsigned long long>(frames_rendered),
         static_cast<unsigned long long>(submit_rejected), runtime.delivered_observations().size(),
         runtime.debug_outputs().size(),
         static_cast<unsigned long long>(runtime.submitted_command_count()),
-        runtime.effective_commands().size(), runtime.error_count(), runtime.is_healthy() ? 1 : 0);
+        runtime.effective_commands().size(), runtime.error_count(), runtime.is_healthy() ? 1 : 0,
+        runtime.vehicle_model() != nullptr
+            ? std::string(runtime.vehicle_model()->model_id()).c_str()
+            : "none",
+        runtime.vehicle_calibrated() ? 1 : 0, final_pose.x_m, final_pose.y_m, final_pose.yaw_rad);
     for (auto const& cmd : runtime.effective_commands()) {
         std::printf(
             "cmd seq=%llu gen=%llu kind=%s issued=%lld target=%lld actual=%lld orig_v=%.4f "

@@ -1,9 +1,11 @@
 // W3 external algorithm loading: C ABI shared-library plugin loading, runtime
 // integration, atomic hot reload and failure-safe fallback.
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.hpp"
@@ -177,6 +179,36 @@ int main()
             FOGRE_CHECK(runtime.error_count() == 0);
         }
         // Runtime destroyed: DynamicAlgorithm shut down and library unloaded cleanly.
+    }
+
+    // Concurrent on_step calls from an async worker and hot reload must not
+    // race library unloading or use freed plugin state.
+    {
+        DynamicAlgorithm algorithm(kPluginAPath);
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+        ObservationBundle bundle;
+        bundle.session_generation = 1;
+        std::atomic<bool> stop{false};
+        std::atomic<int> failures{0};
+        std::thread worker([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                const auto result = algorithm.on_step(bundle, 123'456);
+                if (result.status != AlgorithmStatus::kOk || !result.command.has_value() ||
+                    !(result.command->speed_mps == 0.4 || result.command->speed_mps == 0.8)) {
+                    failures.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+        for (int i = 0; i < 40; ++i) {
+            const auto& target = (i % 2 == 0) ? kPluginBPath : kPluginAPath;
+            if (!algorithm.reload(target)) {
+                failures.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        stop.store(true, std::memory_order_release);
+        worker.join();
+        FOGRE_CHECK(failures.load() == 0);
+        algorithm.on_shutdown();
     }
 
     return fogrescue::test::summary("test_dynamic_algorithm");

@@ -59,7 +59,7 @@ const char* kValidScene = R"json({
     },
     {
       "id": "qr_sign_1",
-      "layer": "physical",
+      "layer": "virtual",
       "kind": "qr_marker",
       "shape": "box",
       "position_m": [3.4, 0.05, 0.3],
@@ -95,8 +95,12 @@ int main()
         FOGRE_CHECK_NEAR(barrel->extent_y_m, 0.5, 1e-12);
         FOGRE_CHECK_NEAR(barrel->extent_z_m, 0.55, 1e-12);
         FOGRE_CHECK(barrel->collidable);
+        FOGRE_CHECK(barrel->physical_collision());
+        FOGRE_CHECK(barrel->virtual_task_collision());
         FOGRE_CHECK(barrel->visible);
         FOGRE_CHECK(barrel->observation_visible);
+        FOGRE_CHECK(barrel->sensor_visible);
+        FOGRE_CHECK(barrel->distance_sensor_visible());
         FOGRE_CHECK(barrel->label == "real_barrel");
     }
 
@@ -108,16 +112,22 @@ int main()
         FOGRE_CHECK(pedestrian->kind == EntityKind::kVirtualEntity);
         FOGRE_CHECK_NEAR(pedestrian->placement.yaw_rad, 0.0, 1e-12);
         FOGRE_CHECK(!pedestrian->collidable);
+        FOGRE_CHECK(!pedestrian->physical_collision());
+        FOGRE_CHECK(pedestrian->virtual_collidable);
+        FOGRE_CHECK(pedestrian->virtual_task_collision());
         FOGRE_CHECK(pedestrian->visible);
         FOGRE_CHECK(pedestrian->observation_visible);
+        FOGRE_CHECK(pedestrian->vehicle_camera_visible());
+        FOGRE_CHECK(!pedestrian->sensor_visible);
+        FOGRE_CHECK(!pedestrian->distance_sensor_visible());
         FOGRE_CHECK(pedestrian->label.empty());
     }
 
     // Dual-world separation.
     const auto physical = scene.entities_in_layer(WorldLayer::kPhysical);
-    FOGRE_CHECK(physical.size() == 2);
+    FOGRE_CHECK(physical.size() == 1);
     const auto virtual_layer = scene.entities_in_layer(WorldLayer::kVirtual);
-    FOGRE_CHECK(virtual_layer.size() == 1);
+    FOGRE_CHECK(virtual_layer.size() == 2);
     const auto competition_layer = scene.entities_in_layer(WorldLayer::kCompetition);
     FOGRE_CHECK(competition_layer.empty());
     FOGRE_CHECK(scene.find_entity("missing") == nullptr);
@@ -165,6 +175,15 @@ int main()
         "arena": {"width_m": 1, "height_m": 1},
         "entities": [{"layer": "physical", "kind": "road",
           "shape": "box", "position_m": [0,0,0], "extent_m": [1,1,1]}]})"));
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1},
+        "entities": [{"id": "p", "layer": "virtual", "kind": "virtual_entity",
+          "shape": "box", "position_m": [0,0,0], "extent_m": [1,1,1],
+          "collidable": true}]})"));
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1},
+        "entities": [{"id": "q", "layer": "physical", "kind": "qr_marker",
+          "shape": "box", "position_m": [0,0,0], "extent_m": [1,1,1], "label": "x"}]})"));
 
     // The shipped demonstration scene loads and contains both worlds.
     const std::string demo_path =
@@ -179,14 +198,29 @@ int main()
     FOGRE_CHECK(qr != nullptr);
     if (qr != nullptr) {
         FOGRE_CHECK(qr->kind == EntityKind::kQrMarker);
+        FOGRE_CHECK(qr->layer == WorldLayer::kVirtual);
         FOGRE_CHECK(qr->label == "ES1-142-B-P4");
+        FOGRE_CHECK(qr->virtual_task_collision());
+        FOGRE_CHECK(!qr->physical_collision());
+        FOGRE_CHECK(!qr->distance_sensor_visible());
+    }
+    const auto* road = demo.find_entity("road_main");
+    FOGRE_CHECK(road != nullptr);
+    if (road != nullptr) {
+        FOGRE_CHECK(road->layer == WorldLayer::kVirtual);
+        FOGRE_CHECK(!road->physical_collision());
+        FOGRE_CHECK(!road->virtual_collidable);
+        FOGRE_CHECK(!road->distance_sensor_visible());
+        FOGRE_CHECK(road->vehicle_camera_visible());
     }
     const auto* obstacle = demo.find_entity("obstacle_barrel_1");
     FOGRE_CHECK(obstacle != nullptr);
     if (obstacle != nullptr) {
         FOGRE_CHECK(obstacle->layer == WorldLayer::kPhysical);
         FOGRE_CHECK(obstacle->kind == EntityKind::kRealObstacle);
-        FOGRE_CHECK(obstacle->collidable);
+        FOGRE_CHECK(obstacle->physical_collision());
+        FOGRE_CHECK(obstacle->virtual_task_collision());
+        FOGRE_CHECK(obstacle->distance_sensor_visible());
     }
 
     // Scene binding in world snapshots survives steps and reset.

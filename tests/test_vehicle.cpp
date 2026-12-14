@@ -10,21 +10,27 @@
 #include <vector>
 
 #include "check.hpp"
+#include "fogrescue/core/camera.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/runtime.hpp"
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/vehicle.hpp"
+#include "fogrescue/core/vehicle_camera.hpp"
 #include "fogrescue/core/workbench.hpp"
 
 using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
 using fogrescue::core::AppliedCommand;
+using fogrescue::core::camera_pose_from_vehicle_pose;
+using fogrescue::core::CameraIntrinsics;
+using fogrescue::core::CameraPose;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::IAlgorithm;
 using fogrescue::core::load_scene_from_file;
 using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
+using fogrescue::core::PinholeCamera;
 using fogrescue::core::PixelFormat;
 using fogrescue::core::Pose2D;
 using fogrescue::core::RuntimeConfig;
@@ -35,6 +41,8 @@ using fogrescue::core::TestPoseProvider;
 using fogrescue::core::TestVehicleStub;
 using fogrescue::core::TestVehicleStubConfig;
 using fogrescue::core::TimeNs;
+using fogrescue::core::Vec3;
+using fogrescue::core::VehicleCameraMount;
 using fogrescue::core::WorkbenchConfig;
 using fogrescue::core::WorkbenchController;
 
@@ -409,6 +417,49 @@ void test_command_timing_boundaries(SceneDefinition const& scene)
     }
 }
 
+void test_vehicle_camera_mapping()
+{
+    const CameraIntrinsics intrinsics = CameraIntrinsics::from_fov(320, 240, 60.0);
+    const VehicleCameraMount mount;
+    const CameraPose camera_pose = camera_pose_from_vehicle_pose(Pose2D{0.15, 1.2, 0.0}, mount);
+    FOGRE_CHECK(close_to(camera_pose.position_m.x, 0.15));
+    FOGRE_CHECK(close_to(camera_pose.position_m.y, 1.2));
+    FOGRE_CHECK(close_to(camera_pose.position_m.z, 0.85));
+    PinholeCamera camera(intrinsics, camera_pose);
+    const auto center = camera.project(Vec3{2.0, 1.2, 0.42});
+    FOGRE_CHECK(center.in_front && center.in_bounds);
+    FOGRE_CHECK(close_to(center.u_px, 160.0, 1e-6));
+    FOGRE_CHECK(close_to(center.v_px, 120.0, 1e-6));
+    FOGRE_CHECK(close_to(center.depth_m, std::sqrt(1.85 * 1.85 + 0.43 * 0.43), 1e-6));
+
+    // Rotating the vehicle pose rotates the mounted camera view.
+    const Pose2D rotated{1.0, 2.0, std::acos(-1.0) / 2.0};
+    const CameraPose rotated_pose = camera_pose_from_vehicle_pose(rotated, mount);
+    PinholeCamera rotated_camera(intrinsics, rotated_pose);
+    const auto rotated_center = rotated_camera.project(Vec3{1.0, 2.0 + 1.85, 0.42});
+    FOGRE_CHECK(rotated_center.in_front && rotated_center.in_bounds);
+    FOGRE_CHECK(close_to(rotated_center.u_px, 160.0, 1e-6));
+    FOGRE_CHECK(close_to(rotated_center.v_px, 120.0, 1e-6));
+
+    bool bad_mount_threw = false;
+    try {
+        VehicleCameraMount bad;
+        bad.look_ahead_m = 0.0;
+        (void)camera_pose_from_vehicle_pose(Pose2D{}, bad);
+    } catch (std::invalid_argument const&) {
+        bad_mount_threw = true;
+    }
+    FOGRE_CHECK(bad_mount_threw);
+    bool nonfinite_threw = false;
+    try {
+        (void)camera_pose_from_vehicle_pose(
+            Pose2D{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0});
+    } catch (std::invalid_argument const&) {
+        nonfinite_threw = true;
+    }
+    FOGRE_CHECK(nonfinite_threw);
+}
+
 void test_workbench_vehicle_markers(SceneDefinition const& scene)
 {
     TestPoseProvider provider(Pose2D{1.5, 2.5, 0.2});
@@ -443,6 +494,7 @@ int main()
     test_vehicle_stub();
     test_runtime_vehicle_integration(scene);
     test_command_timing_boundaries(scene);
+    test_vehicle_camera_mapping();
     test_workbench_vehicle_markers(scene);
     return fogrescue::test::summary("test_vehicle");
 }

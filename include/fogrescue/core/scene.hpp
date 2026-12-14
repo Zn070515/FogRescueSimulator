@@ -57,10 +57,37 @@ struct EntityDefinition
     double extent_x_m = 0.0;
     double extent_y_m = 0.0;
     double extent_z_m = 0.0;
+    /// Physical-world collision participation (real obstacles only; virtual layer
+    /// entities must keep this false).
     bool collidable = false;
+    /// Whether the entity participates in virtual task rules/collisions (e.g.
+    /// virtual pedestrian, virtual signs, fog zone, out-of-bounds boundary).
+    bool virtual_collidable = false;
+    /// Developer view visibility.
     bool visible = true;
+    /// Competition display/vehicle camera observation visibility.
     bool observation_visible = true;
+    /// Distance-sensor (radar/ToF) detection eligibility. Virtual road/signs/
+    /// pedestrians are false by default; real obstacles are true by default.
+    bool sensor_visible = true;
     std::string label;  // QR payload, sign type, task tag, etc.
+
+    auto physical_collision() const noexcept -> bool
+    {
+        return collidable;
+    }
+    auto virtual_task_collision() const noexcept -> bool
+    {
+        return virtual_collidable;
+    }
+    auto vehicle_camera_visible() const noexcept -> bool
+    {
+        return observation_visible;
+    }
+    auto distance_sensor_visible() const noexcept -> bool
+    {
+        return sensor_visible;
+    }
 };
 
 /// Static authoritative scene definition loaded from versioned JSON.

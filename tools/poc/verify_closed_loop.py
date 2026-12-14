@@ -53,6 +53,30 @@ def main() -> int:
         check("red_entity_detected" in debug_text, "debug output contains pixel red-entity detection")
         check("detection: red_entity" in debug_text, "debug output contains red_entity detection box")
 
+    pose_path = out_dir / "pose_trace.csv"
+    check(pose_path.is_file(), "pose_trace.csv exists")
+    if pose_path.is_file():
+        with pose_path.open(encoding="utf-8", newline="") as handle:
+            pose_rows = list(csv.DictReader(handle))
+        check(len(pose_rows) == len(frame_paths),
+              f"pose_trace rows = {len(pose_rows)} match rendered frames")
+        if pose_rows:
+            try:
+                first = pose_rows[0]
+                last = pose_rows[-1]
+                first_x = float(first["vehicle_x_m"])
+                last_x = float(last["vehicle_x_m"])
+                check(abs(first_x - 0.15) < 1e-9,
+                      f"first vehicle pose x matches configured initial pose ({first_x})")
+                check(last_x > first_x,
+                      f"vehicle pose advanced with effective commands ({first_x} -> {last_x})")
+                check(abs(float(last["camera_x_m"]) - last_x) < 1e-9,
+                      "camera x follows authoritative vehicle pose")
+                check(abs(float(last["camera_z_m"]) - 0.85) < 1e-6,
+                      "camera height matches mount configuration")
+            except (KeyError, ValueError) as exc:
+                check(False, f"pose_trace parsing error: {exc}")
+
     csv_path = out_dir / "commands.csv"
     check(csv_path.is_file(), "commands.csv exists")
     if csv_path.is_file():

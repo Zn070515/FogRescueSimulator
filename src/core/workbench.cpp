@@ -128,6 +128,17 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         vehicle["calibrated"] = true;
     }
     metadata["vehicle"] = std::move(vehicle);
+    Json mission = Json::object();
+    if (config.runtime.mission.has_value()) {
+        mission["id"] = config.runtime.mission->id;
+        mission["status"] = config.runtime.mission->status;
+        mission["rule_count"] = config.runtime.mission->rules.size();
+    } else {
+        mission["id"] = "";
+        mission["status"] = "NONE";
+        mission["rule_count"] = 0;
+    }
+    metadata["mission"] = std::move(mission);
     return metadata.dump();
 }
 
@@ -146,6 +157,7 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         [this](AlgorithmTimingRecord const& timing) { record_timing(runtime_.now_ns(), timing); },
         [this](AppliedCommand const& command) { record_command(runtime_.now_ns(), command); },
         [this](std::string const& message) { record_error_event(runtime_.now_ns(), message); },
+        [this](MissionEvent const& event) { record_mission_event(event.time_ns, event); },
     });
     Json payload = Json::object();
     payload["generation"] = runtime_.generation();
@@ -332,6 +344,11 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
         telemetry.vehicle_calibration_status = std::string(vehicle->calibration_status());
         telemetry.vehicle_calibrated = vehicle->is_calibrated();
     }
+    if (auto const* mission = runtime_.mission_engine(); mission != nullptr) {
+        telemetry.mission_id = mission->definition().id;
+        telemetry.mission_status = mission->definition().status;
+    }
+    telemetry.mission_events_recorded = runtime_.mission_events_recorded();
     return telemetry;
 }
 
@@ -371,6 +388,28 @@ void WorkbenchController::record_error_event(TimeNs event_time_ns, std::string c
     payload["message"] = message;
     payload["total_errors"] = runtime_.error_count();
     recorder_.record(event_time_ns, "error", payload.dump(), runtime_.generation());
+}
+
+void WorkbenchController::record_mission_event(TimeNs event_time_ns, MissionEvent const& event)
+{
+    Json payload = Json::object();
+    payload["rule_id"] = event.rule_id;
+    payload["type"] = [&]() -> char const* {
+        switch (event.type) {
+            case MissionRuleType::kEnterZone:
+                return "enter_zone";
+            case MissionRuleType::kExitZone:
+                return "exit_zone";
+            case MissionRuleType::kStayInZone:
+                return "stay_in_zone";
+            case MissionRuleType::kTimeout:
+                return "timeout";
+        }
+        return "unknown";
+    }();
+    payload["event_label"] = event.event_label;
+    payload["zone_entity_id"] = event.zone_entity_id;
+    recorder_.record(event_time_ns, "mission_event", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_observation(TimeNs event_time_ns,

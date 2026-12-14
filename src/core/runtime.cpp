@@ -200,6 +200,9 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         throw std::invalid_argument("SimulationRuntime requires a non-null scene");
     }
     rebuild_io();
+    if (config_.mission.has_value()) {
+        mission_engine_ = std::make_unique<MissionEngine>(*config_.session.scene, *config_.mission);
+    }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);
@@ -286,6 +289,16 @@ auto SimulationRuntime::active_vehicle_command() const noexcept
     return active_vehicle_command_;
 }
 
+auto SimulationRuntime::mission_engine() const noexcept -> MissionEngine const*
+{
+    return mission_engine_.get();
+}
+
+auto SimulationRuntime::mission_events_recorded() const noexcept -> std::uint64_t
+{
+    return session_.current_snapshot()->virtual_world.mission_events_recorded;
+}
+
 auto SimulationRuntime::is_healthy() const noexcept -> bool
 {
     return !init_failed_;
@@ -326,14 +339,24 @@ auto SimulationRuntime::step_physics() -> bool
     if (vehicle_ != nullptr) {
         vehicle_->step(step_target, step_ns, active_vehicle_command_, next_pose);
     }
-    if (vehicle_ != nullptr) {
-        const std::uint64_t mission_count =
-            session_.current_snapshot()->virtual_world.mission_events_recorded;
+    std::vector<MissionEvent> new_mission_events;
+    std::uint64_t mission_count =
+        session_.current_snapshot()->virtual_world.mission_events_recorded;
+    if (mission_engine_ != nullptr) {
+        new_mission_events = mission_engine_->update(step_target, next_pose);
+        mission_count = mission_engine_->total_events();
+    }
+    if (vehicle_ != nullptr || mission_engine_ != nullptr) {
         if (!session_.step_physics_with_state(next_pose, mission_count)) {
             return false;
         }
     } else if (!session_.step_physics()) {
         return false;
+    }
+    if (callbacks_.on_mission_event) {
+        for (auto const& event : new_mission_events) {
+            callbacks_.on_mission_event(event);
+        }
     }
 
     const TimeNs now = session_.now_ns();
@@ -451,6 +474,9 @@ void SimulationRuntime::reset(TimeNs start_ns)
     session_.reset(start_ns);
     rebuild_io();
     active_vehicle_command_.reset();
+    if (mission_engine_ != nullptr) {
+        mission_engine_->reset(start_ns);
+    }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);

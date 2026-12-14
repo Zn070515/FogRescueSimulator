@@ -3,6 +3,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -144,6 +145,7 @@ struct DynamicAlgorithm::Impl
     std::unique_ptr<CAlgorithmAdapter> adapter;
     bool initialized = false;
     bool shutdown_called = false;
+    mutable std::mutex mutex;
 
     void shutdown_current() noexcept
     {
@@ -174,6 +176,7 @@ DynamicAlgorithm::~DynamicAlgorithm() = default;
 
 auto DynamicAlgorithm::on_init() -> AlgorithmStatus
 {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->adapter == nullptr) {
         return AlgorithmStatus::kError;
     }
@@ -186,6 +189,7 @@ auto DynamicAlgorithm::on_init() -> AlgorithmStatus
 auto DynamicAlgorithm::on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
     -> AlgorithmResult
 {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->adapter == nullptr) {
         AlgorithmResult result;
         result.status = AlgorithmStatus::kError;
@@ -197,6 +201,7 @@ auto DynamicAlgorithm::on_step(ObservationBundle const& observation, TimeNs sim_
 
 auto DynamicAlgorithm::on_reset() -> void
 {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->adapter != nullptr) {
         impl_->adapter->on_reset();
     }
@@ -204,6 +209,7 @@ auto DynamicAlgorithm::on_reset() -> void
 
 auto DynamicAlgorithm::on_shutdown() -> void
 {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->adapter != nullptr && !impl_->shutdown_called) {
         impl_->shutdown_called = true;
         impl_->adapter->on_shutdown();
@@ -214,6 +220,7 @@ auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool
 {
     try {
         LoadedPlugin candidate = load_plugin(library_path);
+        std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->initialized) {
             if (candidate.adapter->on_init() != AlgorithmStatus::kOk) {
                 return false;
@@ -236,8 +243,9 @@ auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool
     }
 }
 
-auto DynamicAlgorithm::library_path() const -> std::filesystem::path const&
+auto DynamicAlgorithm::library_path() const -> std::filesystem::path
 {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->path;
 }
 

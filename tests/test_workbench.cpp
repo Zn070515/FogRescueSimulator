@@ -24,12 +24,15 @@ using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::IAlgorithm;
 using fogrescue::core::load_experiment_log_from_file;
 using fogrescue::core::load_experiment_log_from_json;
+using fogrescue::core::load_mission_from_file;
 using fogrescue::core::load_scene_from_file;
 using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
+using fogrescue::core::Pose2D;
 using fogrescue::core::SceneDefinition;
 using fogrescue::core::SteeringKind;
+using fogrescue::core::TestPoseProvider;
 using fogrescue::core::TimeNs;
 using fogrescue::core::WorkbenchConfig;
 using fogrescue::core::WorkbenchController;
@@ -552,6 +555,60 @@ void test_bounded_runtime_history(SceneDefinition const& scene)
     FOGRE_CHECK(telemetry.history_dropped == 4);
 }
 
+void test_world_mission_integration(SceneDefinition const& scene)
+{
+    const auto mission = load_mission_from_file(
+        std::string(FOGRE_SOURCE_DIR) + "/config/missions/demo_fog_rescue_experimental.json",
+        &scene);
+    WorkbenchConfig config = base_config(scene);
+    config.runtime.session.physics_step_ns = 100'000'000;
+    config.runtime.mission = mission;
+    TestPoseProvider provider(Pose2D{0.0, 0.0, 0.0});
+    provider.add_waypoint(100'000'000, Pose2D{2.0, 1.2, 0.0});
+    provider.add_waypoint(600'000'000, Pose2D{2.0, 1.2, 0.0});
+    provider.add_waypoint(700'000'000, Pose2D{0.0, 0.0, 0.0});
+    config.runtime.vehicle = &provider;
+    ScriptedAlgorithm algorithm;
+    WorkbenchController controller(std::move(config), algorithm);
+
+    FOGRE_CHECK(controller.advance_to(100'000'000) == 1);
+    FOGRE_CHECK(controller.runtime().mission_events_recorded() == 1);
+    FOGRE_CHECK(controller.runtime().mission_engine() != nullptr);
+    FOGRE_CHECK(controller.runtime().mission_engine()->events().size() == 1);
+    FOGRE_CHECK(controller.telemetry().mission_events_recorded == 1);
+    FOGRE_CHECK(controller.telemetry().mission_id == "demo_fog_rescue_experimental");
+    FOGRE_CHECK(controller.telemetry().mission_status == "experimental_not_official");
+
+    FOGRE_CHECK(controller.advance_to(600'000'000) == 5);
+    FOGRE_CHECK(controller.runtime().mission_events_recorded() == 2);
+    FOGRE_CHECK(controller.runtime().current_snapshot()->virtual_world.mission_events_recorded ==
+                2);
+
+    FOGRE_CHECK(controller.advance_to(700'000'000) == 1);
+    FOGRE_CHECK(controller.runtime().mission_events_recorded() == 3);
+    FOGRE_CHECK(count_events(controller, "mission_event") == 3);
+    const auto& mission_events = controller.recorder().events();
+    bool saw_exit = false;
+    for (auto const& event : mission_events) {
+        if (event.kind == "mission_event" &&
+            event.payload_json.find("exit_zone") != std::string::npos) {
+            saw_exit = true;
+        }
+    }
+    FOGRE_CHECK(saw_exit);
+
+    const Json root = Json::parse(controller.export_json());
+    const Json& mission_meta = root.at("metadata").at("mission");
+    FOGRE_CHECK(mission_meta.at("id") == "demo_fog_rescue_experimental");
+    FOGRE_CHECK(mission_meta.at("status") == "experimental_not_official");
+    FOGRE_CHECK(mission_meta.at("rule_count") == 4);
+
+    controller.reset(0);
+    FOGRE_CHECK(controller.runtime().mission_events_recorded() == 0);
+    FOGRE_CHECK(controller.runtime().mission_engine()->events().empty());
+    FOGRE_CHECK(controller.telemetry().mission_events_recorded == 0);
+}
+
 }  // namespace
 
 int main()
@@ -561,5 +618,6 @@ int main()
     test_recorder_and_replay();
     test_workbench_controls_and_export(scene);
     test_bounded_runtime_history(scene);
+    test_world_mission_integration(scene);
     return fogrescue::test::summary("test_workbench");
 }
