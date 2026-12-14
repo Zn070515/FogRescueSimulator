@@ -92,7 +92,9 @@ Color color_for(EntityKind kind)
 
 void draw_entity(EntityDefinition const& entity, Model& sign_model)
 {
-    if (!entity.visible) {
+    // The PoC cameras produce observation frames, so entities hidden from
+    // observations must not leak into algorithm-facing pixels.
+    if (!entity.visible || !entity.observation_visible) {
         return;
     }
     const Color color = color_for(entity.kind);
@@ -126,12 +128,15 @@ void draw_entity(EntityDefinition const& entity, Model& sign_model)
     DrawCube(pos, sx, sy, sz, color);
 }
 
-void draw_scene(SceneDefinition const& scene, Model& sign_model)
+void draw_scene(SceneDefinition const& scene, Model& sign_model, bool debug_marker_pass)
 {
     for (auto const& entity : scene.entities) {
         draw_entity(entity, sign_model);
     }
-    DrawSphere(to_render(kMarkerWorld), kMarkerRadius, MAGENTA);
+    if (debug_marker_pass) {
+        // Debug-only projection marker; never included in observation frames.
+        DrawSphere(to_render(kMarkerWorld), kMarkerRadius, MAGENTA);
+    }
 }
 
 struct RenderStats
@@ -151,7 +156,7 @@ struct RenderStats
 
 RenderStats render_view(RenderTexture2D target, Camera3D cam, SceneDefinition const& scene,
                         Model& sign_model, std::filesystem::path const& out_path,
-                        std::uint64_t frame_id)
+                        std::uint64_t frame_id, bool debug_marker_pass)
 {
     RenderStats stats;
     stats.path = out_path.string();
@@ -160,7 +165,7 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, SceneDefinition co
     BeginTextureMode(target);
     ClearBackground(Color{25, 80, 190, 255});
     BeginMode3D(cam);
-    draw_scene(scene, sign_model);
+    draw_scene(scene, sign_model, debug_marker_pass);
     EndMode3D();
     EndTextureMode();
 
@@ -171,17 +176,22 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, SceneDefinition co
     stats.height = image.height;
     stats.format = static_cast<int>(image.format);
 
+    const bool emit_frame = !debug_marker_pass;
     std::vector<std::uint8_t> rgb;
-    rgb.reserve(static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
-                3U);
+    if (emit_frame) {
+        rgb.reserve(static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
+                    3U);
+    }
     double sum_u = 0.0;
     double sum_v = 0.0;
     for (int y = 0; y < image.height; ++y) {
         for (int x = 0; x < image.width; ++x) {
             const Color c = GetImageColor(image, x, y);
-            rgb.push_back(c.r);
-            rgb.push_back(c.g);
-            rgb.push_back(c.b);
+            if (emit_frame) {
+                rgb.push_back(c.r);
+                rgb.push_back(c.g);
+                rgb.push_back(c.b);
+            }
             if (c.r > 180 && c.b > 180 && c.g < 90) {
                 sum_u += static_cast<double>(x);
                 sum_v += static_cast<double>(y);
@@ -194,16 +204,18 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, SceneDefinition co
         stats.centroid_v = sum_v / stats.marker_pixels;
     }
 
-    const Frame frame(1, frame_id, 1, 0, 0, ObservationSource::kVirtualCamera, image.width,
-                      image.height, PixelFormat::kRgb8, std::move(rgb));
-    stats.frame_id = frame.frame_id();
-    stats.frame_bytes = frame.byte_size();
-    std::uint64_t checksum = 14695981039346656037ULL;
-    for (std::size_t i = 0; i < frame.byte_size(); ++i) {
-        checksum ^= static_cast<std::uint64_t>(frame.data()[i]);
-        checksum *= 1099511628211ULL;
+    if (emit_frame) {
+        const Frame frame(1, frame_id, 1, 0, 0, ObservationSource::kVirtualCamera, image.width,
+                          image.height, PixelFormat::kRgb8, std::move(rgb));
+        stats.frame_id = frame.frame_id();
+        stats.frame_bytes = frame.byte_size();
+        std::uint64_t checksum = 14695981039346656037ULL;
+        for (std::size_t i = 0; i < frame.byte_size(); ++i) {
+            checksum ^= static_cast<std::uint64_t>(frame.data()[i]);
+            checksum *= 1099511628211ULL;
+        }
+        stats.frame_checksum = checksum;
     }
-    stats.frame_checksum = checksum;
 
     ExportImage(image, out_path.string().c_str());
     UnloadImage(image);
@@ -273,17 +285,19 @@ int main(int argc, char** argv)
     const Camera3D front_cam = make_raylib_camera(kFrontPos, kFrontTarget);
     const Camera3D side_cam = make_raylib_camera(kSidePos, kSideTarget);
     const RenderStats front =
-        render_view(target, front_cam, scene, sign_model, out_dir / "front.png", 1);
+        render_view(target, front_cam, scene, sign_model, out_dir / "front.png", 1, false);
     const RenderStats side =
-        render_view(target, side_cam, scene, sign_model, out_dir / "side.png", 2);
+        render_view(target, side_cam, scene, sign_model, out_dir / "side.png", 2, false);
+    const RenderStats debug =
+        render_view(target, front_cam, scene, sign_model, out_dir / "front_debug.png", 0, true);
 
     const CameraIntrinsics intrinsics =
         CameraIntrinsics::from_fov(kOutputWidth, kOutputHeight, kFovYDeg);
     const PinholeCamera analytic(intrinsics,
                                  CameraPose::look_at(kFrontPos, kFrontTarget, Vec3{0, 0, 1}));
     const auto expected = analytic.project(kMarkerWorld);
-    const double error_px = front.marker_pixels > 0 ? std::hypot(front.centroid_u - expected.u_px,
-                                                                 front.centroid_v - expected.v_px)
+    const double error_px = debug.marker_pixels > 0 ? std::hypot(debug.centroid_u - expected.u_px,
+                                                                 debug.centroid_v - expected.v_px)
                                                     : -1.0;
 
     std::printf(
@@ -294,17 +308,20 @@ int main(int argc, char** argv)
         scene.entities_in_layer(WorldLayer::kVirtual).size(), window_w, window_h, front.width,
         front.height);
     std::printf(
-        "front path=%s format=%d marker_pixels=%d centroid=(%.2f,%.2f) "
-        "expected=(%.2f,%.2f) error_px=%.2f render_ms=%.2f frame_id=%llu "
+        "front path=%s format=%d marker_pixels=%d render_ms=%.2f frame_id=%llu "
         "frame_bytes=%zu frame_checksum=%016llx\n",
-        front.path.c_str(), front.format, front.marker_pixels, front.centroid_u, front.centroid_v,
-        expected.u_px, expected.v_px, error_px, front.render_ms,
+        front.path.c_str(), front.format, front.marker_pixels, front.render_ms,
         static_cast<unsigned long long>(front.frame_id), front.frame_bytes,
         static_cast<unsigned long long>(front.frame_checksum));
     std::printf(
-        "side path=%s format=%d render_ms=%.2f frame_id=%llu frame_bytes=%zu "
+        "debug path=%s marker_pixels=%d centroid=(%.2f,%.2f) expected=(%.2f,%.2f) "
+        "error_px=%.2f render_ms=%.2f\n",
+        debug.path.c_str(), debug.marker_pixels, debug.centroid_u, debug.centroid_v, expected.u_px,
+        expected.v_px, error_px, debug.render_ms);
+    std::printf(
+        "side path=%s format=%d marker_pixels=%d render_ms=%.2f frame_id=%llu frame_bytes=%zu "
         "frame_checksum=%016llx\n",
-        side.path.c_str(), side.format, side.render_ms,
+        side.path.c_str(), side.format, side.marker_pixels, side.render_ms,
         static_cast<unsigned long long>(side.frame_id), side.frame_bytes,
         static_cast<unsigned long long>(side.frame_checksum));
     std::fflush(stdout);

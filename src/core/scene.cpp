@@ -276,7 +276,13 @@ auto load_scene_from_json(std::string_view json_text) -> SceneDefinition
     if (!schema_version.is_number_integer()) {
         throw error_at("$.schema_version", "expected integer");
     }
-    if (schema_version.get<int>() != 1) {
+    bool version_is_one = false;
+    if (schema_version.is_number_unsigned()) {
+        version_is_one = schema_version.get<std::uint64_t>() == 1U;
+    } else {
+        version_is_one = schema_version.get<std::int64_t>() == 1;
+    }
+    if (!version_is_one) {
         throw error_at("$.schema_version", "unsupported schema_version (expected 1)");
     }
 

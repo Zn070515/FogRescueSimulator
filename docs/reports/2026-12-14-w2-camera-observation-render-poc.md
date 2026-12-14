@@ -12,7 +12,7 @@
 | 场景加载（schema v1） | `include/fogrescue/core/scene.hpp`、`src/core/scene.cpp`、`third_party/nlohmann/json.hpp` | 版本化场景 JSON 解析与严格校验（未知字段、缺失字段、类型错误、重复 id、非正尺寸、非法枚举、层级冲突、QR 需 label 均抛 `SceneLoadError` 并带字段路径）；`SceneDefinition::entities_in_layer` 分离物理/虚拟/竞赛层；`SessionConfig::scene` 注入后 `WorldState::scene` 在 step/reset 中保持只读共享 |
 | 示例场景 | `config/scenes/demo_fog_rescue.json` | `status: experimental_not_official`；arena 3.2×2.4 m；7 个双世界实体（物理层道路/两条边界/QR 牌/圆柱障碍；虚拟层行人实体/雾区） |
 | 渲染 PoC 资源/校验脚本 | `tools/poc/generate_qr_asset.py`、`tools/poc/verify_render_poc.py` | 用 uv 可选依赖组 `poc`（`opencv-python`）生成 QR 贴图并从渲染导出帧真实解码、校验尺寸/视角差异/窗口尺寸独立性 |
-| 渲染 PoC 程序（可选构建） | `poc/render_poc/render_poc.cpp`、`poc/render_poc/CMakeLists.txt` | 用 `load_scene_from_file` 读取场景 JSON 渲染实体；raylib 5.5 隐藏窗口 + 固定 720×540 离屏 `RenderTexture2D`；前视/高位侧视双相机；读回 RGBA8 后构造 `core::observation::Frame`（RGB8）并导出 PNG；与 `PinholeCamera` 解析投影交叉校验 |
+| 渲染 PoC 程序（可选构建） | `poc/render_poc/render_poc.cpp`、`poc/render_poc/CMakeLists.txt` | 用 `load_scene_from_file` 读取场景 JSON 渲染实体，过滤 `observation_visible=false` 的实体；raylib 5.5 隐藏窗口 + 固定 720×540 离屏 `RenderTexture2D`；前视/高位侧视双相机；读回 RGBA8 后构造 `core::observation::Frame`（RGB8）并导出 PNG；投影标记仅在独立 `front_debug.png` 调试渲染中绘制，不进入观察帧；与 `PinholeCamera` 解析投影交叉校验 |
 
 ## 2. 新增测试
 
@@ -38,36 +38,43 @@
 ```text
 === build\render_poc\run_320 ===
 scene id=demo_fog_rescue entities=7 physical=5 virtual=2 window=320x240 output=720x540 window_hidden=1
-front path=build\render_poc\run_320\front.png format=7 marker_pixels=1355 centroid=(588.77,322.46) expected=(588.92,322.88) error_px=0.45 render_ms=21.31 frame_id=1 frame_bytes=1166400 frame_checksum=c4568777f1033c88
-side path=build\render_poc\run_320\side.png format=7 render_ms=21.14 frame_id=2 frame_bytes=1166400 frame_checksum=c311cac944b11a9b
+front path=build\render_poc\run_320\front.png format=7 marker_pixels=0 render_ms=21.11 frame_id=1 frame_bytes=1166400 frame_checksum=8095c3d8823a0051
+debug path=build\render_poc\run_320\front_debug.png marker_pixels=1355 centroid=(588.77,322.46) expected=(588.92,322.88) error_px=0.45 render_ms=18.83
+side path=build\render_poc\run_320\side.png format=7 marker_pixels=0 render_ms=20.75 frame_id=2 frame_bytes=1166400 frame_checksum=14f0c1d8e64eb34c
 
 === build\render_poc\run_800 ===
 scene id=demo_fog_rescue entities=7 physical=5 virtual=2 window=800x600 output=720x540 window_hidden=1
-front ... error_px=0.45 ... frame_checksum=c4568777f1033c88
-side ... frame_checksum=c311cac944b11a9b
+front ... marker_pixels=0 ... frame_checksum=8095c3d8823a0051
+debug ... marker_pixels=1355 ... error_px=0.45 ...
+side ... marker_pixels=0 ... frame_checksum=14f0c1d8e64eb34c
 ```
 
-进程级采样（320×240 隐藏窗口、场景渲染）：整进程耗时约 265 ms；峰值工作集约 56.4 MB；峰值私有内存约 57.2 MB。
+进程级采样（320×240 隐藏窗口、场景渲染+调试图）：整进程耗时约 278 ms；峰值工作集约 55.5 MB；峰值私有内存约 55.4 MB。
 
 OpenCV 验证脚本输出：
 
 ```text
 PASS: front.png is 720x540 BGR (got (540, 720, 3))
 PASS: side.png is 720x540 BGR (got (540, 720, 3))
-PASS: front/side multi-view images differ (mean_abs_diff=28.11)
+PASS: front_debug.png is 720x540 BGR (got (540, 720, 3))
+PASS: front/side multi-view images differ (mean_abs_diff=27.73)
+PASS: observation front.png contains no debug marker (pixels=0)
+PASS: observation side.png contains no debug marker (pixels=0)
+PASS: debug-only front_debug.png contains projection marker
+INFO: debug marker pixels=1355 centroid=(588.77,322.46)
 PASS: QR decoded from rendered front.png = 'ES1-142-B-P4'
 PASS: front background pixel is blue-dominant (BGR=190,80,25)
-INFO: magenta marker pixels=1355 centroid=(588.77,322.46)
 PASS: window-size variant front.png shape
 PASS: offscreen front output independent of window size (max_pixel_diff=0)
-INFO: front sha256 A= 71bafe1e9065cc73 B= 71bafe1e9065cc73
+INFO: front sha256 A= 100482e64c7b7208 B= 100482e64c7b7208
 PASS: offscreen side output independent of window size (max_pixel_diff=0)
+PASS: offscreen debug pass independent of window size (max_pixel_diff=0)
 RESULT: PASS
 ```
 
 ## 4. 已知不足与未完成项
 
-- 场景 schema v1 仅覆盖基础静态实体；`yaw_rad` 已解析但 raylib PoC 渲染未应用旋转（示例场景 yaw 均为 0）；雾区在 PoC 中仅绘制线框，尚未实现雾效/遮挡。
+- 场景 schema v1 仅覆盖基础静态实体；`yaw_rad` 已解析但 raylib PoC 渲染未应用旋转（示例场景 yaw 均为 0）；多个 `qr_marker` 复用首个标记的尺寸与纹理；`plane` 与非雾区 `zone` 形状按盒体回退绘制；雾区在 PoC 中仅绘制线框，尚未实现雾效/遮挡。观察渲染已按 `visible && observation_visible` 过滤，调试投影标记只在独立 debug 渲染中绘制。
 - 渲染 PoC 为可选构建（默认关闭、需要网络 FetchContent 拉取 raylib）；Linux/WSL 渲染路径未验证。
 - 观察帧交付管线（`ObservationPipeline`）已实现但尚未与渲染循环、事件调度器与算法运行时自动接线；尚无场景→渲染实体颜色/材质/纹理的通用资产映射与拍屏相机光学误差模型。
 - GPU 显存未采集；投影误差/窗口无关性仅在单一 GPU/驱动/平台实测。

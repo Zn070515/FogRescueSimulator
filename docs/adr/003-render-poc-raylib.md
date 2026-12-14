@@ -28,7 +28,7 @@
 - 复现命令（仓库根目录，相对路径）：
   - `uv run --extra poc python tools/poc/generate_qr_asset.py build/render_poc/qr.png ES1-142-B-P4`
   - `cmake -S . -B build/render-poc -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOGRE_BUILD_RENDER_POC=ON && cmake --build build/render-poc --target fogrescue_render_poc`（需 MSVC 开发者环境）
-  - `build/render-poc/poc/render_poc/fogrescue_render_poc.exe build/render_poc/qr.png build/render_poc/run_320 320 240`
+  - `build/render-poc/poc/render_poc/fogrescue_render_poc.exe config/scenes/demo_fog_rescue.json build/render_poc/qr.png build/render_poc/run_320 320 240`
   - `uv run --extra poc python tools/poc/verify_render_poc.py build/render_poc/run_320 build/render_poc/run_800`
 
 ## 已知不足与限制
@@ -45,5 +45,6 @@
 
 ## 后续更新
 
-- 2026-12-14：PoC 已改为通过 `load_scene_from_file` 读取 `config/scenes/demo_fog_rescue.json`（ADR-004）驱动场景，并在读回后构造 `core::observation::Frame`（RGB8，720×540）；更新后的实测数据见 `docs/reports/2026-12-14-w2-camera-observation-render-poc.md`（投影误差 0.45 px，其余结论不变）。
+- 2026-12-14：PoC 已改为通过 `load_scene_from_file` 读取 `config/scenes/demo_fog_rescue.json`（ADR-004）驱动场景，并在读回后构造 `core::observation::Frame`（RGB8，720×540）。上文中 44.73 / 0.64 px 等为初始硬编码场景数据的 pre-scene 基线，已被后续实测取代：最新投影误差 0.45 px、多视角 mean_abs_diff 27.73；投影标记仅在独立 `front_debug.png` 调试图中绘制，front/side 观察帧不含调试像素。最新数据与输出见 `docs/reports/2026-12-14-w2-camera-observation-render-poc.md`。
+- 已知 PoC 限制：`observation_visible=false` 的实体不进入观察帧（与 `visible` 分开过滤）；`yaw_rad` 仍未应用于渲染；多个 `qr_marker` 会复用首个标记的尺寸与 QR 纹理；`plane`/非雾区 `zone` 形状按盒体回退绘制。这些均需在 W2 后续渲染适配中补齐。
 

@@ -126,6 +126,11 @@ int main()
     FOGRE_CHECK(throws_scene_error("{ not json"));
     FOGRE_CHECK(throws_scene_error(R"({"schema_version": 2, "id": "x", "status": "s",
         "arena": {"width_m": 1, "height_m": 1}, "entities": []})"));
+    // Must not narrow a wrapped integer down to schema version 1.
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": 4294967297, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1}, "entities": []})"));
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": -4294967295, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1}, "entities": []})"));
     FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
         "arena": {"width_m": 0, "height_m": 1}, "entities": []})"));
     FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
