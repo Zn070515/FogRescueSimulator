@@ -19,3 +19,5 @@ fogrescue_add_test(test_event_scheduler test_event_scheduler.cpp core.event_sche
 fogrescue_add_test(test_delay_queue test_delay_queue.cpp core.delay_queue)
 fogrescue_add_test(test_random test_random.cpp core.random)
 fogrescue_add_test(test_session test_session.cpp core.session)
+fogrescue_add_test(test_ou_noise test_ou_noise.cpp core.ou_noise)
+fogrescue_add_test(test_command_channel test_command_channel.cpp core.command_channel)

@@ -2,8 +2,9 @@
 
 面向第二十二届全国大学生智能汽车竞赛「雾镜驰援（龙芯）/ 雾境驰援」组的高保真虚实融合智能驾驶仿真平台。以世界状态、因果关系、观测与扰动真实性为核心，支持真实比赛代码接入、闭环验证与可重复实验。
 
-> **当前阶段：W1 仿真核心初版（2026-12-14）。** 已实现可测试的仿真时钟、事件调度、延迟队列、
-> 命名随机流、指令高斯噪声与会话快照/复位；**尚未接入渲染、观测生成、算法运行时与车辆模型**（W2–W5 未开始）。
+> **当前阶段：W1 仿真核心（2026-12-14）。** 已实现可测试的仿真时钟、事件调度、延迟队列、
+> 命名随机流、指令高斯噪声与 OU/共享源相关噪声、指令扰动溯源通道与会话快照/复位；
+> **尚未接入渲染、观测生成、算法运行时与车辆模型**（W2–W5 未开始）。
 > 需求基线来自 kickoff R1 包（公开脱敏版，见 [`docs/README.md`](docs/README.md) 与 [`MANIFEST.json`](MANIFEST.json)；脱敏说明见 [ADR-002](docs/adr/002-public-release-sanitization.md)）。
 
 ## 快速开始（Windows / MSVC）
@@ -60,9 +61,9 @@ FogRescueSimulator/
 │   └── reports/           # 工具链探测与构建验证记录
 ├── spec/                  # 机器可读需求索引与样例配置草案（未标定）
 ├── references/            # 原始研究资料（内部材料，已在 .gitignore 排除敏感/大文件）
-├── include/fogrescue/     # 公共头文件（core: time / event_scheduler / delay_queue / random / world / session）
-├── src/core/              # W1 仿真核心实现（时钟、事件、延迟、命名随机流、扰动、会话快照）
-├── tests/                 # CTest 测试（smoke + core.time / event_scheduler / delay_queue / random / session）
+├── include/fogrescue/     # 公共头文件（core: time / event_scheduler / delay_queue / random / ou_noise / command_channel / world / session）
+├── src/core/              # W1 仿真核心实现（时钟、事件、延迟、随机流、相关噪声、指令扰动通道、会话快照）
+├── tests/                 # CTest 测试（smoke + core.time / event_scheduler / delay_queue / random / session / ou_noise / command_channel）
 ├── tools/                 # build.ps1 / build-wsl.ps1 / probe_toolchain.ps1 / verify_baseline.py
 └── config/                # 后续运行时配置文件目录（当前仅说明）
 ```

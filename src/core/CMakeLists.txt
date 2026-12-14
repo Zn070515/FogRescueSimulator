@@ -1,5 +1,7 @@
 add_library(fogrescue_core STATIC
+    command_channel.cpp
     event_scheduler.cpp
+    ou_noise.cpp
     random.cpp
     session.cpp
     time.cpp
