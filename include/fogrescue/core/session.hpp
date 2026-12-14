@@ -45,6 +45,11 @@ class SimulationSession
     /// Advances one fixed physics step unless paused, committing a new immutable snapshot.
     auto step_physics() -> bool;
 
+    /// Advances one fixed physics step and atomically commits the vehicle pose and
+    /// mission event count into the authoritative state/snapshot.
+    auto step_physics_with_state(Pose2D vehicle_pose, std::uint64_t mission_events_recorded)
+        -> bool;
+
     /// Processes scheduler events due at the current simulation time.
     auto process_due_events() -> EventScheduler::ProcessStats;
 

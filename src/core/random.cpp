@@ -138,8 +138,16 @@ CommandNoiseModel::CommandNoiseModel(CommandNoiseConfig config, RandomStream& sp
                                      RandomStream& steering_stream)
     : config_(config),
       speed_channel_(config.speed_sigma_mps, speed_stream),
-      steering_channel_(config.steering_sigma_rad, steering_stream)
+      steering_stream_(&steering_stream)
 {
+    auto validate_sigma = [](double sigma, char const* label) {
+        if (!std::isfinite(sigma) || sigma < 0.0) {
+            throw std::invalid_argument(std::string(label) + " must be finite and non-negative");
+        }
+    };
+    validate_sigma(config_.steering_sigma_rad, "steering_sigma_rad");
+    validate_sigma(config_.steering_sigma_yaw_rate_rad_per_s, "steering_sigma_yaw_rate_rad_per_s");
+    validate_sigma(config_.steering_sigma_servo_shaft_rad, "steering_sigma_servo_shaft_rad");
 }
 
 auto CommandNoiseModel::config() const noexcept -> CommandNoiseConfig
@@ -147,8 +155,27 @@ auto CommandNoiseModel::config() const noexcept -> CommandNoiseConfig
     return config_;
 }
 
+auto CommandNoiseModel::steering_sigma_for(SteeringKind kind) const noexcept -> double
+{
+    switch (kind) {
+        case SteeringKind::kFrontWheelRad:
+            return config_.steering_sigma_rad;
+        case SteeringKind::kYawRateRadPerS:
+            return config_.steering_sigma_yaw_rate_rad_per_s;
+        case SteeringKind::kServoShafRad:
+            return config_.steering_sigma_servo_shaft_rad;
+    }
+    return 0.0;
+}
+
 auto CommandNoiseModel::on_command_update(double speed_cmd_mps, double steering_cmd)
     -> PerturbedCommand
+{
+    return on_command_update(speed_cmd_mps, SteeringKind::kFrontWheelRad, steering_cmd);
+}
+
+auto CommandNoiseModel::on_command_update(double speed_cmd_mps, SteeringKind steering_kind,
+                                          double steering_cmd) -> PerturbedCommand
 {
     PerturbedCommand out;
     out.speed_mps = speed_cmd_mps;
@@ -156,8 +183,9 @@ auto CommandNoiseModel::on_command_update(double speed_cmd_mps, double steering_
     if (config_.speed_sigma_mps > 0.0) {
         out.speed_mps += speed_channel_.sample();
     }
-    if (config_.steering_sigma_rad > 0.0) {
-        out.steering += steering_channel_.sample();
+    const double steering_sigma = steering_sigma_for(steering_kind);
+    if (steering_sigma > 0.0) {
+        out.steering += steering_sigma * steering_stream_->next_standard_normal();
     }
     return out;
 }

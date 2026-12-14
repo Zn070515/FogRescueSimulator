@@ -6,13 +6,29 @@
 #include <utility>
 
 namespace fogrescue::core {
+namespace {
 
-TestPoseProvider::TestPoseProvider(Pose2D initial_pose) : initial_pose_(initial_pose) {}
+auto finite_pose(Pose2D const& pose) noexcept -> bool
+{
+    return std::isfinite(pose.x_m) && std::isfinite(pose.y_m) && std::isfinite(pose.yaw_rad);
+}
+
+}  // namespace
+
+TestPoseProvider::TestPoseProvider(Pose2D initial_pose) : initial_pose_(initial_pose)
+{
+    if (!finite_pose(initial_pose_)) {
+        throw std::invalid_argument("TestPoseProvider initial pose must be finite");
+    }
+}
 
 void TestPoseProvider::add_waypoint(TimeNs time_ns, Pose2D pose)
 {
     if (time_ns < 0) {
         throw std::invalid_argument("waypoint time_ns must be non-negative");
+    }
+    if (!finite_pose(pose)) {
+        throw std::invalid_argument("waypoint pose must be finite");
     }
     PoseWaypoint waypoint;
     waypoint.time_ns = time_ns;
@@ -80,6 +96,9 @@ TestVehicleStub::TestVehicleStub(TestVehicleStubConfig config, Pose2D initial_po
     if (!std::isfinite(config_.test_speed_scale)) {
         throw std::invalid_argument("TestVehicleStub test_speed_scale must be finite");
     }
+    if (!finite_pose(initial_pose_)) {
+        throw std::invalid_argument("TestVehicleStub initial pose must be finite");
+    }
 }
 
 auto TestVehicleStub::model_id() const noexcept -> std::string_view
@@ -106,7 +125,14 @@ void TestVehicleStub::on_reset(Pose2D& pose)
 void TestVehicleStub::step(TimeNs, DurationNs dt_ns,
                            std::optional<AppliedCommand> const& active_command, Pose2D& pose)
 {
+    if (!finite_pose(pose)) {
+        return;
+    }
     if (active_command) {
+        if (!std::isfinite(active_command->effective_speed_mps) ||
+            !std::isfinite(active_command->effective_steering_value)) {
+            return;
+        }
         last_command_ = active_command;
     }
     if (!last_command_ || dt_ns <= 0) {
@@ -114,8 +140,13 @@ void TestVehicleStub::step(TimeNs, DurationNs dt_ns,
     }
     const double seconds = static_cast<double>(dt_ns) / static_cast<double>(kNsPerSecond);
     const double distance = last_command_->effective_speed_mps * config_.test_speed_scale * seconds;
-    pose.x_m += std::cos(pose.yaw_rad) * distance;
-    pose.y_m += std::sin(pose.yaw_rad) * distance;
+    const double next_x = pose.x_m + std::cos(pose.yaw_rad) * distance;
+    const double next_y = pose.y_m + std::sin(pose.yaw_rad) * distance;
+    if (!std::isfinite(next_x) || !std::isfinite(next_y)) {
+        return;
+    }
+    pose.x_m = next_x;
+    pose.y_m = next_y;
 }
 
 auto TestVehicleStub::config() const noexcept -> TestVehicleStubConfig const&

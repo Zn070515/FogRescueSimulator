@@ -177,6 +177,16 @@ int main()
             threw_size = true;
         }
         FOGRE_CHECK(threw_size);
+
+        // Non-finite raw model output is rejected explicitly.
+        raw[4] = std::numeric_limits<float>::quiet_NaN();
+        bool threw_nonfinite = false;
+        try {
+            (void)decode_yolo_grid_detections(raw.data(), raw.size(), config, transform);
+        } catch (std::invalid_argument const&) {
+            threw_nonfinite = true;
+        }
+        FOGRE_CHECK(threw_nonfinite);
     }
 
     // YOLO grid decode: per-class NMS and letterbox mapping.

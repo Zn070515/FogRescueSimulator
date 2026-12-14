@@ -74,7 +74,7 @@ SimClock::SimClock(DurationNs physics_step_ns) : physics_step_ns_(physics_step_n
 
 auto SimClock::now_ns() const noexcept -> TimeNs
 {
-    return start_ns_ + static_cast<TimeNs>(step_count_) * physics_step_ns_;
+    return current_ns_;
 }
 
 auto SimClock::physics_step_ns() const noexcept -> DurationNs
@@ -102,33 +102,52 @@ void SimClock::resume() noexcept
     paused_ = false;
 }
 
-auto SimClock::step() noexcept -> bool
+auto SimClock::step() -> bool
 {
     if (paused_) {
         return false;
     }
+    if (step_count_ == kMaxU64) {
+        throw std::overflow_error("simulation clock step count overflow");
+    }
+    const TimeNs next = checked_add_time(current_ns_, physics_step_ns_);
+    current_ns_ = next;
     ++step_count_;
     return true;
 }
 
-auto SimClock::advance_to(TimeNs target_ns) noexcept -> std::int64_t
+auto SimClock::advance_to(TimeNs target_ns) -> std::int64_t
 {
     if (paused_) {
         return 0;
     }
-    const TimeNs now = now_ns();
+    const TimeNs now = current_ns_;
     if (target_ns <= now) {
         return 0;
     }
-    const std::int64_t remaining = target_ns - now;
-    const std::int64_t steps = remaining / physics_step_ns_;
-    step_count_ += static_cast<std::uint64_t>(steps);
-    return steps;
+    const std::uint64_t remaining =
+        static_cast<std::uint64_t>(target_ns) - static_cast<std::uint64_t>(now);
+    const std::uint64_t steps = remaining / static_cast<std::uint64_t>(physics_step_ns_);
+    if (steps == 0U) {
+        return 0;
+    }
+    if (steps > kMaxU64 - step_count_) {
+        throw std::overflow_error("simulation clock step count overflow");
+    }
+    const std::uint64_t delta_ns =
+        checked_mul_u64(steps, static_cast<std::uint64_t>(physics_step_ns_));
+    const std::uint64_t next_unsigned = static_cast<std::uint64_t>(now) + delta_ns;
+    if (next_unsigned > static_cast<std::uint64_t>(kMaxTime)) {
+        throw std::overflow_error("simulation timestamp overflow");
+    }
+    current_ns_ = static_cast<TimeNs>(next_unsigned);
+    step_count_ += steps;
+    return static_cast<std::int64_t>(steps);
 }
 
 void SimClock::reset(TimeNs start_ns) noexcept
 {
-    start_ns_ = start_ns;
+    current_ns_ = start_ns;
     step_count_ = 0;
     paused_ = false;
 }

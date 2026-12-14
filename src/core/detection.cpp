@@ -98,6 +98,11 @@ auto decode_yolo_grid_detections(float const* raw_output, std::size_t raw_count,
                                     std::to_string(expected) + ", got " +
                                     std::to_string(raw_count));
     }
+    for (std::size_t i = 0; i < raw_count; ++i) {
+        if (!std::isfinite(raw_output[i])) {
+            throw std::invalid_argument("YOLO raw output contains non-finite value");
+        }
+    }
 
     std::vector<std::vector<DetectedObject>> per_class(
         static_cast<std::size_t>(config.num_classes));

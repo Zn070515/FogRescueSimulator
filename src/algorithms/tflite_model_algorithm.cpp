@@ -268,20 +268,24 @@ auto TfliteModelAlgorithm::input_tensor_to_bytes(std::vector<float> const& tenso
     if (input_info_.dtype == TensorDataType::kInt8) {
         for (std::size_t i = 0; i < tensor.size(); ++i) {
             const double scaled = (static_cast<double>(tensor[i]) / scale) + zero_point;
-            const long long rounded =
-                std::isfinite(scaled) ? std::llround(scaled) : static_cast<long long>(zero_point);
-            const long long clamped = std::clamp<long long>(rounded, -128LL, 127LL);
-            bytes[i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(clamped));
+            long long quantized = static_cast<long long>(std::clamp(zero_point, -128.0, 127.0));
+            if (std::isfinite(scaled)) {
+                // Clamp in floating point BEFORE integer conversion so llround()
+                // cannot overflow for finite extreme values.
+                quantized = std::llround(std::clamp(scaled, -128.0, 127.0));
+            }
+            bytes[i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(quantized));
         }
         return bytes;
     }
     if (input_info_.dtype == TensorDataType::kUInt8) {
         for (std::size_t i = 0; i < tensor.size(); ++i) {
             const double scaled = (static_cast<double>(tensor[i]) / scale) + zero_point;
-            const long long rounded =
-                std::isfinite(scaled) ? std::llround(scaled) : static_cast<long long>(zero_point);
-            const long long clamped = std::clamp<long long>(rounded, 0LL, 255LL);
-            bytes[i] = static_cast<std::uint8_t>(clamped);
+            long long quantized = static_cast<long long>(std::clamp(zero_point, 0.0, 255.0));
+            if (std::isfinite(scaled)) {
+                quantized = std::llround(std::clamp(scaled, 0.0, 255.0));
+            }
+            bytes[i] = static_cast<std::uint8_t>(quantized);
         }
         return bytes;
     }
@@ -329,6 +333,11 @@ auto TfliteModelAlgorithm::run_classification(Frame const& frame, core::DebugOut
     if (logits.size() != profile_.labels.size()) {
         throw TfliteModelError("model output size does not match profile labels");
     }
+    for (float logit : logits) {
+        if (!std::isfinite(logit)) {
+            throw TfliteModelError("model produced non-finite classification logits");
+        }
+    }
     const std::vector<double> probabilities = softmax(logits);
     std::size_t best_index = 0;
     for (std::size_t i = 1; i < probabilities.size(); ++i) {
@@ -363,6 +372,11 @@ auto TfliteModelAlgorithm::run_detection(Frame const& frame, core::DebugOutput& 
         throw TfliteModelError("model returned unexpected output count");
     }
     const std::vector<float> output_values = output_bytes_to_floats(raw_outputs[0]);
+    for (float value : output_values) {
+        if (!std::isfinite(value)) {
+            throw TfliteModelError("model produced non-finite detection output values");
+        }
+    }
 
     core::YoloGridDecodeConfig decode_config;
     decode_config.grid_height = grid_height_;

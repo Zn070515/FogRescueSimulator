@@ -84,6 +84,23 @@ auto SimulationSession::step_physics() -> bool
     return true;
 }
 
+auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
+                                                std::uint64_t mission_events_recorded) -> bool
+{
+    if (!clock_.step()) {
+        return false;
+    }
+    ++revision_;
+    state_.simulation_time_ns = clock_.now_ns();
+    state_.revision = revision_;
+    state_.session_generation = generation_;
+    state_.competition.session_generation = generation_;
+    state_.physical.vehicle_pose = vehicle_pose;
+    state_.virtual_world.mission_events_recorded = mission_events_recorded;
+    publish_snapshot();
+    return true;
+}
+
 auto SimulationSession::process_due_events() -> EventScheduler::ProcessStats
 {
     return scheduler_.process_due(clock_.now_ns(), config_.max_events_per_instant);

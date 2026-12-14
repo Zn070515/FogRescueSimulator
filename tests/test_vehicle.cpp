@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -5,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.hpp"
@@ -64,6 +66,44 @@ class CommandingAlgorithm : public IAlgorithm
     }
     auto on_reset() -> void override {}
     auto on_shutdown() -> void override {}
+};
+
+class SequenceAlgorithm : public IAlgorithm
+{
+   public:
+    explicit SequenceAlgorithm(std::vector<double> speeds) : speeds_(std::move(speeds)) {}
+
+    auto on_init() -> AlgorithmStatus override
+    {
+        return AlgorithmStatus::kOk;
+    }
+    auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+    {
+        AlgorithmResult result;
+        if (!observation.frame) {
+            result.debug.texts.push_back("no_frame");
+            return result;
+        }
+        result.debug = fogrescue::core::make_debug_output(*observation.frame);
+        const double speed =
+            speeds_.empty() ? 0.0 : speeds_[std::min(call_index_, speeds_.size() - 1U)];
+        ++call_index_;
+        fogrescue::core::AlgorithmCommandIntent intent;
+        intent.speed_mps = speed;
+        intent.steering_kind = SteeringKind::kFrontWheelRad;
+        intent.steering_value = 0.0;
+        result.command = intent;
+        return result;
+    }
+    auto on_reset() -> void override
+    {
+        call_index_ = 0;
+    }
+    auto on_shutdown() -> void override {}
+
+   private:
+    std::vector<double> speeds_;
+    std::size_t call_index_ = 0;
 };
 
 auto make_frame(std::uint64_t generation, TimeNs capture_time_ns) -> Frame
@@ -221,9 +261,13 @@ void test_runtime_vehicle_integration(SceneDefinition const& scene)
     FOGRE_CHECK(runtime.effective_commands().size() == 1);
     FOGRE_CHECK(runtime.active_vehicle_command().has_value());
     FOGRE_CHECK(runtime.active_vehicle_command()->command_sequence == 1);
-    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.1, 1e-6));
+    // The command becomes effective at t=0.1 s AFTER [0, 0.1) was integrated:
+    // it must not move the vehicle into the past.
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0, 1e-9));
 
-    // Active effective command is held across steps without new frames.
+    // Active effective command is used for the next interval [0.1, 0.2).
+    FOGRE_CHECK(runtime.step_physics());
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.1, 1e-6));
     FOGRE_CHECK(runtime.step_physics());
     FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.2, 1e-6));
 
@@ -255,6 +299,114 @@ void test_runtime_vehicle_integration(SceneDefinition const& scene)
     FOGRE_CHECK(close_to(snapshot->physical.vehicle_pose.yaw_rad, 1.0));
     provider_runtime.reset(0);
     FOGRE_CHECK(close_to(provider_runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+}
+
+void test_command_timing_boundaries(SceneDefinition const& scene)
+{
+    auto base_config = [&](TimeNs step_ns, fogrescue::core::DurationNs command_delay_ns,
+                           TestVehicleStub* vehicle) {
+        RuntimeConfig config;
+        config.session.scene = std::make_shared<SceneDefinition>(scene);
+        config.session.physics_step_ns = step_ns;
+        config.observation.base_delay_ns = 0;
+        config.command.base_delay_ns = command_delay_ns;
+        config.vehicle = vehicle;
+        return config;
+    };
+    constexpr TimeNs kStep = 10'000'000;
+
+    // Zero-delay command effective at t=10 ms applies only to [10, 20) ms.
+    {
+        TestVehicleStub stub(TestVehicleStubConfig{}, Pose2D{});
+        SequenceAlgorithm algorithm({2.0});
+        RuntimeConfig config = base_config(kStep, 0, &stub);
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.effective_commands().size() == 1);
+        FOGRE_CHECK(runtime.effective_commands()[0].actual_effective_time_ns == 10'000'000);
+        FOGRE_CHECK(runtime.step_physics());
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.02, 1e-6));
+    }
+
+    // Non-zero command delay: issued at 10 ms, effective 40 ms, moves only [40, 50).
+    {
+        TestVehicleStub stub(TestVehicleStubConfig{}, Pose2D{});
+        SequenceAlgorithm algorithm({2.0});
+        RuntimeConfig config = base_config(kStep, 30'000'000, &stub);
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // t=10 ms: frame delivered, command issued
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(runtime.step_physics());  // t=20 ms
+        FOGRE_CHECK(runtime.step_physics());  // t=30 ms
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(runtime.step_physics());  // t=40 ms: command effective at end of step
+        FOGRE_CHECK(runtime.effective_commands().size() == 1);
+        FOGRE_CHECK(runtime.effective_commands()[0].issued_time_ns == 10'000'000);
+        FOGRE_CHECK(runtime.effective_commands()[0].target_effective_time_ns == 40'000'000);
+        FOGRE_CHECK(runtime.effective_commands()[0].actual_effective_time_ns == 40'000'000);
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.step_physics());  // t=50 ms: integrates [40, 50)
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.02, 1e-6));
+    }
+
+    // Same-timestamp multiple commands (last wins), stop command, reverse boundary.
+    {
+        TestVehicleStub stub(TestVehicleStubConfig{}, Pose2D{});
+        SequenceAlgorithm algorithm({2.0, 0.0, -1.0});
+        RuntimeConfig config = base_config(kStep, 0, &stub);
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // t=10 ms: two commands due at same time
+        FOGRE_CHECK(runtime.effective_commands().size() == 2);
+        FOGRE_CHECK(runtime.effective_commands()[0].command_sequence == 1);
+        FOGRE_CHECK(runtime.effective_commands()[1].command_sequence == 2);
+        FOGRE_CHECK(runtime.active_vehicle_command().has_value());
+        FOGRE_CHECK(runtime.active_vehicle_command()->command_sequence == 2);
+        FOGRE_CHECK(close_to(runtime.active_vehicle_command()->effective_speed_mps, 0.0));
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.step_physics());  // t=20 ms: stop command -> no motion
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 20'000'000)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // t=30 ms: frame delivered, reverse issued
+        FOGRE_CHECK(runtime.effective_commands().size() == 3);
+        FOGRE_CHECK(close_to(runtime.active_vehicle_command()->effective_speed_mps, -1.0));
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.step_physics());  // t=40 ms: integrate reverse [30, 40)
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, -0.01, 1e-6));
+    }
+
+    // NaN command is rejected and does not poison vehicle pose; next valid command works.
+    {
+        TestVehicleStub stub(TestVehicleStubConfig{}, Pose2D{});
+        SequenceAlgorithm algorithm({std::numeric_limits<double>::quiet_NaN(), 1.0});
+        RuntimeConfig config = base_config(kStep, 0, &stub);
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // t=10 ms: invalid command rejected
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(!runtime.active_vehicle_command().has_value());
+        FOGRE_CHECK(runtime.command_invalid_rejected_count() == 1);
+        FOGRE_CHECK(runtime.error_count() == 1);
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 10'000'000)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // t=20 ms: valid command issued/collected
+        FOGRE_CHECK(runtime.effective_commands().size() == 1);
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+        FOGRE_CHECK(runtime.step_physics());  // t=30 ms: valid command moves
+        FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.01, 1e-6));
+    }
 }
 
 void test_workbench_vehicle_markers(SceneDefinition const& scene)
@@ -290,6 +442,7 @@ int main()
     test_pose_provider();
     test_vehicle_stub();
     test_runtime_vehicle_integration(scene);
+    test_command_timing_boundaries(scene);
     test_workbench_vehicle_markers(scene);
     return fogrescue::test::summary("test_vehicle");
 }

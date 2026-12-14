@@ -6,6 +6,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -308,6 +309,10 @@ void MissionEngine::reset(TimeNs start_ns)
     for (auto& rule : rules_) {
         rule.state = RuleState{};
         if (rule.rule.type == MissionRuleType::kTimeout) {
+            if (rule.rule.duration_ns > 0 &&
+                start_ns > std::numeric_limits<TimeNs>::max() - rule.rule.duration_ns) {
+                throw std::overflow_error("mission timeout timestamp overflow");
+            }
             rule.state.next_timeout_ns = start_ns + rule.rule.duration_ns;
         }
     }
@@ -355,8 +360,12 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<Mis
                     state.inside = true;
                     state.inside_since = now_ns;
                 }
-                if ((!state.completed || rule.rule.repeat) && state.inside_since.has_value() &&
-                    now_ns - *state.inside_since >= rule.rule.duration_ns) {
+                const bool elapsed = state.inside_since.has_value() &&
+                                     now_ns >= *state.inside_since &&
+                                     (static_cast<std::uint64_t>(now_ns) -
+                                      static_cast<std::uint64_t>(*state.inside_since)) >=
+                                         static_cast<std::uint64_t>(rule.rule.duration_ns);
+                if ((!state.completed || rule.rule.repeat) && elapsed) {
                     emit(rule);
                     if (rule.rule.repeat) {
                         state.completed = false;

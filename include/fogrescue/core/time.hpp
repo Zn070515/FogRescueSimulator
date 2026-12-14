@@ -42,19 +42,21 @@ class SimClock
     void pause() noexcept;
     void resume() noexcept;
 
-    /// Advances one fixed physics step. Returns false when paused.
-    auto step() noexcept -> bool;
+    /// Advances one fixed physics step. Returns false when paused. Throws
+    /// std::overflow_error if the timestamp would overflow int64.
+    auto step() -> bool;
 
     /// Executes whole physics steps while the next step timestamp is <= target_ns.
     /// Returns the number of steps executed (0 when paused or target is not reached).
-    auto advance_to(TimeNs target_ns) noexcept -> std::int64_t;
+    /// Throws std::overflow_error if stepping/target arithmetic would overflow.
+    auto advance_to(TimeNs target_ns) -> std::int64_t;
 
     /// Resets to `start_ns`, step count 0, unpaused.
     void reset(TimeNs start_ns = 0) noexcept;
 
    private:
     DurationNs physics_step_ns_;
-    TimeNs start_ns_ = 0;
+    TimeNs current_ns_ = 0;
     std::uint64_t step_count_ = 0;
     bool paused_ = false;
 };

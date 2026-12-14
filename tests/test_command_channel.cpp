@@ -1,4 +1,6 @@
 // Acceptance A03/A04/A10: command delay, jitter, noise and provenance trace.
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -149,21 +151,76 @@ int main()
         FOGRE_CHECK(channel_a.collect_effective(39'999'999).empty());
         auto due_a = channel_a.collect_effective(45'000'000);
         auto due_b = channel_b.collect_effective(45'000'000);
-        FOGRE_CHECK(due_a.size() == 20);
-        FOGRE_CHECK(due_b.size() == 20);
+        FOGRE_CHECK(due_a.size() == due_b.size());
+        FOGRE_CHECK(due_a.size() + channel_a.out_of_order_rejected_count() == 20U);
+        FOGRE_CHECK(channel_b.out_of_order_rejected_count() ==
+                    channel_a.out_of_order_rejected_count());
         if (due_a.size() == due_b.size()) {
             TimeNs previous_target = -1;
+            std::uint64_t previous_sequence = 0;
             for (std::size_t i = 0; i < due_a.size(); ++i) {
                 FOGRE_CHECK(due_a[i].target_effective_time_ns == due_b[i].target_effective_time_ns);
                 FOGRE_CHECK(due_a[i].command_sequence == due_b[i].command_sequence);
+                FOGRE_CHECK(due_a[i].command_sequence > previous_sequence);
                 FOGRE_CHECK(due_a[i].target_effective_time_ns >= 40'000'000);
                 FOGRE_CHECK(due_a[i].target_effective_time_ns <= 45'000'000);
                 FOGRE_CHECK(due_a[i].actual_effective_time_ns == 45'000'000);
                 FOGRE_CHECK(due_a[i].actual_effective_time_ns >= due_a[i].target_effective_time_ns);
                 FOGRE_CHECK(due_a[i].target_effective_time_ns >= previous_target);
                 previous_target = due_a[i].target_effective_time_ns;
+                previous_sequence = due_a[i].command_sequence;
             }
         }
+    }
+
+    // Invalid (NaN/Inf/unknown-kind) commands are rejected before queueing.
+    {
+        CommandChannelConfig config;
+        config.base_delay_ns = 1'000'000;
+        RandomStream jitter(1), speed_noise(2), steer_noise(3);
+        CommandChannel channel(config, jitter, speed_noise, steer_noise);
+
+        ControlCommandDraft nan_speed = make_draft(1, 0, 1);
+        nan_speed.speed_mps = std::numeric_limits<double>::quiet_NaN();
+        FOGRE_CHECK(channel.submit(nan_speed, 1) == SubmissionResult::kInvalidCommand);
+        ControlCommandDraft inf_steer = make_draft(2, 0, 1);
+        inf_steer.steering_value = std::numeric_limits<double>::infinity();
+        FOGRE_CHECK(channel.submit(inf_steer, 1) == SubmissionResult::kInvalidCommand);
+        ControlCommandDraft bad_kind = make_draft(3, 0, 1);
+        bad_kind.steering_kind = static_cast<SteeringKind>(99);
+        FOGRE_CHECK(channel.submit(bad_kind, 1) == SubmissionResult::kInvalidCommand);
+        FOGRE_CHECK(channel.pending_count() == 0);
+        FOGRE_CHECK(channel.invalid_rejected_count() == 3);
+        FOGRE_CHECK(channel.collect_effective(1'000'000).empty());
+        channel.clear();
+        FOGRE_CHECK(channel.invalid_rejected_count() == 0);
+    }
+
+    // Older-sequence commands arriving after a newer sequence are discarded.
+    {
+        CommandChannelConfig config;
+        config.base_delay_ns = 0;
+        RandomStream jitter(1), speed_noise(2), steer_noise(3);
+        CommandChannel channel(config, jitter, speed_noise, steer_noise);
+        FOGRE_CHECK(channel.submit(make_draft(2, 0, 1), 1) == SubmissionResult::kAccepted);
+        FOGRE_CHECK(channel.submit(make_draft(1, 0, 1), 1) == SubmissionResult::kAccepted);
+        auto due = channel.collect_effective(0);
+        FOGRE_CHECK(due.size() == 1);
+        if (due.size() == 1) {
+            FOGRE_CHECK(due[0].command_sequence == 2);
+        }
+        FOGRE_CHECK(channel.out_of_order_rejected_count() == 1);
+        FOGRE_CHECK(channel.submit(make_draft(3, 0, 1), 1) == SubmissionResult::kAccepted);
+        auto next = channel.collect_effective(0);
+        FOGRE_CHECK(next.size() == 1);
+        if (next.size() == 1) {
+            FOGRE_CHECK(next[0].command_sequence == 3);
+        }
+        channel.clear();
+        FOGRE_CHECK(channel.out_of_order_rejected_count() == 0);
+        FOGRE_CHECK(channel.submit(make_draft(1, 0, 1), 1) == SubmissionResult::kAccepted);
+        auto after_clear = channel.collect_effective(0);
+        FOGRE_CHECK(after_clear.size() == 1);
     }
 
     // Noise is applied once per delivered command, not per collect/physics step.

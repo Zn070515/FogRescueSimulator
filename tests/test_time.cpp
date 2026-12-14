@@ -118,5 +118,21 @@ int main()
     FOGRE_CHECK(throws_invalid_argument([] { SimClock bad{0}; }));
     FOGRE_CHECK(throws_invalid_argument([] { SimClock bad{-1}; }));
 
+    // Timestamp overflow is detected before mutating clock state.
+    {
+        SimClock near_max;
+        near_max.reset(std::numeric_limits<fogrescue::core::TimeNs>::max() - 1'000'000);
+        const auto before = near_max.now_ns();
+        FOGRE_CHECK(throws_as<std::overflow_error>([&] { (void)near_max.step(); }));
+        FOGRE_CHECK(near_max.now_ns() == before);
+        FOGRE_CHECK(near_max.step_count() == 0);
+
+        SimClock to_max;
+        to_max.reset(std::numeric_limits<fogrescue::core::TimeNs>::max() - 10'000'000);
+        FOGRE_CHECK(to_max.advance_to(std::numeric_limits<fogrescue::core::TimeNs>::max()) == 4);
+        FOGRE_CHECK(to_max.now_ns() == std::numeric_limits<fogrescue::core::TimeNs>::max());
+        FOGRE_CHECK(throws_as<std::overflow_error>([&] { (void)to_max.step(); }));
+    }
+
     return fogrescue::test::summary("test_time");
 }

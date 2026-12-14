@@ -1,8 +1,18 @@
 #include "fogrescue/core/command_channel.hpp"
 
+#include <cmath>
 #include <stdexcept>
 
 namespace fogrescue::core {
+namespace {
+
+auto valid_steering_kind(SteeringKind kind) noexcept -> bool
+{
+    return kind == SteeringKind::kFrontWheelRad || kind == SteeringKind::kYawRateRadPerS ||
+           kind == SteeringKind::kServoShafRad;
+}
+
+}  // namespace
 
 CommandChannel::CommandChannel(CommandChannelConfig config, RandomStream& jitter_stream,
                                RandomStream& speed_noise_stream,
@@ -23,6 +33,11 @@ auto CommandChannel::submit(ControlCommandDraft const& draft,
     if (draft.session_generation != current_session_generation) {
         ++stale_rejected_count_;
         return SubmissionResult::kStaleGeneration;
+    }
+    if (!std::isfinite(draft.speed_mps) || !std::isfinite(draft.steering_value) ||
+        !valid_steering_kind(draft.steering_kind)) {
+        ++invalid_rejected_count_;
+        return SubmissionResult::kInvalidCommand;
     }
 
     DurationNs jitter_ns = 0;
@@ -49,8 +64,14 @@ auto CommandChannel::collect_effective(TimeNs now_ns) -> std::vector<AppliedComm
     out.reserve(delivered.size());
     for (auto& item : delivered) {
         const ControlCommandDraft& draft = item.payload.draft;
-        const PerturbedCommand perturbed =
-            noise_model_.on_command_update(draft.speed_mps, draft.steering_value);
+        if (has_delivered_sequence_ && draft.sequence <= last_delivered_sequence_) {
+            ++out_of_order_rejected_count_;
+            continue;
+        }
+        has_delivered_sequence_ = true;
+        last_delivered_sequence_ = draft.sequence;
+        const PerturbedCommand perturbed = noise_model_.on_command_update(
+            draft.speed_mps, draft.steering_kind, draft.steering_value);
 
         AppliedCommand applied;
         applied.steering_kind = draft.steering_kind;
@@ -90,10 +111,24 @@ auto CommandChannel::stale_rejected_count() const noexcept -> std::uint64_t
     return stale_rejected_count_;
 }
 
+auto CommandChannel::out_of_order_rejected_count() const noexcept -> std::uint64_t
+{
+    return out_of_order_rejected_count_;
+}
+
+auto CommandChannel::invalid_rejected_count() const noexcept -> std::uint64_t
+{
+    return invalid_rejected_count_;
+}
+
 void CommandChannel::clear() noexcept
 {
     queue_.clear();
     stale_rejected_count_ = 0;
+    out_of_order_rejected_count_ = 0;
+    invalid_rejected_count_ = 0;
+    has_delivered_sequence_ = false;
+    last_delivered_sequence_ = 0;
 }
 
 }  // namespace fogrescue::core

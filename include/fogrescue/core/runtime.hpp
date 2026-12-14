@@ -154,6 +154,8 @@ class SimulationRuntime
     auto command_rejected_full_count() const noexcept -> std::uint64_t;
     auto command_dropped_count() const noexcept -> std::uint64_t;
     auto command_stale_rejected_count() const noexcept -> std::uint64_t;
+    auto command_out_of_order_rejected_count() const noexcept -> std::uint64_t;
+    auto command_invalid_rejected_count() const noexcept -> std::uint64_t;
 
    private:
     struct Worker;

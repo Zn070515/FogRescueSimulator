@@ -216,5 +216,59 @@ int main()
         }
     }
 
+    // Steering noise is unit-aware per SteeringKind (rad vs rad/s vs servo shaft rad).
+    {
+        CommandNoiseConfig unit_config;
+        unit_config.speed_sigma_mps = 0.0;
+        unit_config.steering_sigma_rad = 0.0;
+        unit_config.steering_sigma_yaw_rate_rad_per_s = 0.25;
+        unit_config.steering_sigma_servo_shaft_rad = 0.5;
+        RandomStream unit_speed_a(701), unit_steer_a(702);
+        CommandNoiseModel model_a(unit_config, unit_speed_a, unit_steer_a);
+        RandomStream unit_speed_b(701), unit_steer_b(702);
+        CommandNoiseModel unit_model_b(unit_config, unit_speed_b, unit_steer_b);
+
+        for (int i = 0; i < 20; ++i) {
+            const auto front =
+                model_a.on_command_update(1.0, fogrescue::core::SteeringKind::kFrontWheelRad, 0.1);
+            FOGRE_CHECK(front.steering == 0.1);
+            const auto front_b = unit_model_b.on_command_update(
+                1.0, fogrescue::core::SteeringKind::kFrontWheelRad, 0.1);
+            FOGRE_CHECK(front_b.steering == 0.1);
+        }
+        // Zero-sigma front-wheel noise did not consume steering RNG draws.
+        const auto yaw_a =
+            model_a.on_command_update(1.0, fogrescue::core::SteeringKind::kYawRateRadPerS, 0.2);
+        const auto yaw_b = unit_model_b.on_command_update(
+            1.0, fogrescue::core::SteeringKind::kYawRateRadPerS, 0.2);
+        FOGRE_CHECK(yaw_a.steering != 0.2);
+        FOGRE_CHECK(yaw_a.steering == yaw_b.steering);
+        const auto servo_a =
+            model_a.on_command_update(1.0, fogrescue::core::SteeringKind::kServoShafRad, 0.3);
+        const auto servo_b =
+            unit_model_b.on_command_update(1.0, fogrescue::core::SteeringKind::kServoShafRad, 0.3);
+        FOGRE_CHECK(servo_a.steering != 0.3);
+        FOGRE_CHECK(servo_a.steering == servo_b.steering);
+        FOGRE_CHECK(yaw_a.steering != servo_a.steering);
+
+        CommandNoiseConfig zero_config;
+        RandomStream unit_speed_zero(703), unit_steer_zero(704);
+        CommandNoiseModel identity(zero_config, unit_speed_zero, unit_steer_zero);
+        const auto identity_yaw =
+            identity.on_command_update(1.0, fogrescue::core::SteeringKind::kYawRateRadPerS, 0.2);
+        FOGRE_CHECK(identity_yaw.steering == 0.2);
+
+        CommandNoiseConfig bad_config;
+        bad_config.steering_sigma_yaw_rate_rad_per_s = -1.0;
+        bool threw = false;
+        try {
+            RandomStream unit_unit_speed_bad(705), unit_unit_steer_bad(706);
+            CommandNoiseModel bad(bad_config, unit_unit_speed_bad, unit_unit_steer_bad);
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
+    }
+
     return fogrescue::test::summary("test_random");
 }

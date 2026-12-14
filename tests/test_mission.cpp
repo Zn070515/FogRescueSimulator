@@ -1,5 +1,6 @@
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -276,6 +277,24 @@ void test_validation(SceneDefinition const& scene)
         engine_threw = true;
     }
     FOGRE_CHECK(engine_threw);
+
+    // Timeout timestamp overflow is rejected instead of invoking signed overflow UB.
+    MissionDefinition overflow_definition;
+    overflow_definition.id = "overflow";
+    overflow_definition.status = "test";
+    MissionRule timeout;
+    timeout.id = "max_timeout";
+    timeout.type = MissionRuleType::kTimeout;
+    timeout.duration_ns = std::numeric_limits<fogrescue::core::DurationNs>::max();
+    overflow_definition.rules.push_back(timeout);
+    MissionEngine overflow_engine(scene, overflow_definition);
+    bool overflow_threw = false;
+    try {
+        overflow_engine.reset(1);
+    } catch (std::overflow_error const&) {
+        overflow_threw = true;
+    }
+    FOGRE_CHECK(overflow_threw);
 }
 
 }  // namespace

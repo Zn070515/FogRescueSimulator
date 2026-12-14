@@ -10,13 +10,6 @@
 
 namespace fogrescue::core {
 
-/// Steering command semantics must be explicit; no implicit conversion between kinds.
-enum class SteeringKind : std::uint8_t {
-    kFrontWheelRad = 1,
-    kYawRateRadPerS = 2,
-    kServoShafRad = 3,
-};
-
 /// Draft command emitted by the upstream controller (experimental contract, docs/05).
 struct ControlCommandDraft
 {
@@ -41,6 +34,7 @@ enum class SubmissionResult {
     kAccepted,
     kRejectedFull,
     kStaleGeneration,
+    kInvalidCommand,
 };
 
 /// Effective command with perturbation provenance:
@@ -84,6 +78,8 @@ class CommandChannel
     auto rejected_full_count() const noexcept -> std::uint64_t;
     auto dropped_count() const noexcept -> std::uint64_t;
     auto stale_rejected_count() const noexcept -> std::uint64_t;
+    auto out_of_order_rejected_count() const noexcept -> std::uint64_t;
+    auto invalid_rejected_count() const noexcept -> std::uint64_t;
 
     /// Clears pending commands and counters (for session reset).
     void clear() noexcept;
@@ -100,6 +96,10 @@ class CommandChannel
     DelayQueue<Queued> queue_;
     CommandNoiseModel noise_model_;
     std::uint64_t stale_rejected_count_ = 0;
+    std::uint64_t out_of_order_rejected_count_ = 0;
+    std::uint64_t invalid_rejected_count_ = 0;
+    bool has_delivered_sequence_ = false;
+    std::uint64_t last_delivered_sequence_ = 0;
 };
 
 }  // namespace fogrescue::core

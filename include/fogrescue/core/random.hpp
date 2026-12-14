@@ -75,12 +75,23 @@ class GaussianChannel
     RandomStream* stream_ = nullptr;
 };
 
+/// Steering command semantics must be explicit; no implicit conversion between kinds.
+enum class SteeringKind : std::uint8_t {
+    kFrontWheelRad = 1,
+    kYawRateRadPerS = 2,
+    kServoShafRad = 3,
+};
+
 /// Configurable command-channel noise (docs/04_TIME_AND_FIDELITY.md).
 /// Values are sampled once per command update and held until the next update.
+/// Steering noise sigma is configured per steering semantic so units never mix
+/// (rad for angles, rad/s for yaw rate); zero sigma is an exact identity.
 struct CommandNoiseConfig
 {
     double speed_sigma_mps = 0.0;
-    double steering_sigma_rad = 0.0;
+    double steering_sigma_rad = 0.0;  // FRONT_WHEEL_RAD
+    double steering_sigma_yaw_rate_rad_per_s = 0.0;
+    double steering_sigma_servo_shaft_rad = 0.0;
 };
 
 struct PerturbedCommand
@@ -97,14 +108,20 @@ class CommandNoiseModel
 
     auto config() const noexcept -> CommandNoiseConfig;
 
-    /// Applies fresh Gaussian noise to a command update. Do not call this per
-    /// physics step; call it only when the upstream command is updated.
+    /// Applies fresh noise to a command update using the steering semantic's
+    /// unit-specific sigma. Kept for existing callers (front-wheel angle).
     auto on_command_update(double speed_cmd_mps, double steering_cmd) -> PerturbedCommand;
 
+    /// Applies fresh noise to a command update; steering sigma is selected by kind.
+    auto on_command_update(double speed_cmd_mps, SteeringKind steering_kind, double steering_cmd)
+        -> PerturbedCommand;
+
    private:
+    auto steering_sigma_for(SteeringKind kind) const noexcept -> double;
+
     CommandNoiseConfig config_;
     GaussianChannel speed_channel_;
-    GaussianChannel steering_channel_;
+    RandomStream* steering_stream_ = nullptr;
 };
 
 }  // namespace fogrescue::core

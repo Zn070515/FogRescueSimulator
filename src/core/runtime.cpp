@@ -3,6 +3,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -295,7 +296,31 @@ auto SimulationRuntime::submit_frame(Frame const& frame) -> FrameSubmissionResul
 
 auto SimulationRuntime::step_physics() -> bool
 {
-    if (!session_.step_physics()) {
+    if (session_.is_paused()) {
+        return false;
+    }
+    const TimeNs step_start = session_.now_ns();
+    const DurationNs step_ns = config_.session.physics_step_ns;
+    if (step_start > std::numeric_limits<TimeNs>::max() - step_ns) {
+        record_error("simulation time overflow");
+        return false;
+    }
+    const TimeNs step_target = step_start + step_ns;
+
+    // Transaction: integrate [t, t+dt) with the command effective at t, then
+    // commit the resulting world state at t+dt BEFORE processing events due at t+dt.
+    // Commands collected at t+dt become active only for the next interval.
+    Pose2D next_pose = session_.current_snapshot()->physical.vehicle_pose;
+    if (vehicle_ != nullptr) {
+        vehicle_->step(step_target, step_ns, active_vehicle_command_, next_pose);
+    }
+    if (vehicle_ != nullptr) {
+        const std::uint64_t mission_count =
+            session_.current_snapshot()->virtual_world.mission_events_recorded;
+        if (!session_.step_physics_with_state(next_pose, mission_count)) {
+            return false;
+        }
+    } else if (!session_.step_physics()) {
         return false;
     }
 
@@ -358,11 +383,6 @@ auto SimulationRuntime::step_physics() -> bool
             active_vehicle_command_ = command;
         }
         effective_commands_.push_back(std::move(command));
-    }
-    if (vehicle_ != nullptr) {
-        Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
-        vehicle_->step(now, config_.session.physics_step_ns, active_vehicle_command_, pose);
-        session_.set_vehicle_pose(pose);
     }
     return true;
 }
@@ -511,6 +531,16 @@ auto SimulationRuntime::command_stale_rejected_count() const noexcept -> std::ui
     return command_channel_ ? command_channel_->stale_rejected_count() : 0U;
 }
 
+auto SimulationRuntime::command_out_of_order_rejected_count() const noexcept -> std::uint64_t
+{
+    return command_channel_ ? command_channel_->out_of_order_rejected_count() : 0U;
+}
+
+auto SimulationRuntime::command_invalid_rejected_count() const noexcept -> std::uint64_t
+{
+    return command_channel_ ? command_channel_->invalid_rejected_count() : 0U;
+}
+
 void SimulationRuntime::rebuild_io()
 {
     observation_pipeline_ = std::make_unique<ObservationPipeline>(
@@ -533,6 +563,8 @@ void SimulationRuntime::submit_command(AlgorithmCommandIntent const& intent, Tim
     const SubmissionResult result = command_channel_->submit(draft, session_.generation());
     if (result == SubmissionResult::kAccepted) {
         ++submitted_command_count_;
+    } else if (result == SubmissionResult::kInvalidCommand) {
+        record_error("invalid non-finite control command rejected");
     }
 }
 
