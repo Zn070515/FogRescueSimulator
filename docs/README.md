@@ -38,6 +38,7 @@
 - [`adr/017-formal-renderer-observation-chain.md`](adr/017-formal-renderer-observation-chain.md) — 正式渲染模块、四类视图、虚拟显示屏/拍屏相机观测链路与实验雾光学
 - [`adr/018-graphical-workbench-main-workspace.md`](adr/018-graphical-workbench-main-workspace.md) — 图形化工作台主界面（共享窗口、会话编排、五视图/观测/遥测/时间线/曲线与自动验证）
 - [`adr/019-model-workspace.md`](adr/019-model-workspace.md) — 图形化模型工作区（ONNX/TFLite 真实模型导入、推理结果/耗时/预处理预览与错误状态）
+- [`adr/020-algorithm-workspace.md`](adr/020-algorithm-workspace.md) — 图形化算法工作区（C ABI v1 插件加载、失败安全热重载、真实指令/DebugOutput 展示）
 
 ## 验证报告
 
@@ -66,6 +67,7 @@
 - [`reports/2026-12-14-formal-renderer-observation-chain.md`](reports/2026-12-14-formal-renderer-observation-chain.md) — 正式渲染模块与真实观测链路（四视图/拍屏/雾光学/多QR/撕裂）验证报告
 - [`reports/2026-12-14-graphical-workbench-main-workspace.md`](reports/2026-12-14-graphical-workbench-main-workspace.md) — 图形化工作台主界面（共享窗口、观测/遥测/时间线/曲线、实时调参、Reset 代际）验证报告
 - [`reports/2026-12-14-model-workspace.md`](reports/2026-12-14-model-workspace.md) — 图形化模型工作区（ONNX/TFLite 真实推理、预处理预览、错误/未配置路径）验证报告
+- [`reports/2026-12-14-algorithm-workspace.md`](reports/2026-12-14-algorithm-workspace.md) — 模型工作区两轮自审修复与算法工作区（C ABI 插件加载/重载/指令/DebugOutput）验证报告
 
 ## 基线与配置
 
