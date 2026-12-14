@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 project(FogRescueSimulator
     VERSION 0.1.0
     DESCRIPTION "High-fidelity virtual-physical driving simulator for the Fog Rescue competition"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -23,6 +23,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 #   workbench / cli compose services. Core must not depend on GPU, UI or inference.
 # Only the W0 build-chain skeleton exists at the moment.
 add_subdirectory(src/core)
+
+# Optional W2 render-selection PoC (raylib fetched via FetchContent; off by default).
+option(FOGRE_BUILD_RENDER_POC "Build raylib offscreen render PoC (requires network)" OFF)
+if(FOGRE_BUILD_RENDER_POC)
+    add_subdirectory(poc/render_poc)
+endif()
 
 enable_testing()
 add_subdirectory(tests)

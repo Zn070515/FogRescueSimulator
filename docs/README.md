@@ -22,6 +22,7 @@
 - 已记录：[`adr/000-baseline.md`](adr/000-baseline.md) — 仓库现状、本机工具链探测、构建基线、待决项（历史记录）
 - 已记录：[`adr/001-python-and-linux-dev.md`](adr/001-python-and-linux-dev.md) — 根目录 uv `.venv` 与 WSL Ubuntu-24.04 Linux 构建基线
 - 已记录：[`adr/002-public-release-sanitization.md`](adr/002-public-release-sanitization.md) — 公开仓库脱敏、删除内部存档、重建公开基线 MANIFEST 与历史清理
+- 已记录：[`adr/003-render-poc-raylib.md`](adr/003-render-poc-raylib.md) — 渲染选型 PoC（raylib/OpenGL）实测结果与 W2 初始渲染路径
 
 ## 报告与原始记录
 
@@ -30,6 +31,7 @@
 - [`reports/2026-12-14-wsl-linux-build.md`](reports/2026-12-14-wsl-linux-build.md) — uv 环境与 WSL Ubuntu-24.04 下 Linux Debug/Release 构建验证记录
 - [`reports/2026-12-14-w1-core.md`](reports/2026-12-14-w1-core.md) — W1 仿真核心初版（时钟/事件/延迟/随机流/扰动/会话）与 A02/A03/A04/A09 部分验证记录
 - [`reports/2026-12-14-w1-perturbance-channel.md`](reports/2026-12-14-w1-perturbance-channel.md) — OU 相关噪声、共享源协方差与指令扰动通道（A05/A10）验证记录
+- [`reports/2026-12-14-w2-camera-observation-render-poc.md`](reports/2026-12-14-w2-camera-observation-render-poc.md) — 相机投影、不可变观察帧与 raylib 离屏渲染 PoC 验证记录
 
 ## 基线与资料
 
