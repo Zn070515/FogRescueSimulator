@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-14
 - **状态**：Accepted（设计已经用户确认并完成两轮自审修订）
-- **关联**：`docs/03_WORLD.md`、`docs/05_INTEGRATION.md`、`docs/06_WORKBENCH.md`、`docs/08_DELIVERY_AND_TESTS.md`、[ADR-013](../adr/013-workbench-core-experiment-log.md)、[ADR-017](../adr/017-formal-renderer-observation-chain.md)
+- **关联**：`docs/03_WORLD.md`、`docs/05_INTEGRATION.md`、`docs/06_WORKBENCH.md`、`docs/08_DELIVERY_AND_TESTS.md`、[ADR-013](../../adr/013-workbench-core-experiment-log.md)、[ADR-017](../../adr/017-formal-renderer-observation-chain.md)
 
 ## 1. 目标与边界
 

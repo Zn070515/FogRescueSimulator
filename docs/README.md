@@ -36,6 +36,7 @@
 - [`adr/015-vehicle-boundary-and-experimental-mission-engine.md`](adr/015-vehicle-boundary-and-experimental-mission-engine.md) — W6 车辆边界占位（TestPoseProvider/TestVehicleStub）与 W7 实验任务事件引擎
 - [`adr/016-world-integration-and-transaction.md`](adr/016-world-integration-and-transaction.md) — 世界集成冲刺：步进事务因果性、双世界语义、任务/相机集成、有界事件流与安全边界
 - [`adr/017-formal-renderer-observation-chain.md`](adr/017-formal-renderer-observation-chain.md) — 正式渲染模块、四类视图、虚拟显示屏/拍屏相机观测链路与实验雾光学
+- [`adr/018-graphical-workbench-main-workspace.md`](adr/018-graphical-workbench-main-workspace.md) — 图形化工作台主界面（共享窗口、会话编排、五视图/观测/遥测/时间线/曲线与自动验证）
 
 ## 验证报告
 
@@ -62,6 +63,7 @@
 - [`reports/2026-12-14-review-architecture-ci-gate.md`](reports/2026-12-14-review-architecture-ci-gate.md) — 问题审阅架构（RA 规则）、CI/workflow lint 接入与模板加固验证
 - [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 - [`reports/2026-12-14-formal-renderer-observation-chain.md`](reports/2026-12-14-formal-renderer-observation-chain.md) — 正式渲染模块与真实观测链路（四视图/拍屏/雾光学/多QR/撕裂）验证报告
+- [`reports/2026-12-14-graphical-workbench-main-workspace.md`](reports/2026-12-14-graphical-workbench-main-workspace.md) — 图形化工作台主界面（共享窗口、观测/遥测/时间线/曲线、实时调参、Reset 代际）验证报告
 
 ## 基线与配置
 
