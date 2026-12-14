@@ -5,6 +5,7 @@ add_library(fogrescue_core STATIC
     dynamic_algorithm.cpp
     event_scheduler.cpp
     image_preprocess.cpp
+    litert_model.cpp
     model_profile.cpp
     observation.cpp
     observation_pipeline.cpp
@@ -25,6 +26,7 @@ target_include_directories(fogrescue_core
 )
 target_include_directories(fogrescue_core SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party
+    ${PROJECT_SOURCE_DIR}/third_party/litert
 )
 find_package(Threads REQUIRED)
 target_link_libraries(fogrescue_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)

@@ -34,7 +34,7 @@ ControlCommandDraft {
 
 系统必须支持在不编写算法插件的情况下，加载至少一种实际模型文件，对实际渲染/拍屏观测执行真实计算并展示结果。模型推理与传统视觉、二维码、分类、路径规划均是平等的算法模块；内置通用推理适配层，不将 YOLO 作为中心。后端候选为 ONNX Runtime CPU 与 NCNN（`.param`+`.bin`，含适用 INT8），首个 PoC 由可用性决定，不承诺任意模型都能自动运行。CUDA 为可选能力，不强制安装。
 
-首版已实现 `OnnxModel`（`core/onnx_model`）：动态加载 ONNX Runtime C API，支持单输入/单输出 float32 固定形状模型文件并执行真实推理，坏文件/坏库/尺寸不匹配显式报错（见 ADR-008）。`ModelProfile` JSON schema v1（含 layout/color_order/resize/normalize/labels/confidence_threshold 严格校验）、图像预处理与分类推理适配 `OnnxModelAlgorithm`（帧绑定 DebugOutput）已实现，见 ADR-009 与 `config/models/`。
+首版已实现 `OnnxModel`（`core/onnx_model`）：动态加载 ONNX Runtime C API，支持单输入/单输出 float32 固定形状模型文件并执行真实推理，坏文件/坏库/尺寸不匹配显式报错（见 ADR-008）。`ModelProfile` JSON schema v1（含 layout/color_order/resize/normalize/labels/confidence_threshold 严格校验）、图像预处理与分类推理适配 `OnnxModelAlgorithm`（帧绑定 DebugOutput）已实现，见 ADR-009 与 `config/models/`。另新增 `TfliteModel`（`core/litert_model`）：动态加载 LiteRT C API，支持单输入/单输出 float32/int8/uint8 张量的 TFLite 模型原始推理，包含动态 batch 解析与 per-tensor 量化参数读取（见 ADR-011）。
 
 `ModelProfile` 描述后端、路径、输入输出节点、tensor shape/layout、颜色顺序、归一化、resize/letterbox、任务与后处理、类别表、置信度/NMS、线程及设备。未配置后处理时，只展示真实 tensor 信息，不伪造检测框。导入错误、shape 不符、算子不支持、后端缺失均应可诊断，禁止静默回退为假推理。模型实际输出映射回原图坐标时，叠加必须引用对应 `frame_id`，并提示结果过期。模型文件仅作为推理输入，不集成训练、转换、量化生产或数据集功能。
 

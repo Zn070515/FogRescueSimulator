@@ -23,3 +23,4 @@
 | [008](008-onnx-model-backend.md) | ONNX Runtime 动态加载与首版模型推理切片 | Accepted | 2026-12-14 | vendored C API 头文件、`OnnxModel` 动态加载运行库、单输入/输出 float32 真实推理与坏文件拒绝 |
 | [009](009-model-profile-and-preprocess.md) | ModelProfile 合同、图像预处理与分类推理适配 | Accepted | 2026-12-14 | schema v1 profile 严格校验、RGB/BGR/nearest/bilinear/归一化预处理、`OnnxModelAlgorithm` 帧绑定分类输出 |
 | [010](010-async-algorithm-worker.md) | 异步算法 Worker 模式与耗时记录 | Accepted | 2026-12-14 | 后台 worker 线程、latest-wins 单槽 pending、pause/reset/generation 隔离、wall-clock 耗时记录 |
+| [011](011-litert-tflite-backend.md) | LiteRT（TFLite）动态加载后端与复杂 INT8 模型推理 | Accepted | 2026-12-14 | vendored LiteRT v2.4.1 C API 头文件、`TfliteModel` 动态加载运行库与 mybike 5 类 YOLOv3 INT8 模型真实推理对照 |

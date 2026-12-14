@@ -28,6 +28,7 @@
 - [`adr/008-onnx-model-backend.md`](adr/008-onnx-model-backend.md) — ONNX Runtime 动态加载与首版真实模型推理切片
 - [`adr/009-model-profile-and-preprocess.md`](adr/009-model-profile-and-preprocess.md) — ModelProfile 合同、图像预处理与分类推理适配
 - [`adr/010-async-algorithm-worker.md`](adr/010-async-algorithm-worker.md) — 异步算法 Worker 模式、latest-wins 队列、生命周期隔离与耗时记录
+- [`adr/011-litert-tflite-backend.md`](adr/011-litert-tflite-backend.md) — LiteRT（TFLite）动态加载后端与复杂 INT8 检测模型原始推理
 
 ## 验证报告
 
@@ -45,6 +46,7 @@
 - [`reports/2026-12-14-w5-model-profile-inference.md`](reports/2026-12-14-w5-model-profile-inference.md) — ModelProfile、图像预处理与分类模型推理适配验证
 - [`reports/2026-12-14-cpp-memory-safety-review.md`](reports/2026-12-14-cpp-memory-safety-review.md) — C++ 内存安全（野指针/泄漏/UB/资源释放）审查与 Sanitizer 结果
 - [`reports/2026-12-14-w2-w3-async-algorithm-mode.md`](reports/2026-12-14-w2-w3-async-algorithm-mode.md) — 异步算法 Worker 模式与耗时记录验证
+- [`reports/2026-12-14-w5-litert-tflite-model.md`](reports/2026-12-14-w5-litert-tflite-model.md) — 复杂 INT8 TFLite 模型（mybike 5 类）LiteRT 后端导入与推理验证
 - [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 
 ## 基线与配置
