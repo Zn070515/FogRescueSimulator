@@ -9,6 +9,7 @@
 using fogrescue::core::DeliveredObservation;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::ObservationOrderPolicy;
 using fogrescue::core::ObservationPipeline;
 using fogrescue::core::ObservationPipelineConfig;
 using fogrescue::core::ObservationSource;
@@ -32,10 +33,12 @@ bool throws_invalid_argument(Fn&& fn)
     }
 }
 
-Frame make_frame(std::uint64_t frame_id, std::uint64_t generation, TimeNs capture)
+Frame make_frame(std::uint64_t frame_id, std::uint64_t generation, TimeNs capture,
+                 TimeNs delivery = -1)
 {
-    return Frame(1, frame_id, generation, capture, capture, ObservationSource::kVirtualCamera, 1, 1,
-                 PixelFormat::kGray8,
+    const TimeNs available = delivery >= 0 ? delivery : capture;
+    return Frame(1, frame_id, generation, capture, available, ObservationSource::kVirtualCamera, 1,
+                 1, PixelFormat::kGray8,
                  std::vector<std::uint8_t>{static_cast<std::uint8_t>(frame_id)});
 }
 
@@ -133,6 +136,7 @@ int main()
         config.base_delay_ns = 40'000'000;
         config.max_jitter_ns = 5'000'000;
         config.capacity = 32;
+        config.order_policy = ObservationOrderPolicy::kAllowOutOfOrder;
         RandomStream jitter_a(42), jitter_b(42);
         ObservationPipeline a(config, jitter_a);
         ObservationPipeline b(config, jitter_b);
@@ -157,6 +161,61 @@ int main()
                 previous_target = due_a[i].target_delivery_time_ns;
             }
         }
+    }
+
+    // Frame availability/time completion: delivery delay starts after the frame
+    // is available (delivery_time_ns), not before exposure/readout completes.
+    {
+        RandomStream jitter(55);
+        ObservationPipelineConfig config;
+        config.base_delay_ns = 10'000'000;
+        ObservationPipeline pipeline(config, jitter);
+        const TimeNs capture = 1'000'000;
+        const TimeNs available = capture + 500'000;
+        FOGRE_CHECK(pipeline.submit(make_frame(4, 1, capture, available), 1) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(pipeline.poll_delivered(available + 9'999'999, 1).empty());
+        auto delivered = pipeline.poll_delivered(available + 10'000'000, 1);
+        FOGRE_CHECK(delivered.size() == 1);
+        if (delivered.size() == 1) {
+            FOGRE_CHECK(delivered[0].capture_time_ns == capture);
+            FOGRE_CHECK(delivered[0].target_delivery_time_ns == available + 10'000'000);
+            FOGRE_CHECK(delivered[0].actual_delivery_time_ns == available + 10'000'000);
+        }
+    }
+
+    // Old observations cannot be delivered after newer ones by default: a frame
+    // that arrives late with an older frame_id is dropped.
+    {
+        RandomStream jitter(56);
+        ObservationPipelineConfig config;
+        config.base_delay_ns = 0;
+        ObservationPipeline pipeline(config, jitter);
+        // F1 captured earlier but becomes available at t=60; F2 available at t=50.
+        FOGRE_CHECK(pipeline.submit(make_frame(1, 1, 0, 60), 1) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(pipeline.submit(make_frame(2, 1, 20, 50), 1) ==
+                    FrameSubmissionResult::kAccepted);
+        auto first = pipeline.poll_delivered(55, 1);
+        FOGRE_CHECK(first.size() == 1);
+        if (first.size() == 1) {
+            FOGRE_CHECK(first[0].frame_id == 2);
+        }
+        auto second = pipeline.poll_delivered(65, 1);
+        FOGRE_CHECK(second.empty());
+        FOGRE_CHECK(pipeline.out_of_order_dropped_count() == 1);
+
+        // AllowOutOfOrder policy preserves legacy ready-time delivery for opt-in comparisons.
+        RandomStream jitter_legacy(56);
+        config.order_policy = ObservationOrderPolicy::kAllowOutOfOrder;
+        ObservationPipeline legacy(config, jitter_legacy);
+        FOGRE_CHECK(legacy.submit(make_frame(1, 1, 0, 60), 1) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(legacy.submit(make_frame(2, 1, 20, 50), 1) == FrameSubmissionResult::kAccepted);
+        auto legacy_first = legacy.poll_delivered(55, 1);
+        FOGRE_CHECK(legacy_first.size() == 1 && legacy_first[0].frame_id == 2);
+        auto legacy_second = legacy.poll_delivered(65, 1);
+        FOGRE_CHECK(legacy_second.size() == 1 && legacy_second[0].frame_id == 1);
+        FOGRE_CHECK(legacy.out_of_order_dropped_count() == 0);
     }
 
     // Stale generation rejection on submit and discarding of queued old frames on poll.

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "fogrescue/core/delay_queue.hpp"
@@ -12,12 +13,22 @@
 
 namespace fogrescue::core {
 
+enum class ObservationOrderPolicy : std::uint8_t {
+    /// Drop any due frame whose frame_id is not newer than the latest delivered
+    /// frame (prevents older observations from producing newer control commands).
+    kDropStaleFrameId = 1,
+    /// Legacy/experimental: deliver in ready-time order even when an older
+    /// frame arrives after a newer one.
+    kAllowOutOfOrder = 2,
+};
+
 struct ObservationPipelineConfig
 {
     DurationNs base_delay_ns = 0;
     DurationNs max_jitter_ns = 0;  // uniform integer jitter in [0, max_jitter_ns]
     std::size_t capacity = 64;
     OverflowPolicy overflow = OverflowPolicy::kRejectNew;
+    ObservationOrderPolicy order_policy = ObservationOrderPolicy::kDropStaleFrameId;
 };
 
 enum class FrameSubmissionResult {
@@ -61,6 +72,7 @@ class ObservationPipeline
     auto dropped_count() const noexcept -> std::uint64_t;
     auto stale_rejected_count() const noexcept -> std::uint64_t;
     auto stale_discarded_count() const noexcept -> std::uint64_t;
+    auto out_of_order_dropped_count() const noexcept -> std::uint64_t;
 
     /// Clears pending frames and counters (for session reset).
     void clear() noexcept;
@@ -71,6 +83,9 @@ class ObservationPipeline
     DelayQueue<std::shared_ptr<const Frame>> queue_;
     std::uint64_t stale_rejected_count_ = 0;
     std::uint64_t stale_discarded_count_ = 0;
+    std::uint64_t out_of_order_dropped_count_ = 0;
+    std::uint64_t last_delivery_generation_ = 0;
+    std::optional<std::uint64_t> last_delivered_frame_id_;
 };
 
 }  // namespace fogrescue::core

@@ -140,3 +140,36 @@ add_dependencies(test_dynamic_algorithm
     fogrescue_test_plugin_noentry
 )
 set_tests_properties(core.dynamic_algorithm PROPERTIES TIMEOUT 120 LABELS "core;integration;plugin")
+
+if(TARGET FogRescue::Render)
+    fogrescue_add_test(test_render_observation_source test_render_observation_source.cpp
+        core.render_observation_source)
+    target_link_libraries(test_render_observation_source PRIVATE FogRescue::Render)
+    set_tests_properties(core.render_observation_source PROPERTIES
+        TIMEOUT 120 LABELS "core;renderer;integration")
+endif()
+
+if(FOGRE_BUILD_WORKBENCH_GUI)
+    add_executable(test_workbench_logic
+        test_workbench_logic.cpp
+        ${PROJECT_SOURCE_DIR}/src/workbench_ui/algorithm_workspace.cpp
+        ${PROJECT_SOURCE_DIR}/src/workbench_ui/model_workspace.cpp
+    )
+    target_link_libraries(test_workbench_logic PRIVATE FogRescue::Core FogRescue::Algorithms)
+    target_include_directories(test_workbench_logic PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/workbench_ui
+        ${PROJECT_SOURCE_DIR}/third_party
+    )
+    if(MSVC)
+        target_compile_options(test_workbench_logic PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(test_workbench_logic PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    endif()
+    target_compile_definitions(test_workbench_logic PRIVATE
+        FOGRE_PLUGIN_A_PATH="$<TARGET_FILE:fogrescue_test_plugin_a>"
+    )
+    add_dependencies(test_workbench_logic fogrescue_test_plugin_a)
+    add_test(NAME core.workbench_logic COMMAND test_workbench_logic)
+    set_tests_properties(core.workbench_logic PROPERTIES TIMEOUT 120
+        LABELS "core;unit;workbench")
+endif()

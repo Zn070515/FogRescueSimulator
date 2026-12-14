@@ -114,10 +114,11 @@ class SequenceAlgorithm : public IAlgorithm
     std::size_t call_index_ = 0;
 };
 
-auto make_frame(std::uint64_t generation, TimeNs capture_time_ns) -> Frame
+auto make_frame(std::uint64_t generation, TimeNs capture_time_ns, std::uint64_t frame_id = 1)
+    -> Frame
 {
     std::vector<std::uint8_t> pixels(4U * 3U * 3U, 128U);
-    return Frame(1, 1, generation, capture_time_ns, capture_time_ns,
+    return Frame(1, frame_id, generation, capture_time_ns, capture_time_ns,
                  ObservationSource::kVirtualCamera, 4, 3, PixelFormat::kRgb8, std::move(pixels));
 }
 
@@ -369,9 +370,9 @@ void test_command_timing_boundaries(SceneDefinition const& scene)
         SequenceAlgorithm algorithm({2.0, 0.0, -1.0});
         RuntimeConfig config = base_config(kStep, 0, &stub);
         SimulationRuntime runtime(config, algorithm);
-        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0, 1)) ==
                     FrameSubmissionResult::kAccepted);
-        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0, 2)) ==
                     FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());  // t=10 ms: two commands due at same time
         FOGRE_CHECK(runtime.effective_commands().size() == 2);
@@ -383,7 +384,7 @@ void test_command_timing_boundaries(SceneDefinition const& scene)
         FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
         FOGRE_CHECK(runtime.step_physics());  // t=20 ms: stop command -> no motion
         FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
-        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 20'000'000)) ==
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 20'000'000, 3)) ==
                     FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());  // t=30 ms: frame delivered, reverse issued
         FOGRE_CHECK(runtime.effective_commands().size() == 3);
@@ -407,7 +408,7 @@ void test_command_timing_boundaries(SceneDefinition const& scene)
         FOGRE_CHECK(runtime.command_invalid_rejected_count() == 1);
         FOGRE_CHECK(runtime.error_count() == 1);
         FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
-        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 10'000'000)) ==
+        FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 10'000'000, 2)) ==
                     FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());  // t=20 ms: valid command issued/collected
         FOGRE_CHECK(runtime.effective_commands().size() == 1);

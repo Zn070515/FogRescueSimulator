@@ -78,10 +78,13 @@ class IAlgorithm
 /// streaming workbench/logging consumers do not depend on unbounded retention.
 struct RuntimeHistoryConfig
 {
-    std::size_t max_observations = 4096;
-    std::size_t max_debug_outputs = 4096;
-    std::size_t max_algorithm_timings = 4096;
-    std::size_t max_effective_commands = 4096;
+    std::size_t max_observations = 512;
+    /// Byte budget for retained raw observation frames (shared pixel buffers).
+    /// Defaults to 256 MiB; 0 disables retaining raw observation history.
+    std::size_t max_observation_bytes = 256U * 1024U * 1024U;
+    std::size_t max_debug_outputs = 1024;
+    std::size_t max_algorithm_timings = 2048;
+    std::size_t max_effective_commands = 2048;
     std::size_t max_errors = 256;
 };
 
@@ -190,6 +193,7 @@ class SimulationRuntime
     auto observation_dropped_count() const noexcept -> std::uint64_t;
     auto observation_stale_rejected_count() const noexcept -> std::uint64_t;
     auto observation_stale_discarded_count() const noexcept -> std::uint64_t;
+    auto observation_out_of_order_dropped_count() const noexcept -> std::uint64_t;
 
     /// Command channel queue/counter telemetry (workbench W4).
     auto command_pending_count() const noexcept -> std::size_t;
@@ -219,6 +223,7 @@ class SimulationRuntime
     std::unique_ptr<CommandChannel> command_channel_;
     std::unique_ptr<Worker> worker_;
     std::vector<DeliveredObservation> delivered_observations_;
+    std::size_t observation_history_bytes_ = 0;
     std::vector<DebugOutput> debug_outputs_;
     std::vector<AppliedCommand> effective_commands_;
     std::vector<AlgorithmTimingRecord> algorithm_timings_;

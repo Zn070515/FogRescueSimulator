@@ -555,6 +555,45 @@ void test_bounded_runtime_history(SceneDefinition const& scene)
     FOGRE_CHECK(telemetry.history_dropped == 4);
 }
 
+void test_observation_byte_budget(SceneDefinition const& scene)
+{
+    // Byte budget evicts old observation frames before retaining a new one.
+    {
+        WorkbenchConfig config = base_config(scene);
+        config.runtime.history.max_observations = 10;
+        config.runtime.history.max_observation_bytes = 40;  // one 36-byte frame fits
+        ScriptedAlgorithm algorithm;
+        WorkbenchController controller(std::move(config), algorithm);
+        FOGRE_CHECK(controller.submit_frame(make_frame(1, controller.runtime().generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(50'000'000) == 10);
+        const Frame frame2 =
+            make_frame(2, controller.runtime().generation(), controller.runtime().now_ns());
+        FOGRE_CHECK(controller.submit_frame(frame2) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(100'000'000) == 10);
+        const auto& runtime = controller.runtime();
+        FOGRE_CHECK(runtime.delivered_observations().size() == 1);
+        if (!runtime.delivered_observations().empty()) {
+            FOGRE_CHECK(runtime.delivered_observations()[0].frame_id == 2);
+        }
+        FOGRE_CHECK(runtime.delivered_observation_count() == 2);
+        FOGRE_CHECK(runtime.history_dropped_count() == 1);
+    }
+    // A frame larger than the entire byte budget is not retained (counted as dropped).
+    {
+        WorkbenchConfig config = base_config(scene);
+        config.runtime.history.max_observation_bytes = 10;
+        ScriptedAlgorithm algorithm;
+        WorkbenchController controller(std::move(config), algorithm);
+        FOGRE_CHECK(controller.submit_frame(make_frame(1, controller.runtime().generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(50'000'000) == 10);
+        FOGRE_CHECK(controller.runtime().delivered_observations().empty());
+        FOGRE_CHECK(controller.runtime().delivered_observation_count() == 1);
+        FOGRE_CHECK(controller.runtime().history_dropped_count() == 1);
+    }
+}
+
 void test_world_mission_integration(SceneDefinition const& scene)
 {
     const auto mission = load_mission_from_file(
@@ -618,6 +657,7 @@ int main()
     test_recorder_and_replay();
     test_workbench_controls_and_export(scene);
     test_bounded_runtime_history(scene);
+    test_observation_byte_budget(scene);
     test_world_mission_integration(scene);
     return fogrescue::test::summary("test_workbench");
 }

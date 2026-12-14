@@ -446,6 +446,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["observation_dropped"] = t.observation_dropped;
     telemetry_json["observation_stale_rejected"] = t.observation_stale_rejected;
     telemetry_json["observation_stale_discarded"] = t.observation_stale_discarded;
+    telemetry_json["observation_out_of_order_dropped"] = t.observation_out_of_order_dropped;
     telemetry_json["command_pending"] = t.command_pending;
     telemetry_json["command_rejected_full"] = t.command_rejected_full;
     telemetry_json["command_dropped"] = t.command_dropped;

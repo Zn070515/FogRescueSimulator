@@ -969,13 +969,14 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
     line(fmt("healthy=%d errors=%llu history_drop=%llu", telemetry.healthy ? 1 : 0,
              static_cast<unsigned long long>(telemetry.algorithm_errors),
              static_cast<unsigned long long>(telemetry.history_dropped)));
-    line(fmt("obs delivered=%llu pending=%zu drop=%llu stale=%llu",
+    line(fmt("obs delivered=%llu pending=%zu drop=%llu stale=%llu order_drop=%llu",
              static_cast<unsigned long long>(telemetry.delivered_observations),
              telemetry.observation_pending,
              static_cast<unsigned long long>(telemetry.observation_dropped +
                                              telemetry.observation_rejected_full),
              static_cast<unsigned long long>(telemetry.observation_stale_rejected +
-                                             telemetry.observation_stale_discarded)));
+                                             telemetry.observation_stale_discarded),
+             static_cast<unsigned long long>(telemetry.observation_out_of_order_dropped)));
     line(fmt("cmd submitted=%llu effective=%llu pending=%zu drop=%llu invalid=%llu",
              static_cast<unsigned long long>(telemetry.submitted_commands),
              static_cast<unsigned long long>(telemetry.effective_commands),

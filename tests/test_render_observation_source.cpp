@@ -1,0 +1,251 @@
+// FRS-01/02/03 causality tests for the render observation scheduler:
+// - display refresh events use the latest WorldSnapshot at or before the event
+//   time (zero-order hold), never a future snapshot;
+// - screen capture is split into CaptureStart -> display refreshes ->
+//   CaptureComplete, with frame delivery_time_ns = exposure/readout completion;
+// - rolling shutter rows sample the correct display refresh history across
+//   refresh boundaries during real time-driven scheduling;
+// - reset clears display history and pending captures.
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "check.hpp"
+#include "fogrescue/core/screen_camera.hpp"
+#include "fogrescue/core/world.hpp"
+#include "fogrescue/render/observation_source.hpp"
+#include "fogrescue/render/renderer.hpp"
+
+using fogrescue::core::CameraPose;
+using fogrescue::core::DisplayFrameView;
+using fogrescue::core::EntityDefinition;
+using fogrescue::core::EntityKind;
+using fogrescue::core::EntityShape;
+using fogrescue::core::Frame;
+using fogrescue::core::ObservationSource;
+using fogrescue::core::PixelFormat;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::TimeNs;
+using fogrescue::core::Vec3;
+using fogrescue::core::WorldSnapshot;
+using fogrescue::core::WorldState;
+using fogrescue::render::ObservationChainMode;
+using fogrescue::render::RendererConfig;
+using fogrescue::render::RenderObservationSource;
+using fogrescue::render::RenderObservationSourceConfig;
+using fogrescue::render::WorldRenderer;
+
+namespace {
+
+auto make_scene() -> std::shared_ptr<SceneDefinition>
+{
+    auto scene = std::make_shared<SceneDefinition>();
+    scene->schema_version = 1;
+    scene->id = "render_source_causality";
+    scene->status = "experimental";
+    scene->arena_width_m = 4.0;
+    scene->arena_height_m = 2.4;
+    EntityDefinition road;
+    road.id = "road";
+    road.layer = fogrescue::core::WorldLayer::kVirtual;
+    road.kind = EntityKind::kRoad;
+    road.shape = EntityShape::kBox;
+    road.placement.position_m = Vec3{2.0, 1.2, 0.0};
+    road.extent_x_m = 3.6;
+    road.extent_y_m = 1.2;
+    road.extent_z_m = 0.02;
+    road.observation_visible = true;
+    road.visible = true;
+    EntityDefinition obstacle;
+    obstacle.id = "obstacle";
+    obstacle.layer = fogrescue::core::WorldLayer::kPhysical;
+    obstacle.kind = EntityKind::kRealObstacle;
+    obstacle.shape = EntityShape::kBox;
+    obstacle.placement.position_m = Vec3{2.6, 1.5, 0.0};
+    obstacle.extent_x_m = 0.5;
+    obstacle.extent_y_m = 0.5;
+    obstacle.extent_z_m = 0.6;
+    obstacle.collidable = true;
+    obstacle.observation_visible = true;
+    obstacle.visible = true;
+    scene->entities.push_back(road);
+    scene->entities.push_back(obstacle);
+    return scene;
+}
+
+auto make_snapshot(std::shared_ptr<SceneDefinition> const& scene, TimeNs time_ns, double x_m,
+                   double y_m = 1.2, double yaw_rad = 0.0) -> WorldSnapshot
+{
+    auto state = std::make_shared<WorldState>();
+    state->simulation_time_ns = time_ns;
+    state->revision = static_cast<std::uint64_t>(time_ns + 1);
+    state->session_generation = 1;
+    state->scene = scene;
+    state->physical.vehicle_pose = fogrescue::core::Pose2D{x_m, y_m, yaw_rad};
+    return state;
+}
+
+auto make_config() -> RendererConfig
+{
+    RendererConfig config;
+    config.view_width = 32;
+    config.view_height = 24;
+    config.display.width = 32;
+    config.display.height = 24;
+    config.display.refresh_interval_ns = 5'000'000;
+    config.display.refresh_phase_ns = 0;
+    config.capture.width = 32;
+    config.capture.height = 24;
+    config.capture.exposure_ns = 2'000'000;
+    config.capture.reference_exposure_ns = 2'000'000;
+    config.capture.line_time_ns = 1'000'000;
+    config.capture.k1 = 0.0;
+    config.capture.k2 = 0.0;
+    config.developer_camera =
+        CameraPose::look_at(Vec3{0.2, 1.2, 2.4}, Vec3{2.0, 1.2, 0.2}, Vec3{0, 0, 1});
+    config.referee_camera =
+        CameraPose::look_at(Vec3{2.0, 3.2, 3.0}, Vec3{2.0, 1.2, 0.0}, Vec3{0, 0, 1});
+    return config;
+}
+
+}  // namespace
+
+int main()
+{
+    // FRS-01: a refresh event due between snapshots uses zero-order hold from
+    // the latest snapshot at/before the event time, not the current/future one.
+    {
+        RendererConfig config = make_config();
+        config.display.refresh_interval_ns = 5'000'000;
+        config.display.refresh_phase_ns = 1'000'000;
+        config.capture.width = 32;
+        config.capture.height = 24;
+        auto scene = make_scene();
+        WorldRenderer renderer(config);
+        const WorldSnapshot snapshot0 = make_snapshot(scene, 0, 0.15, 1.2, 0.0);
+        const WorldSnapshot snapshot2 = make_snapshot(scene, 2'000'000, 2.2, 1.2, 0.3);
+        const auto reference0 =
+            renderer.render_view(snapshot0, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+        const auto reference2 =
+            renderer.render_view(snapshot2, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+        FOGRE_CHECK(reference0.pixels != reference2.pixels);
+
+        RenderObservationSourceConfig source_config;
+        source_config.mode = ObservationChainMode::kScreenCapture;
+        source_config.capture_period_ns = 1'000'000'000;
+        source_config.capture_phase_ns = 20'000'000;
+        source_config.start_time_ns = 0;
+        RenderObservationSource source(renderer, source_config);
+
+        // Record snapshot at t=0; no refresh/capture is due yet.
+        FOGRE_CHECK(source.advance(snapshot0, 0, 1).empty());
+        // At t=2ms the refresh event at t=1ms is due and must use snapshot0.
+        FOGRE_CHECK(source.advance(snapshot2, 2'000'000, 1).empty());
+        const auto* display = renderer.latest_display_image();
+        FOGRE_CHECK(display != nullptr);
+        if (display != nullptr) {
+            FOGRE_CHECK(display->world_time_ns == 1'000'000);
+            FOGRE_CHECK(display->width == reference0.width && display->height == reference0.height);
+            FOGRE_CHECK(display->pixels == reference0.pixels);
+            FOGRE_CHECK(display->pixels != reference2.pixels);
+        }
+    }
+
+    // FRS-02/03: real scheduling across a display refresh boundary. Capture
+    // starts at t=0, exposure+readout completes at t=7ms, refresh at t=5ms uses
+    // the t=5ms snapshot, and rows after the refresh boundary sample it.
+    {
+        RendererConfig config = make_config();
+        config.view_width = 32;
+        config.view_height = 6;
+        config.display.width = 32;
+        config.display.height = 6;
+        config.capture.width = 32;
+        config.capture.height = 6;
+        config.display.refresh_interval_ns = 5'000'000;
+        config.display.refresh_phase_ns = 0;
+        auto scene = make_scene();
+        WorldRenderer renderer(config);
+        constexpr TimeNs kMs = 1'000'000;
+        const WorldSnapshot snapshot0 = make_snapshot(scene, 0, 0.15, 1.2, 0.0);
+        const WorldSnapshot snapshot5 = make_snapshot(scene, 5 * kMs, 2.3, 1.2, 0.25);
+        const auto display0 =
+            renderer.render_view(snapshot0, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+        const auto display5 = renderer.render_view(
+            snapshot5, fogrescue::core::ViewKind::kCompetitionDisplay, 5 * kMs);
+        FOGRE_CHECK(display0.pixels != display5.pixels);
+
+        std::vector<DisplayFrameView> reference_views;
+        DisplayFrameView v0;
+        v0.refresh_time_ns = 0;
+        v0.width = display0.width;
+        v0.height = display0.height;
+        v0.pixels = display0.pixels.data();
+        DisplayFrameView v5;
+        v5.refresh_time_ns = 5 * kMs;
+        v5.width = display5.width;
+        v5.height = display5.height;
+        v5.pixels = display5.pixels.data();
+        reference_views.push_back(v0);
+        reference_views.push_back(v5);
+        const auto expected =
+            fogrescue::core::capture_screen_pixels(reference_views, config.capture, 0);
+        FOGRE_CHECK(expected.completed_time_ns == 7 * kMs);
+        FOGRE_CHECK(!expected.tear_rows.empty());
+
+        RenderObservationSourceConfig source_config;
+        source_config.mode = ObservationChainMode::kScreenCapture;
+        source_config.capture_period_ns = 100 * kMs;
+        source_config.capture_phase_ns = 0;
+        source_config.start_time_ns = 0;
+        RenderObservationSource source(renderer, source_config);
+
+        std::vector<Frame> emitted;
+        for (int t = 0; t <= 8; ++t) {
+            const TimeNs now = static_cast<TimeNs>(t) * kMs;
+            // Intermediate snapshots preserve the reference poses at t=0 and t=5ms.
+            double x = 0.15;
+            double yaw = 0.0;
+            if (t >= 5) {
+                x = 2.3;
+                yaw = 0.25;
+            } else if (t > 0) {
+                x = 0.15 + (2.3 - 0.15) * static_cast<double>(t) / 5.0;
+            }
+            const WorldSnapshot snapshot = make_snapshot(scene, now, x, 1.2, yaw);
+            auto frames = source.advance(snapshot, now, 1);
+            if (t < 7) {
+                FOGRE_CHECK(frames.empty());
+                FOGRE_CHECK(source.pending_capture_count() == 1);
+            } else if (t == 7) {
+                FOGRE_CHECK(frames.size() == 1);
+                emitted.insert(emitted.end(), frames.begin(), frames.end());
+            } else {
+                FOGRE_CHECK(frames.empty());
+            }
+        }
+        FOGRE_CHECK(emitted.size() == 1);
+        if (emitted.size() == 1) {
+            const Frame& frame = emitted[0];
+            FOGRE_CHECK(frame.frame_id() == 1);
+            FOGRE_CHECK(frame.source() == ObservationSource::kScreenCapture);
+            FOGRE_CHECK(frame.capture_time_ns() == 0);
+            FOGRE_CHECK(frame.delivery_time_ns() == 7 * kMs);
+            FOGRE_CHECK(frame.width() == expected.width && frame.height() == expected.height);
+            FOGRE_CHECK(std::equal(frame.data(), frame.data() + frame.byte_size(),
+                                   expected.pixels.begin()));
+        }
+        FOGRE_CHECK(source.frames_generated() == 1);
+        FOGRE_CHECK(source.pending_capture_count() == 0);
+
+        // Reset clears display history, snapshot history and pending captures.
+        source.reset();
+        FOGRE_CHECK(source.frames_generated() == 0);
+        FOGRE_CHECK(source.pending_capture_count() == 0);
+        FOGRE_CHECK(renderer.display_history_size() == 0);
+    }
+
+    return fogrescue::test::summary("test_render_observation_source");
+}

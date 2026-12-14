@@ -103,6 +103,8 @@ auto AlgorithmWorkspace::reload() -> bool
         }
         state_.status = "ready";
         state_.error_message.clear();
+        state_.attempt_count = 0;
+        state_.success_count = 0;
         return true;
     }
     try {
@@ -116,6 +118,8 @@ auto AlgorithmWorkspace::reload() -> bool
         algorithm_ = std::move(candidate);
         state_.status = "ready";
         state_.error_message.clear();
+        state_.attempt_count = 0;
+        state_.success_count = 0;
         return true;
     } catch (std::exception const& error) {
         state_.status = "error";

@@ -76,6 +76,31 @@ jobs:
       - name: Test
         run: ctest --preset linux-gcc-release --output-on-failure --no-tests=error
 
+  build-windows-gui-release:
+    name: Build renderer & GUI (Windows MSVC Release)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Configure renderer + GUI Release
+        run: |
+          cmake -S . -B build/gui-release -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DFOGRE_WARNINGS_AS_ERRORS=ON -DFOGRE_BUILD_RENDERER=ON `
+            -DFOGRE_BUILD_WORKBENCH_GUI=ON -DFOGRE_BUILD_RENDER_POC=ON
+      - name: Build renderer, GUI and demos
+        run: cmake --build build/gui-release
+      - name: Run non-OpenGL workbench and core tests
+        run: |
+          ctest --test-dir build/gui-release -E core.render_observation_source `
+            --output-on-failure --no-tests=error
+
   coverage:
     name: Line coverage gate (Linux GCC gcov)
     runs-on: ubuntu-24.04

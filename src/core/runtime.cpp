@@ -363,8 +363,26 @@ auto SimulationRuntime::step_physics() -> bool
     const std::uint64_t generation = session_.generation();
     auto delivered = observation_pipeline_->poll_delivered(now, generation);
     for (auto& observation : delivered) {
-        push_bounded(delivered_observations_, observation, config_.history.max_observations,
-                     history_dropped_count_);
+        if (config_.history.max_observations == 0U || config_.history.max_observation_bytes == 0U) {
+            ++history_dropped_count_;
+        } else {
+            const std::size_t incoming_bytes = observation.frame.byte_size();
+            while (!delivered_observations_.empty() &&
+                   (delivered_observations_.size() >= config_.history.max_observations ||
+                    observation_history_bytes_ + incoming_bytes >
+                        config_.history.max_observation_bytes)) {
+                observation_history_bytes_ -= delivered_observations_.front().frame.byte_size();
+                delivered_observations_.erase(delivered_observations_.begin());
+                ++history_dropped_count_;
+            }
+            if (incoming_bytes <= config_.history.max_observation_bytes) {
+                observation_history_bytes_ += incoming_bytes;
+                // fogre-review: allow RA-002: guarded by max_observations/bytes budget
+                delivered_observations_.push_back(observation);
+            } else {
+                ++history_dropped_count_;
+            }
+        }
         ++total_observations_;
         if (callbacks_.on_observation) {
             callbacks_.on_observation(observation);
@@ -483,6 +501,7 @@ void SimulationRuntime::reset(TimeNs start_ns)
         session_.set_vehicle_pose(pose);
     }
     delivered_observations_.clear();
+    observation_history_bytes_ = 0;
     debug_outputs_.clear();
     effective_commands_.clear();
     algorithm_timings_.clear();
@@ -592,6 +611,11 @@ auto SimulationRuntime::observation_stale_rejected_count() const noexcept -> std
 auto SimulationRuntime::observation_stale_discarded_count() const noexcept -> std::uint64_t
 {
     return observation_pipeline_ ? observation_pipeline_->stale_discarded_count() : 0U;
+}
+
+auto SimulationRuntime::observation_out_of_order_dropped_count() const noexcept -> std::uint64_t
+{
+    return observation_pipeline_ ? observation_pipeline_->out_of_order_dropped_count() : 0U;
 }
 
 auto SimulationRuntime::command_pending_count() const noexcept -> std::size_t

@@ -300,6 +300,7 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     telemetry.observation_dropped = runtime_.observation_dropped_count();
     telemetry.observation_stale_rejected = runtime_.observation_stale_rejected_count();
     telemetry.observation_stale_discarded = runtime_.observation_stale_discarded_count();
+    telemetry.observation_out_of_order_dropped = runtime_.observation_out_of_order_dropped_count();
 
     telemetry.command_pending = runtime_.command_pending_count();
     telemetry.command_rejected_full = runtime_.command_rejected_full_count();

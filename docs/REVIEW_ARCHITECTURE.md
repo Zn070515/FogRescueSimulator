@@ -28,7 +28,7 @@
 | 规则 ID | 类别 | 检查内容 |
 |---|---|---|
 | RA-001 | world | 校验 `config/scenes/*.json`：kind/layer 归属、`collidable` 仅物理层、布尔交互字段、QR 标牌 label |
-| RA-002 | memory | `RuntimeHistoryConfig` 容量契约、`runtime.cpp` 历史向量必须经 `push_bounded`、MissionEngine 保留事件上限 |
+| RA-002 | memory | `RuntimeHistoryConfig` 容量/观测字节预算契约、`runtime.cpp` 历史向量必须经 `push_bounded` 或带审批注记的字节预算路径、MissionEngine 保留事件上限 |
 | RA-003 | causality | `SimulationRuntime::step_physics` 事务顺序：`vehicle_->step` → `step_physics_with_state` → `poll_delivered` → `collect_effective` |
 | RA-004 | control | `CommandChannel::submit` 非有限值拒绝、`collect_effective` 乱序拒绝与 `SteeringKind` 传入噪声模型、三类转向噪声 sigma |
 | RA-005 | numeric | `SimClock::step/advance_to` 溢出检查、`now_ns` 非未检查乘法、MissionEngine 超时/停留安全差值 |
@@ -39,7 +39,7 @@
 | RA-010 | causality | 审阅修复对应的关键不变量测试锚点仍存在（因果边界、NaN 指令、有界历史、任务集成、跨会话回放、相机位姿、并发热重载、双世界交互、转向噪声、量化非有限输出等） |
 | RA-011 | ci | `docs/REVIEW_ARCHITECTURE.md`、PR 模板门禁命令、`.github/ISSUE_TEMPLATE/review_finding.md` 与文档索引保持完整 |
 | RA-012 | ci | Workflow 安全加固：`actions/checkout` 必须 `persist-credentials: false`；禁止 `permissions: write-all` 与非 `security-events` 的 `write` 权限；runner 固定 `ubuntu-24.04`；禁止在 `run:` 块中直接插值未受信任表达式（`github.event.*` / `github.head_ref` / `github.ref_name` / `inputs.*`），应通过 `env` 传递 |
-| RA-013 | ci | CI 测试/覆盖率门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、Sanitizer 与 gcov coverage 阈值任务；所有 `ctest` 必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck 与固定版本 actionlint 并运行 `--category ci` 审阅策略 |
+| RA-013 | ci | CI 测试/覆盖率门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、Sanitizer、gcov coverage 阈值与 Windows Renderer/GUI Release 构建任务（启用 `FOGRE_BUILD_WORKBENCH_GUI=ON` / `FOGRE_BUILD_RENDER_POC=ON`）；所有 `ctest` 必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck 与固定版本 actionlint 并运行 `--category ci` 审阅策略 |
 
 ## 3. 使用方式与 CI 接入
 

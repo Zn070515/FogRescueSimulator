@@ -14,7 +14,7 @@
 - 算法 C ABI v1 适配层（纯 C 头文件 `fogrescue_algorithm.h` + `CAlgorithmAdapter`，外部 C/C++ 算法仅通过观测视图/调试 sink/命令结构接入，不暴露场景真值）与跨平台动态库加载/暂停期热重载（`DynamicAlgorithm`）；
 - 首版 ONNX 模型推理切片（`OnnxModel` 动态加载 ONNX Runtime C API 执行真实推理，`ModelProfile` schema v1 严格配置、`preprocess_frame` 图像预处理、`OnnxModelAlgorithm` 分类推理与源帧绑定 `DebugOutput`；未配置运行库时推理测试标记 `Skipped`）；
 - 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API；任意合法模型文件不因输入输出数量、形状（含动态维度）、数据类型或量化种类被拒绝，暴露多 IO 张量元数据，支持 `resize_input` 动态形状解析与多 IO 原始字节推理；已用仓库内动态多 IO 夹具与本地 160×160 INT8 5 类 YOLOv3 模型对照验证；无运行库时测试标记 `Skipped`）；
-- 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）；
+- 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）；观测链路具备因果时序：快照时间历史零阶保持、拍屏 CaptureStart→DisplayRefresh→CaptureComplete 事件调度、曝光/滚动快门完成时间驱动 Frame 可交付时刻与观测延迟、默认按 frame_id 丢弃迟到旧观测；
 - 正式可选渲染模块 `FogRescue::Render` 与真实观测链路（`FOGRE_BUILD_RENDERER=ON`，默认构建/CI 不依赖 raylib/GPU）：消费不可变 `WorldSnapshot`，实现开发者/裁判/比赛显示/车辆摄像头四类固定分辨率视图、车辆位姿驱动相机、场景 yaw 与多 QR 贴图、实验性雾区光程遮挡、虚拟显示屏刷新→滚动快门/径向畸变/曝光实验拍屏相机→`kScreenCapture` 观测帧链路；`RenderObservationSource` 按仿真时间驱动刷新与采集，实验光学参数统一标记未标定（`optics_calibrated=0`）；
 - W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界运行时历史与流式事件回调、有界实验日志 JSON/CSV 导出、严格加载、基于 `session_generation` 的跨会话重放过滤、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
 - 图形化工作台主界面 `fogrescue_workbench_gui`（`FOGRE_BUILD_WORKBENCH_GUI=ON`，raylib 自绘多面板，不新增 GUI 依赖）：五类视图标签（Developer/Referee/Competition Display/Vehicle Camera/Capture Camera）、真实已交付观测帧与匹配源帧的 DebugOutput 检测框叠加、遥测/指令溯源/事件时间线/同时间轴速度与时延曲线、运行/暂停/单步/重置/倍率/保存实验快捷键与按钮、经校验的算法实时调参；顶部与元数据醒目标识 `SYNTHETIC`、车辆/光学未标定；提供离屏自动截图/状态/实验校验模式；
@@ -132,7 +132,8 @@ TFLite/LiteRT 模型测试通过 `-DFOGRE_LITERT_LIBRARY=<path>` 或环境变量
   - **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
   - **C++ 安全 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）：不禁止底层/激进写法（原始 `new/delete`、手动分配、C 字符串/输入函数等），但要求在同一行或上一行用 `// fogre-lint: handled <rule>: <处理方式>` 显式说明所有权/边界/释放等后果处理；
   - 公开基线清单校验（`uv sync --locked`）、文档完整性/链接门禁（`tools/check_docs.py`，含 ADR 元数据与报告索引校验）、问题审阅架构门禁（`tools/review/check_review_rules.py`：8 类 13 条规则覆盖时间因果、双世界语义、有界历史、热重载、指令安全、数值边界、算法隔离、工作流策略/安全加固与 CI 测试/覆盖率门禁，支持 `// fogre-review: allow <rule>: <原因>` 受控豁免）及其自测，以及 Python 工具语法检查；
-  - **Linux GCC Release** 构建与全部 CTest；**gcov 行覆盖率门禁**（`linux-gcc-coverage` preset + `tools/check_coverage.py`，公开 CI 阈值 80%，排除依赖外部 ONNX Runtime/LiteRT 的模型运行库文件并在日志中列出）；所有 CTest 统一超时/标签并使用 `--output-on-failure --no-tests=error`。
+  - **Linux GCC Release** 构建与全部 CTest；**gcov 行覆盖率门禁**（`linux-gcc-coverage` preset + `tools/check_coverage.py`，公开 CI 阈值 80%，排除依赖外部 ONNX Runtime/LiteRT 的模型运行库文件并在日志中列出）；所有 CTest 统一超时/标签并使用 `--output-on-failure --no-tests=error`；
+  - **Windows Renderer/GUI Release 构建**（`FOGRE_BUILD_RENDERER=ON` + `FOGRE_BUILD_WORKBENCH_GUI=ON` + `FOGRE_BUILD_RENDER_POC=ON`）：编译正式渲染器、三页工作台与演示程序，并运行排除需要 OpenGL 隐藏窗口的 `core.render_observation_source` 之外的全部 CTest（含 `core.workbench_logic`）。
 - **`workflow-lint.yml`**：固定 `ubuntu-24.04`，安装 shellcheck，先运行问题审阅架构的 `--category ci` 工作流策略门禁（Actions SHA/版本注释、permissions、concurrency、job timeout、review gate 接入、`persist-credentials: false`、禁止未受信任表达式直接进入 `run:`、只读权限检查），再由固定版本 `actionlint` v1.7.7 + shellcheck 校验 GitHub Actions 工作流语法与表达式。
 - **`security.yml`**（push/PR 到 `main`、每周定时、手动）
   - **CodeQL C/C++ 分析**：CMake Debug 构建后生成 SARIF，并在任务内按 inline `codeql[rule]` 注释与文件级白名单评估，存在未豁免发现时失败；

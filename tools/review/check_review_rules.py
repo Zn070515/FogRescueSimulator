@@ -301,6 +301,7 @@ def check_runtime_bounded_history(ctx: ReviewContext) -> list[Finding]:
     for token in (
         "struct RuntimeHistoryConfig",
         "max_observations",
+        "max_observation_bytes",
         "max_debug_outputs",
         "max_algorithm_timings",
         "max_effective_commands",
@@ -953,6 +954,9 @@ def check_ci_test_gates(ctx: ReviewContext) -> list[Finding]:
         ("linux-gcc-release", "Linux GCC Release build/test job"),
         ("linux-gcc-sanitize", "Linux ASan/UBSan sanitizer job"),
         ("linux-gcc-coverage", "Linux gcov coverage job"),
+        ("build-windows-gui-release", "Windows renderer/GUI Release build job"),
+        ("FOGRE_BUILD_WORKBENCH_GUI=ON", "GUI build job enables workbench GUI"),
+        ("FOGRE_BUILD_RENDER_POC=ON", "GUI build job enables render demo targets"),
         ("tools/check_coverage.py", "coverage threshold gate"),
         ("--min-lines", "explicit coverage threshold"),
     ):

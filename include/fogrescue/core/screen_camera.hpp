@@ -96,10 +96,18 @@ struct ScreenCaptureResult
     std::vector<int> tear_rows;
 };
 
+/// Earliest time the captured frame completes exposure/readout:
+/// exposure_start_ns + exposure_ns + (height - 1) * line_time_ns.
+/// Each row completes exposure at exposure_start_ns + exposure_ns + row * line_time_ns.
+/// Throws std::invalid_argument for invalid configuration/start or timestamp overflow.
+auto screen_capture_completed_time(ScreenCaptureCameraConfig const& config,
+                                   TimeNs exposure_start_ns) -> TimeNs;
+
 /// Captures the virtual display through the experimental screen-camera model.
-/// Each output row samples the display frame active at
-/// exposure_start_ns + row * line_time_ns. History entries may be in any order.
-/// Throws std::invalid_argument for invalid configuration/history.
+/// Each output row samples the display frame active when that row completes its
+/// exposure: exposure_start_ns + exposure_ns + row * line_time_ns. The frame
+/// cannot be available before screen_capture_completed_time(). History entries
+/// may be in any order. Throws std::invalid_argument for invalid config/history.
 auto capture_screen_pixels(std::span<DisplayFrameView const> history,
                            ScreenCaptureCameraConfig const& config, TimeNs exposure_start_ns)
     -> ScreenCaptureResult;

@@ -129,11 +129,22 @@ auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const
             continue;
         }
         const Vec3& position = entity.placement.position_m;
-        const Vec3 box_min{position.x - entity.extent_x_m * 0.5,
-                           position.y - entity.extent_y_m * 0.5, position.z};
-        const Vec3 box_max{position.x + entity.extent_x_m * 0.5,
-                           position.y + entity.extent_y_m * 0.5, position.z + entity.extent_z_m};
-        const double segment = fog_ray_box_path_length(origin_m, target_m, box_min, box_max);
+        const double yaw = entity.placement.yaw_rad;
+        const double cos_yaw = std::cos(yaw);
+        const double sin_yaw = std::sin(yaw);
+        // Transform ray endpoints into the fog zone's yaw-rotated local frame.
+        const auto to_local = [&](Vec3 point) -> Vec3 {
+            const double dx = point.x - position.x;
+            const double dy = point.y - position.y;
+            return Vec3{dx * cos_yaw + dy * sin_yaw, -dx * sin_yaw + dy * cos_yaw,
+                        point.z - position.z};
+        };
+        const Vec3 local_origin = to_local(origin_m);
+        const Vec3 local_target = to_local(target_m);
+        const Vec3 box_min{-entity.extent_x_m * 0.5, -entity.extent_y_m * 0.5, 0.0};
+        const Vec3 box_max{entity.extent_x_m * 0.5, entity.extent_y_m * 0.5, entity.extent_z_m};
+        const double segment =
+            fog_ray_box_path_length(local_origin, local_target, box_min, box_max);
         if (!(segment > 0.0)) {
             continue;
         }

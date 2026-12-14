@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace fogrescue::core {
 namespace {
@@ -132,6 +133,17 @@ auto checked_row_time(TimeNs exposure_start_ns, TimeNs line_time_ns, int row) ->
     return exposure_start_ns + row_index * line_time_ns;
 }
 
+auto checked_add_ns(TimeNs base, TimeNs delta, char const* what) -> TimeNs
+{
+    if (delta < 0) {
+        throw std::invalid_argument(std::string(what) + " must be non-negative");
+    }
+    if (base > std::numeric_limits<TimeNs>::max() - delta) {
+        throw std::invalid_argument(std::string(what) + " timestamp overflows");
+    }
+    return base + delta;
+}
+
 }  // namespace
 
 DisplayRefreshSchedule::DisplayRefreshSchedule(DisplayConfig config) : config_(config)
@@ -227,6 +239,18 @@ auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display
     return output;
 }
 
+auto screen_capture_completed_time(ScreenCaptureCameraConfig const& config,
+                                   TimeNs exposure_start_ns) -> TimeNs
+{
+    validate_capture_config(config);
+    if (exposure_start_ns < 0) {
+        throw std::invalid_argument("capture exposure_start_ns must be non-negative");
+    }
+    const TimeNs exposure_done =
+        checked_add_ns(exposure_start_ns, config.exposure_ns, "capture exposure");
+    return checked_row_time(exposure_done, config.line_time_ns, config.height - 1);
+}
+
 auto capture_screen_pixels(std::span<DisplayFrameView const> history,
                            ScreenCaptureCameraConfig const& config, TimeNs exposure_start_ns)
     -> ScreenCaptureResult
@@ -257,8 +281,7 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
     result.pixels.assign(
         static_cast<std::size_t>(config.width) * static_cast<std::size_t>(config.height) * 3U, 0U);
     result.exposure_start_ns = exposure_start_ns;
-    result.completed_time_ns =
-        checked_row_time(exposure_start_ns, config.line_time_ns, config.height - 1);
+    result.completed_time_ns = screen_capture_completed_time(config, exposure_start_ns);
     const double exposure_ratio =
         static_cast<double>(config.exposure_ns) / static_cast<double>(config.reference_exposure_ns);
     result.exposure_gain =
@@ -268,9 +291,11 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
     const double center_x = static_cast<double>(config.width) * 0.5;
     const double center_y = static_cast<double>(config.height) * 0.5;
     DisplayFrameView const* previous_frame = nullptr;
+    const TimeNs exposure_done =
+        checked_add_ns(exposure_start_ns, config.exposure_ns, "capture exposure");
 
     for (int y = 0; y < config.height; ++y) {
-        const TimeNs row_time = checked_row_time(exposure_start_ns, config.line_time_ns, y);
+        const TimeNs row_time = checked_row_time(exposure_done, config.line_time_ns, y);
         DisplayFrameView const* chosen = nullptr;
         for (auto const* candidate : ordered) {
             if (candidate->refresh_time_ns <= row_time) {

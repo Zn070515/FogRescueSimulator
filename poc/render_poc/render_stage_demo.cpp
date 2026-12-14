@@ -224,10 +224,10 @@ int main(int argc, char** argv)
         renderer.refresh_display(snapshot, 0);
         if (options.tear_demo) {
             auto moved = std::make_shared<WorldState>(*state);
-            moved->simulation_time_ns = 15'000'000;
+            moved->simulation_time_ns = 25'000'000;
             moved->revision = 2;
             moved->physical.vehicle_pose.x_m += 0.25;
-            renderer.refresh_display(moved, 15'000'000);
+            renderer.refresh_display(moved, 25'000'000);
         }
         const fogrescue::core::Frame captured = renderer.capture_observation(5, 1, 0);
         RenderedImage capture_camera;
@@ -262,9 +262,9 @@ int main(int argc, char** argv)
                 : "virtual_camera";
         capture_json["tear_demo"] = options.tear_demo;
         if (options.tear_demo) {
-            capture_json["second_refresh_time_ns"] = 15'000'000;
-            capture_json["expected_tear_row"] =
-                static_cast<int>(15'000'000 / config.capture.line_time_ns);
+            capture_json["second_refresh_time_ns"] = 25'000'000;
+            capture_json["expected_tear_row"] = static_cast<int>(
+                (25'000'000 - config.capture.exposure_ns) / config.capture.line_time_ns);
         }
         capture_json["width"] = capture_camera.width;
         capture_json["height"] = capture_camera.height;

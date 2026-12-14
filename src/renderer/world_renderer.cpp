@@ -20,7 +20,6 @@
 namespace fogrescue::render {
 namespace {
 
-constexpr std::size_t kMaxDisplayHistory = 4U;
 constexpr double kPi = 3.14159265358979323846;
 
 auto finite(double value) noexcept -> bool
@@ -212,6 +211,7 @@ struct WorldRenderer::Impl
     std::map<std::string, Texture2D, std::less<>> qr_textures;
     std::map<std::string, Model, std::less<>> qr_models;
     std::deque<DisplayFrame> display_history;
+    std::size_t max_display_history = 4U;
     std::array<std::optional<RenderedImage>, 4U> latest_views{};
 
     ~Impl()
@@ -258,6 +258,18 @@ struct WorldRenderer::Impl
             target.texture.height != config.view_height) {
             throw RenderInitError("failed to create fixed-resolution render texture");
         }
+        // Keep enough display refreshes to cover a full rolling-shutter/exposure
+        // capture window even for arbitrary capture/refresh rate combinations.
+        const core::DurationNs capture_duration =
+            config.capture.exposure_ns +
+            static_cast<core::DurationNs>(config.capture.height > 0 ? config.capture.height - 1
+                                                                    : 0) *
+                config.capture.line_time_ns;
+        const core::DurationNs refresh_interval =
+            std::max<core::DurationNs>(1, config.display.refresh_interval_ns);
+        const std::size_t needed =
+            static_cast<std::size_t>(capture_duration / refresh_interval) + 3U;
+        max_display_history = std::clamp<std::size_t>(needed, 4U, 256U);
         for (auto const& asset : config.qr_assets) {
             Image image = LoadImage(asset.second.c_str());
             if (image.data == nullptr) {
@@ -498,10 +510,15 @@ void WorldRenderer::refresh_display(core::WorldSnapshot const& snapshot,
     frame.image.height = image.height;
     frame.image.pixels = image.pixels;
     impl_->display_history.push_back(std::move(frame));
-    while (impl_->display_history.size() > kMaxDisplayHistory) {
+    while (impl_->display_history.size() > impl_->max_display_history) {
         impl_->display_history.pop_front();
     }
     impl_->latest_views[Impl::view_index(core::ViewKind::kCompetitionDisplay)] = std::move(image);
+}
+
+void WorldRenderer::clear_display_history() noexcept
+{
+    impl_->display_history.clear();
 }
 
 auto WorldRenderer::capture_observation(std::uint64_t frame_id, std::uint64_t generation,
@@ -522,7 +539,7 @@ auto WorldRenderer::capture_observation(std::uint64_t frame_id, std::uint64_t ge
     }
     core::ScreenCaptureResult captured =
         core::capture_screen_pixels(views, impl_->config.capture, exposure_start_ns);
-    return core::Frame(1U, frame_id, generation, exposure_start_ns, exposure_start_ns,
+    return core::Frame(1U, frame_id, generation, exposure_start_ns, captured.completed_time_ns,
                        core::ObservationSource::kScreenCapture, captured.width, captured.height,
                        core::PixelFormat::kRgb8, std::move(captured.pixels));
 }

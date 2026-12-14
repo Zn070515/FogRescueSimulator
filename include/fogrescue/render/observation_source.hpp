@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -32,26 +34,52 @@ struct RenderObservationSourceConfig
 };
 
 /// Time-driven display-refresh and capture scheduler. Does not own or advance
-/// simulation time; it renders from the authoritative snapshot passed in and
-/// returns frames for SimulationRuntime::submit_frame().
+/// simulation time; it records the authoritative snapshots passed to advance()
+/// and uses zero-order hold at each event time so historical events never render
+/// from a future world snapshot.
+///
+/// Screen-capture frames are split into CaptureStart (exposure_start) and
+/// CaptureComplete (exposure + rolling-shutter completion); display refreshes
+/// occurring between start and completion are rendered into display history
+/// before the frame is composed, and the emitted Frame carries
+/// delivery_time_ns = completion time.
 class RenderObservationSource
 {
    public:
     RenderObservationSource(WorldRenderer& renderer, RenderObservationSourceConfig config);
 
-    /// Processes all due refresh/capture events at or before now_ns (equal-time
-    /// refreshes run before captures) and returns frames generated in order.
+    /// Records the authoritative snapshot at its simulation timestamp, then
+    /// processes all due refresh/capture-start/capture-complete events at or
+    /// before now_ns in chronological order and returns emitted frames in order.
     auto advance(core::WorldSnapshot const& snapshot, core::TimeNs now_ns, std::uint64_t generation)
         -> std::vector<core::Frame>;
 
-    /// Clears scheduling state and frame numbering.
+    /// Clears scheduling state, pending captures, snapshot history, display
+    /// history and frame numbering.
     void reset();
 
     auto frames_generated() const noexcept -> std::uint64_t;
     auto next_capture_time_ns() const noexcept -> core::TimeNs;
+    auto pending_capture_count() const noexcept -> std::size_t;
 
    private:
+    struct SnapshotEntry
+    {
+        core::TimeNs time_ns = 0;
+        core::WorldSnapshot snapshot;
+    };
+
+    struct PendingCapture
+    {
+        std::uint64_t frame_id = 0;
+        std::uint64_t generation = 0;
+        core::TimeNs exposure_start_ns = 0;
+        core::TimeNs completed_time_ns = 0;
+    };
+
     void reset_schedule();
+    void record_snapshot(core::WorldSnapshot const& snapshot);
+    auto snapshot_at_or_before(core::TimeNs event_time_ns) const -> core::WorldSnapshot;
 
     WorldRenderer* renderer_ = nullptr;
     RenderObservationSourceConfig config_;
@@ -62,6 +90,8 @@ class RenderObservationSource
     std::uint64_t frames_generated_ = 0;
     bool refresh_active_ = true;
     bool capture_active_ = true;
+    std::deque<SnapshotEntry> snapshot_history_;
+    std::vector<PendingCapture> pending_captures_;
 };
 
 }  // namespace fogrescue::render

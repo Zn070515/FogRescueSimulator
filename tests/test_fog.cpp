@@ -107,6 +107,22 @@ int main()
     FOGRE_CHECK_NEAR(overridden.optical_path_m, 3.0, 1e-12);
     FOGRE_CHECK_NEAR(overridden.optical_depth, 1.0, 1e-12);
 
+    // Rotated fog zone: a 2m x 0.2m box rotated 90 degrees around Z spans 2m
+    // along world Y and 0.2m along world X. Rays must follow the rotation.
+    {
+        SceneDefinition rotated_scene;
+        auto zone = make_fog_zone("rotated_zone", Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 0.2, 1.0});
+        zone.placement.yaw_rad = 3.14159265358979323846 * 0.5;
+        rotated_scene.entities.push_back(zone);
+        const auto along_x = compute_fog_attenuation(Vec3{-1.0, 1.0, 0.5}, Vec3{3.0, 1.0, 0.5},
+                                                     rotated_scene, config);
+        FOGRE_CHECK_NEAR(along_x.optical_path_m, 0.2, 1e-12);
+        const auto along_y = compute_fog_attenuation(Vec3{1.0, -1.0, 0.5}, Vec3{1.0, 3.0, 0.5},
+                                                     rotated_scene, config);
+        FOGRE_CHECK_NEAR(along_y.optical_path_m, 2.0, 1e-12);
+        FOGRE_CHECK(along_y.optical_depth > along_x.optical_depth);
+    }
+
     // Colour blending endpoints and rounding.
     const auto original = apply_fog_to_color({10, 20, 30}, 1.0, {200, 210, 220});
     FOGRE_CHECK(original[0] == 10U && original[1] == 20U && original[2] == 30U);

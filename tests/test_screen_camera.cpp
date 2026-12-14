@@ -16,6 +16,7 @@ using fogrescue::core::DisplayFitMode;
 using fogrescue::core::DisplayFrameView;
 using fogrescue::core::DisplayRefreshSchedule;
 using fogrescue::core::RgbImage8;
+using fogrescue::core::screen_capture_completed_time;
 using fogrescue::core::ScreenCaptureCameraConfig;
 using fogrescue::core::TimeNs;
 
@@ -133,7 +134,8 @@ int main()
     const auto exact = capture_screen_pixels(history, capture, 5);
     FOGRE_CHECK(exact.width == 3 && exact.height == 2);
     FOGRE_CHECK(exact.exposure_start_ns == 5);
-    FOGRE_CHECK(exact.completed_time_ns == 5);
+    FOGRE_CHECK(exact.completed_time_ns == 5 + 10'000'000);
+    FOGRE_CHECK(screen_capture_completed_time(capture, 5) == 5 + 10'000'000);
     FOGRE_CHECK_NEAR(exact.exposure_gain, 1.0, 1e-12);
     FOGRE_CHECK(!exact.used_before_first_refresh);
     FOGRE_CHECK(exact.tear_rows.empty());
@@ -154,7 +156,7 @@ int main()
     red_frame.height = 8;
     red_frame.pixels = red_pixels.data();
     DisplayFrameView green_frame;
-    green_frame.refresh_time_ns = 125;
+    green_frame.refresh_time_ns = 10'000'125;
     green_frame.width = 4;
     green_frame.height = 8;
     green_frame.pixels = green_pixels.data();
@@ -163,6 +165,7 @@ int main()
     capture.height = 4;
     capture.line_time_ns = 10;
     const auto tearing = capture_screen_pixels(two_refreshes, capture, 100);
+    FOGRE_CHECK(tearing.completed_time_ns == 100 + 10'000'000 + 3 * 10);
     FOGRE_CHECK(tearing.tear_rows.size() == 1 && tearing.tear_rows[0] == 3);
     FOGRE_CHECK(is_rgb(pixel_at(tearing.pixels, 4, 0, 0), 255, 0, 0));
     FOGRE_CHECK(is_rgb(pixel_at(tearing.pixels, 4, 0, 2), 255, 0, 0));

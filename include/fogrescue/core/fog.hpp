@@ -37,9 +37,10 @@ auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 
     -> double;
 
 /// Accumulates fog-zone optical depth along the segment from origin to target.
-/// Fog zones are treated as world-space axis-aligned boxes from their placement
-/// and extents (yaw is ignored by this experimental model). Throws
-/// std::invalid_argument for non-finite inputs or invalid configuration.
+/// Fog zones are treated as oriented boxes: rays are transformed into each
+/// zone's local frame using its placement yaw_rad (z-up rotation) before slab
+/// intersection. Throws std::invalid_argument for non-finite inputs or invalid
+/// configuration.
 auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene,
                              FogOpticalConfig const& config) -> FogAttenuation;
 

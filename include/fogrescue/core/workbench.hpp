@@ -46,6 +46,7 @@ struct WorkbenchTelemetry
     std::uint64_t observation_dropped = 0;
     std::uint64_t observation_stale_rejected = 0;
     std::uint64_t observation_stale_discarded = 0;
+    std::uint64_t observation_out_of_order_dropped = 0;
 
     std::size_t command_pending = 0;
     std::uint64_t command_rejected_full = 0;

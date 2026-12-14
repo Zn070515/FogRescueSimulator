@@ -111,6 +111,10 @@ class WorldRenderer
     /// and records it in the bounded display refresh history.
     void refresh_display(core::WorldSnapshot const& snapshot, core::TimeNs refresh_time_ns);
 
+    /// Clears the bounded display refresh history (used on session reset so old
+    /// generation display frames cannot be sampled by new captures).
+    void clear_display_history() noexcept;
+
     /// Captures the display through the experimental screen-capture camera.
     /// Requires at least one prior refresh_display() call.
     auto capture_observation(std::uint64_t frame_id, std::uint64_t generation,
