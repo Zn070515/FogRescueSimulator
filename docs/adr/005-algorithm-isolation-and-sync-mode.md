@@ -34,3 +34,4 @@
 ## 后续更新
 
 - 2026-12-14：根据初步审查反馈移除 `IAlgorithm::on_init(scene)`；确认同步执行模式与车辆闭环边界。
+- 2026-12-14：异步算法 worker 模式（latest-wins pending、pause/reset/generation 隔离、wall-clock 耗时记录）已实现，见 [ADR-010](010-async-algorithm-worker.md)；默认仍为确定性同步模式。

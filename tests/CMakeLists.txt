@@ -28,6 +28,7 @@ target_compile_definitions(test_scene PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE
 fogrescue_add_test(test_observation_pipeline test_observation_pipeline.cpp core.observation_pipeline)
 fogrescue_add_test(test_runtime test_runtime.cpp core.runtime)
 target_compile_definitions(test_runtime PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+fogrescue_add_test(test_runtime_async test_runtime_async.cpp core.runtime_async)
 fogrescue_add_test(test_demo_vision test_demo_vision.cpp core.demo_vision)
 target_link_libraries(test_demo_vision PRIVATE FogRescue::Algorithms)
 fogrescue_add_test(test_c_algorithm_adapter test_c_algorithm_adapter.cpp core.c_algorithm_adapter)

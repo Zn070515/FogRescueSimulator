@@ -1,10 +1,178 @@
 #include "fogrescue/core/runtime.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <exception>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace fogrescue::core {
+namespace {
+
+auto elapsed_ns(std::chrono::steady_clock::time_point start,
+                std::chrono::steady_clock::time_point finish) noexcept -> std::uint64_t
+{
+    const auto duration =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(finish - start).count();
+    return duration > 0 ? static_cast<std::uint64_t>(duration) : 0U;
+}
+
+auto make_exception_result(ObservationBundle const& observation, std::string message)
+    -> AlgorithmResult
+{
+    AlgorithmResult result;
+    result.status = AlgorithmStatus::kError;
+    if (observation.frame) {
+        result.debug = make_debug_output(*observation.frame);
+    }
+    result.debug.session_generation = observation.session_generation;
+    result.debug.texts.push_back(std::move(message));
+    return result;
+}
+
+}  // namespace
+
+/// Background worker for kAsynchronousWorker mode. All algorithm callbacks
+/// (on_step) run on this thread; main-thread control callbacks (on_init,
+/// on_reset, on_shutdown) run only while the worker is idle (or after join).
+struct SimulationRuntime::Worker
+{
+    struct Job
+    {
+        ObservationBundle observation;
+        TimeNs observation_time_ns = 0;
+        std::uint64_t generation = 0;
+    };
+
+    struct Completed
+    {
+        Job job;
+        AlgorithmResult result;
+        std::uint64_t wall_duration_ns = 0;
+    };
+
+    explicit Worker(IAlgorithm* algorithm) : algorithm_(algorithm), thread_(&Worker::run, this) {}
+
+    ~Worker()
+    {
+        stop();
+    }
+
+    Worker(Worker const&) = delete;
+    auto operator=(Worker const&) -> Worker& = delete;
+
+    /// Stores a job in the single pending slot (latest-wins).
+    /// Returns true when an older pending job was replaced/dropped.
+    auto submit(Job job) -> bool
+    {
+        bool replaced = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_) {
+                return false;
+            }
+            replaced = pending_.has_value();
+            pending_ = std::move(job);
+        }
+        cv_.notify_one();
+        return replaced;
+    }
+
+    auto take_completed() -> std::vector<Completed>
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<Completed> out;
+        out.swap(completed_);
+        return out;
+    }
+
+    void clear_completed()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        completed_.clear();
+    }
+
+    /// Drops pending work and blocks until the in-flight algorithm call (if any)
+    /// has finished. Used by reset() before invoking on_reset on the main thread.
+    void discard_pending_and_wait_idle()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        pending_.reset();
+        idle_cv_.wait(lock, [this] { return !busy_; });
+    }
+
+    void stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_) {
+                return;
+            }
+            stop_ = true;
+            pending_.reset();
+        }
+        cv_.notify_all();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+   private:
+    void run()
+    {
+        while (true) {
+            std::optional<Job> job;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [this] { return stop_ || pending_.has_value(); });
+                if (stop_) {
+                    return;
+                }
+                job = std::move(*pending_);
+                pending_.reset();
+                busy_ = true;
+            }
+
+            const auto started = std::chrono::steady_clock::now();
+            AlgorithmResult result;
+            try {
+                result = algorithm_->on_step(job->observation, job->observation_time_ns);
+            } catch (std::exception const& error) {
+                result = make_exception_result(job->observation,
+                                               std::string("algorithm exception: ") + error.what());
+            } catch (...) {
+                result = make_exception_result(job->observation, "algorithm exception: unknown");
+            }
+            const auto finished = std::chrono::steady_clock::now();
+            const std::uint64_t wall_duration_ns = elapsed_ns(started, finished);
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                busy_ = false;
+                if (!stop_) {
+                    completed_.push_back(
+                        Completed{std::move(*job), std::move(result), wall_duration_ns});
+                }
+                idle_cv_.notify_all();
+            }
+        }
+    }
+
+    IAlgorithm* algorithm_ = nullptr;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::condition_variable idle_cv_;
+    std::optional<Job> pending_;
+    std::vector<Completed> completed_;
+    bool busy_ = false;
+    bool stop_ = false;
+    std::thread thread_;
+};
 
 SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm)
     : config_(std::move(config)), algorithm_(&algorithm), session_(config_.session)
@@ -27,10 +195,17 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         init_failed_ = true;
         record_error("algorithm init exception: unknown");
     }
+
+    if (!init_failed_ && config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker) {
+        worker_ = std::make_unique<Worker>(algorithm_);
+    }
 }
 
 SimulationRuntime::~SimulationRuntime()
 {
+    if (worker_ != nullptr) {
+        worker_->stop();
+    }
     if (algorithm_ != nullptr && !shutdown_called_) {
         shutdown_called_ = true;
         try {
@@ -113,34 +288,43 @@ auto SimulationRuntime::step_physics() -> bool
         bundle.session_generation = generation;
         bundle.frame = observation.frame;
 
-        const std::size_t errors_before = errors_.size();
+        if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
+            worker_ != nullptr) {
+            Worker::Job job;
+            job.observation = bundle;
+            job.observation_time_ns = now;
+            job.generation = generation;
+            if (worker_->submit(std::move(job))) {
+                ++dropped_algorithm_jobs_;
+            }
+            continue;
+        }
+
+        const auto started = std::chrono::steady_clock::now();
         AlgorithmResult result;
         try {
             result = algorithm_->on_step(bundle, now);
         } catch (std::exception const& error) {
-            result = AlgorithmResult{};
-            result.status = AlgorithmStatus::kError;
-            result.debug = make_debug_output(observation.frame);
-            result.debug.texts.push_back(std::string("algorithm exception: ") + error.what());
-            record_error(result.debug.texts.back());
+            result =
+                make_exception_result(bundle, std::string("algorithm exception: ") + error.what());
         } catch (...) {
-            result = AlgorithmResult{};
-            result.status = AlgorithmStatus::kError;
-            result.debug = make_debug_output(observation.frame);
-            result.debug.texts.push_back("algorithm exception: unknown");
-            record_error("algorithm exception: unknown");
+            result = make_exception_result(bundle, "algorithm exception: unknown");
         }
+        const auto finished = std::chrono::steady_clock::now();
+        apply_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now,
+                               false);
+    }
 
-        if (result.status == AlgorithmStatus::kOk) {
-            debug_outputs_.push_back(result.debug);
-            if (result.command) {
-                submit_command(*result.command, now);
+    if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
+        worker_ != nullptr) {
+        auto completed = worker_->take_completed();
+        for (auto& item : completed) {
+            const bool stale = item.job.generation != generation;
+            if (stale) {
+                ++stale_algorithm_results_;
             }
-        } else {
-            if (errors_.size() == errors_before) {
-                record_error("algorithm returned error status");
-            }
-            debug_outputs_.push_back(result.debug);
+            apply_algorithm_result(item.job.observation, std::move(item.result),
+                                   item.wall_duration_ns, now, stale);
         }
     }
 
@@ -169,6 +353,10 @@ auto SimulationRuntime::advance_to(TimeNs target_ns) -> std::int64_t
 
 void SimulationRuntime::reset(TimeNs start_ns)
 {
+    if (worker_ != nullptr) {
+        // Wait for any in-flight algorithm call before invoking lifecycle callbacks.
+        worker_->discard_pending_and_wait_idle();
+    }
     if (algorithm_ != nullptr && !shutdown_called_) {
         try {
             algorithm_->on_reset();
@@ -177,6 +365,9 @@ void SimulationRuntime::reset(TimeNs start_ns)
         } catch (...) {
             record_error("algorithm reset exception: unknown");
         }
+    }
+    if (worker_ != nullptr) {
+        worker_->clear_completed();
     }
 
     // Release IO objects before resetting session RNG streams so no dangling
@@ -188,8 +379,11 @@ void SimulationRuntime::reset(TimeNs start_ns)
     delivered_observations_.clear();
     debug_outputs_.clear();
     effective_commands_.clear();
+    algorithm_timings_.clear();
     submitted_command_count_ = 0;
     next_command_sequence_ = 1;
+    stale_algorithm_results_ = 0;
+    dropped_algorithm_jobs_ = 0;
 }
 
 auto SimulationRuntime::delivered_observations() const noexcept
@@ -211,6 +405,27 @@ auto SimulationRuntime::effective_commands() const noexcept -> std::vector<Appli
 auto SimulationRuntime::submitted_command_count() const noexcept -> std::uint64_t
 {
     return submitted_command_count_;
+}
+
+auto SimulationRuntime::algorithm_mode() const noexcept -> AlgorithmExecutionMode
+{
+    return config_.algorithm_mode;
+}
+
+auto SimulationRuntime::stale_algorithm_results() const noexcept -> std::uint64_t
+{
+    return stale_algorithm_results_;
+}
+
+auto SimulationRuntime::dropped_algorithm_jobs() const noexcept -> std::uint64_t
+{
+    return dropped_algorithm_jobs_;
+}
+
+auto SimulationRuntime::algorithm_timings() const noexcept
+    -> std::vector<AlgorithmTimingRecord> const&
+{
+    return algorithm_timings_;
 }
 
 void SimulationRuntime::rebuild_io()
@@ -241,6 +456,47 @@ void SimulationRuntime::submit_command(AlgorithmCommandIntent const& intent, Tim
 void SimulationRuntime::record_error(std::string message)
 {
     errors_.push_back(std::move(message));
+}
+
+void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
+                                               AlgorithmResult result,
+                                               std::uint64_t wall_duration_ns,
+                                               TimeNs application_time_ns, bool stale)
+{
+    AlgorithmTimingRecord timing;
+    if (bundle.frame) {
+        timing.frame_id = bundle.frame->frame_id();
+        timing.observation_time_ns = bundle.frame->delivery_time_ns();
+    } else {
+        timing.observation_time_ns = application_time_ns;
+    }
+    timing.generation = bundle.session_generation;
+    timing.application_time_ns = application_time_ns;
+    timing.wall_duration_ns = wall_duration_ns;
+    timing.applied = !stale;
+    algorithm_timings_.push_back(timing);
+
+    if (stale) {
+        return;
+    }
+
+    if (result.status == AlgorithmStatus::kOk) {
+        debug_outputs_.push_back(result.debug);
+        if (result.command) {
+            submit_command(*result.command, application_time_ns);
+        }
+        return;
+    }
+
+    std::string error_message = "algorithm returned error status";
+    for (auto it = result.debug.texts.rbegin(); it != result.debug.texts.rend(); ++it) {
+        if (it->rfind("algorithm exception:", 0) == 0) {
+            error_message = *it;
+            break;
+        }
+    }
+    record_error(std::move(error_message));
+    debug_outputs_.push_back(result.debug);
 }
 
 }  // namespace fogrescue::core

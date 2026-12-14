@@ -26,7 +26,8 @@ target_include_directories(fogrescue_core
 target_include_directories(fogrescue_core SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party
 )
-target_link_libraries(fogrescue_core PUBLIC ${CMAKE_DL_LIBS})
+find_package(Threads REQUIRED)
+target_link_libraries(fogrescue_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 
 target_compile_features(fogrescue_core PUBLIC cxx_std_20)
 

@@ -30,11 +30,27 @@ struct AlgorithmCommandIntent
     double steering_value = 0.0;
 };
 
+enum class AlgorithmExecutionMode : std::uint8_t {
+    kDeterministicSynchronous = 1,
+    kAsynchronousWorker = 2,
+};
+
 struct AlgorithmResult
 {
     AlgorithmStatus status = AlgorithmStatus::kOk;
     std::optional<AlgorithmCommandIntent> command;
     DebugOutput debug;
+};
+
+/// Recorded algorithm execution timing (PC wall time vs simulation time).
+struct AlgorithmTimingRecord
+{
+    std::uint64_t frame_id = 0;
+    std::uint64_t generation = 0;
+    TimeNs observation_time_ns = 0;
+    TimeNs application_time_ns = 0;
+    std::uint64_t wall_duration_ns = 0;
+    bool applied = false;
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
@@ -59,16 +75,20 @@ struct RuntimeConfig
     SessionConfig session{};
     ObservationPipelineConfig observation{};
     CommandChannelConfig command{};
+    AlgorithmExecutionMode algorithm_mode = AlgorithmExecutionMode::kDeterministicSynchronous;
 };
 
 /// Wires the fixed-step session clock, observation delivery pipeline,
 /// algorithm lifecycle, command perturbation channel and immutable snapshots.
 /// The referenced algorithm object must outlive the SimulationRuntime.
 ///
-/// Execution mode: algorithms are invoked synchronously inside step_physics()
-/// as a deterministic in-process experiment runner. Blocking algorithm work
-/// therefore pauses simulation progress; asynchronous workers and target-timing
-/// delivery are planned separately and are not implemented yet.
+/// Execution modes:
+/// - kDeterministicSynchronous (default): the algorithm runs inside step_physics()
+///   for reproducible experiments; blocking algorithm work pauses simulation.
+/// - kAsynchronousWorker: the algorithm runs on a background worker thread; a
+///   latest-wins single-slot pending queue drops superseded observations, results
+///   are applied when polled by step_physics(), stale-generation results are
+///   discarded, and wall-clock duration is recorded separately from sim time.
 class SimulationRuntime
 {
    public:
@@ -107,23 +127,36 @@ class SimulationRuntime
     auto debug_outputs() const noexcept -> std::vector<DebugOutput> const&;
     auto effective_commands() const noexcept -> std::vector<AppliedCommand> const&;
     auto submitted_command_count() const noexcept -> std::uint64_t;
+    auto algorithm_mode() const noexcept -> AlgorithmExecutionMode;
+    auto stale_algorithm_results() const noexcept -> std::uint64_t;
+    auto dropped_algorithm_jobs() const noexcept -> std::uint64_t;
+    auto algorithm_timings() const noexcept -> std::vector<AlgorithmTimingRecord> const&;
 
    private:
+    struct Worker;
+
     void rebuild_io();
     void submit_command(AlgorithmCommandIntent const& intent, TimeNs issued_time_ns);
     void record_error(std::string message);
+    void apply_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
+                                std::uint64_t wall_duration_ns, TimeNs application_time_ns,
+                                bool stale);
 
     RuntimeConfig config_;
     IAlgorithm* algorithm_ = nullptr;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;
+    std::unique_ptr<Worker> worker_;
     std::vector<DeliveredObservation> delivered_observations_;
     std::vector<DebugOutput> debug_outputs_;
     std::vector<AppliedCommand> effective_commands_;
+    std::vector<AlgorithmTimingRecord> algorithm_timings_;
     std::vector<std::string> errors_;
     std::uint64_t submitted_command_count_ = 0;
     std::uint64_t next_command_sequence_ = 1;
+    std::uint64_t stale_algorithm_results_ = 0;
+    std::uint64_t dropped_algorithm_jobs_ = 0;
     bool init_failed_ = false;
     bool shutdown_called_ = false;
 };

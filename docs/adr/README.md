@@ -22,3 +22,4 @@
 | [007](007-dynamic-algorithm-loading.md) | 外部算法动态库加载与热重载 | Accepted | 2026-12-14 | 插件入口 `fogre_algorithm_get_ops_v1`、`DynamicAlgorithm` 跨平台加载、暂停期原子热重载与失败回退 |
 | [008](008-onnx-model-backend.md) | ONNX Runtime 动态加载与首版模型推理切片 | Accepted | 2026-12-14 | vendored C API 头文件、`OnnxModel` 动态加载运行库、单输入/输出 float32 真实推理与坏文件拒绝 |
 | [009](009-model-profile-and-preprocess.md) | ModelProfile 合同、图像预处理与分类推理适配 | Accepted | 2026-12-14 | schema v1 profile 严格校验、RGB/BGR/nearest/bilinear/归一化预处理、`OnnxModelAlgorithm` 帧绑定分类输出 |
+| [010](010-async-algorithm-worker.md) | 异步算法 Worker 模式与耗时记录 | Accepted | 2026-12-14 | 后台 worker 线程、latest-wins 单槽 pending、pause/reset/generation 隔离、wall-clock 耗时记录 |
