@@ -418,8 +418,24 @@ struct WorldRenderer::Impl
         BeginTextureMode(target);
         ClearBackground(color_from_rgb(config.background_rgb));
         BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
-        for (auto const& entity : snapshot->scene->entities) {
-            if (!core::entity_visible_in_view(entity, view)) {
+        for (auto const& scene_entity : snapshot->scene->entities) {
+            core::EntityDefinition entity = scene_entity;
+            bool entity_active = true;
+            auto apply_runtime_state = [&](std::vector<core::EntityRuntimeState> const& states) {
+                for (auto const& state : states) {
+                    if (state.entity_id == entity.id) {
+                        entity_active = state.active;
+                        entity.placement.position_m = state.position_m;
+                        entity.placement.yaw_rad = state.yaw_rad;
+                        return;
+                    }
+                }
+            };
+            apply_runtime_state(snapshot->physical.entity_states);
+            if (entity_active) {
+                apply_runtime_state(snapshot->virtual_world.entity_states);
+            }
+            if (!entity_active || !core::entity_visible_in_view(entity, view)) {
                 continue;
             }
             draw_entity(entity, view, camera_pose, *snapshot->scene);

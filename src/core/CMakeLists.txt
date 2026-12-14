@@ -1,9 +1,11 @@
 add_library(fogrescue_core STATIC
+    algorithm_slot.cpp
     c_algorithm_adapter.cpp
     camera.cpp
     command_channel.cpp
     detection.cpp
     dynamic_algorithm.cpp
+    entity_dynamics.cpp
     event_scheduler.cpp
     experiment_log.cpp
     fog.cpp
@@ -20,6 +22,7 @@ add_library(fogrescue_core STATIC
     runtime.cpp
     scene.cpp
     screen_camera.cpp
+    sensors.cpp
     session.cpp
     time.cpp
     vehicle.cpp

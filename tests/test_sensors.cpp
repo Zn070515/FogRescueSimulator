@@ -1,0 +1,302 @@
+// Experimental sensor suite: IMU/encoder/range contracts, white + OU bias noise,
+// sensor_visible filtering, determinism and ObservationBundle runtime wiring.
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include "check.hpp"
+#include "fogrescue/core/observation.hpp"
+#include "fogrescue/core/random.hpp"
+#include "fogrescue/core/runtime.hpp"
+#include "fogrescue/core/sensors.hpp"
+
+using fogrescue::core::EncoderSensorConfig;
+using fogrescue::core::EntityDefinition;
+using fogrescue::core::EntityKind;
+using fogrescue::core::EntityShape;
+using fogrescue::core::Frame;
+using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::ImuSensorConfig;
+using fogrescue::core::ObservationBundle;
+using fogrescue::core::ObservationSource;
+using fogrescue::core::PixelFormat;
+using fogrescue::core::RangeSensorConfig;
+using fogrescue::core::RangeSensorKind;
+using fogrescue::core::RangeSensorSample;
+using fogrescue::core::RngRegistry;
+using fogrescue::core::RuntimeConfig;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::SensorSuite;
+using fogrescue::core::SensorSuiteConfig;
+using fogrescue::core::SensorSuiteOutput;
+using fogrescue::core::SimulationRuntime;
+using fogrescue::core::SteeringKind;
+using fogrescue::core::TimeNs;
+using fogrescue::core::Vec3;
+using fogrescue::core::WorldLayer;
+using fogrescue::core::WorldSnapshot;
+using fogrescue::core::WorldState;
+
+namespace {
+
+EntityDefinition make_entity(std::string id, WorldLayer layer, EntityKind kind, Vec3 position,
+                             Vec3 extent, bool sensor_visible)
+{
+    EntityDefinition entity;
+    entity.id = std::move(id);
+    entity.layer = layer;
+    entity.kind = kind;
+    entity.shape = EntityShape::kBox;
+    entity.placement.position_m = position;
+    entity.extent_x_m = extent.x;
+    entity.extent_y_m = extent.y;
+    entity.extent_z_m = extent.z;
+    entity.visible = true;
+    entity.observation_visible = true;
+    entity.sensor_visible = sensor_visible;
+    entity.virtual_collidable = layer == WorldLayer::kVirtual;
+    entity.collidable = layer == WorldLayer::kPhysical;
+    return entity;
+}
+
+auto make_scene() -> std::shared_ptr<SceneDefinition>
+{
+    auto scene = std::make_shared<SceneDefinition>();
+    scene->schema_version = 1;
+    scene->id = "sensor_test";
+    scene->status = "experimental";
+    scene->arena_width_m = 4.0;
+    scene->arena_height_m = 2.4;
+    // Near virtual entity is hidden from distance sensors.
+    scene->entities.push_back(make_entity("virtual_hidden", WorldLayer::kVirtual,
+                                          EntityKind::kVirtualEntity, Vec3{0.8, 1.0, 0.0},
+                                          Vec3{0.2, 0.2, 0.5}, false));
+    // Physical obstacle visible to distance sensors.
+    scene->entities.push_back(make_entity("barrel", WorldLayer::kPhysical,
+                                          EntityKind::kRealObstacle, Vec3{2.0, 1.0, 0.0},
+                                          Vec3{0.4, 0.4, 0.5}, true));
+    return scene;
+}
+
+auto make_snapshot(std::shared_ptr<SceneDefinition> const& scene, TimeNs time_ns, double x_m,
+                   double y_m, double yaw_rad) -> WorldSnapshot
+{
+    auto state = std::make_shared<WorldState>();
+    state->simulation_time_ns = time_ns;
+    state->revision = static_cast<std::uint64_t>(time_ns + 1);
+    state->session_generation = 1;
+    state->scene = scene;
+    state->physical.vehicle_pose = fogrescue::core::Pose2D{x_m, y_m, yaw_rad};
+    return state;
+}
+
+auto make_sensor_config() -> SensorSuiteConfig
+{
+    SensorSuiteConfig config;
+    config.imu.enabled = true;
+    config.imu.period_ns = 10'000'000;
+    config.imu.gyro_bias_radps = 0.1;
+    config.imu.gravity_mps2 = 9.80665;
+    config.encoder.enabled = true;
+    config.encoder.period_ns = 5'000'000;
+    config.encoder.ticks_per_meter = 100.0;
+    config.encoder.track_width_m = 0.0;
+    RangeSensorConfig range;
+    range.enabled = true;
+    range.id = "tof_front";
+    range.kind = RangeSensorKind::kTof;
+    range.mount_forward_m = 0.1;
+    range.mount_left_m = 0.0;
+    range.beam_angle_rad = 0.0;
+    range.beam_count = 1;
+    range.max_range_m = 5.0;
+    range.period_ns = 20'000'000;
+    config.range_sensors.push_back(range);
+    return config;
+}
+
+Frame make_frame()
+{
+    return Frame(1, 1, 1, 0, 0, ObservationSource::kVirtualCamera, 2, 2, PixelFormat::kGray8,
+                 std::vector<std::uint8_t>{1, 2, 3, 4});
+}
+
+}  // namespace
+
+int main()
+{
+    auto scene = make_scene();
+    const WorldSnapshot snap0 = make_snapshot(scene, 0, 0.1, 1.0, 0.0);
+    const WorldSnapshot snap1 = make_snapshot(scene, 1'000'000'000, 1.1, 1.0, 0.5);
+
+    // Ideal sensors with fixed gyro bias and no noise.
+    {
+        RngRegistry rng(123);
+        SensorSuite suite(make_sensor_config(), *scene, rng);
+        const SensorSuiteOutput out0 = suite.update(snap0);
+        FOGRE_CHECK(out0.imu.has_value());
+        FOGRE_CHECK(out0.encoder.has_value());
+        FOGRE_CHECK(out0.range_sensors.size() == 1);
+        if (out0.imu.has_value()) {
+            FOGRE_CHECK(out0.imu->valid);
+            FOGRE_CHECK_NEAR(out0.imu->gyro_yaw_radps, 0.1, 1e-12);
+            FOGRE_CHECK_NEAR(out0.imu->accel_up_mps2, 9.80665, 1e-12);
+        }
+        if (out0.encoder.has_value()) {
+            FOGRE_CHECK(out0.encoder->valid);
+            FOGRE_CHECK(out0.encoder->left_ticks == 0);
+            FOGRE_CHECK(out0.encoder->right_ticks == 0);
+        }
+        if (out0.range_sensors.size() == 1) {
+            const RangeSensorSample& sample = out0.range_sensors[0];
+            FOGRE_CHECK(sample.valid);
+            FOGRE_CHECK(sample.sensor_id == "tof_front");
+            FOGRE_CHECK(sample.kind == RangeSensorKind::kTof);
+            FOGRE_CHECK(sample.detections.size() == 1);
+            if (sample.detections.size() == 1) {
+                // Origin x = 0.1 + 0.1 = 0.2; barrel circle center 2.0 radius 0.2 -> 1.6m.
+                // The nearer virtual entity is sensor_visible=false and must be ignored.
+                FOGRE_CHECK_NEAR(sample.detections[0].range_m, 1.6, 1e-9);
+                FOGRE_CHECK_NEAR(sample.detections[0].bearing_rad, 0.0, 1e-9);
+            }
+        }
+
+        // After 1s moving +1m along X while yaw changes 0.5 rad.
+        const SensorSuiteOutput out1 = suite.update(snap1);
+        FOGRE_CHECK(out1.imu.has_value());
+        if (out1.imu.has_value()) {
+            const double mid_yaw = 0.25;
+            const double expected_speed = (1.0 * std::cos(mid_yaw)) / 1.0;
+            FOGRE_CHECK_NEAR(out1.imu->gyro_yaw_radps, 0.5 + 0.1, 1e-9);
+            FOGRE_CHECK(out1.imu->accel_forward_mps2 > 0.9);
+            FOGRE_CHECK_NEAR(out1.imu->accel_left_mps2, expected_speed * 0.5, 1e-9);
+        }
+        FOGRE_CHECK(out1.encoder.has_value());
+        if (out1.encoder.has_value()) {
+            FOGRE_CHECK(out1.encoder->left_ticks > 0);
+            FOGRE_CHECK(out1.encoder->left_ticks == out1.encoder->right_ticks);
+            FOGRE_CHECK_NEAR(out1.encoder->left_distance_m,
+                             static_cast<double>(out1.encoder->left_ticks) / 100.0, 1e-12);
+            FOGRE_CHECK(std::fabs(out1.encoder->left_speed_mps) > 0.5);
+        }
+        FOGRE_CHECK(out1.range_sensors.size() == 1);
+        if (out1.range_sensors.size() == 1 && out1.range_sensors[0].detections.size() == 1) {
+            FOGRE_CHECK_NEAR(out1.range_sensors[0].detections[0].range_m, 0.6, 1e-9);
+        }
+    }
+
+    // Deterministic noise + OU gyro bias: same seed produces identical sequences.
+    {
+        SensorSuiteConfig noisy = make_sensor_config();
+        noisy.imu.accel_noise_sigma_mps2 = 0.05;
+        noisy.imu.gyro_noise_sigma_radps = 0.01;
+        noisy.imu.gyro_bias_ou_sigma_radps = 0.05;
+        noisy.imu.gyro_bias_ou_tau_s = 0.5;
+        noisy.encoder.speed_noise_sigma_mps = 0.02;
+        noisy.range_sensors[0].range_noise_sigma_m = 0.01;
+        noisy.range_sensors[0].bearing_noise_sigma_rad = 0.005;
+
+        RngRegistry rng_a(999);
+        RngRegistry rng_b(999);
+        SensorSuite suite_a(noisy, *scene, rng_a);
+        SensorSuite suite_b(noisy, *scene, rng_b);
+        bool any_gyro_difference_from_bias = false;
+        for (int i = 0; i < 8; ++i) {
+            const TimeNs now = static_cast<TimeNs>(i) * 10'000'000;
+            const WorldSnapshot snap =
+                make_snapshot(scene, now, 0.1 + 0.01 * static_cast<double>(i), 1.0,
+                              static_cast<double>(i) * 0.01);
+            const SensorSuiteOutput a = suite_a.update(snap);
+            const SensorSuiteOutput b = suite_b.update(snap);
+            FOGRE_CHECK(a.imu.has_value() && b.imu.has_value());
+            if (a.imu.has_value() && b.imu.has_value()) {
+                FOGRE_CHECK(a.imu->gyro_yaw_radps == b.imu->gyro_yaw_radps);
+                FOGRE_CHECK(a.imu->accel_forward_mps2 == b.imu->accel_forward_mps2);
+                if (std::fabs(a.imu->gyro_yaw_radps - 0.1) > 1e-12) {
+                    any_gyro_difference_from_bias = true;
+                }
+            }
+            if (a.encoder.has_value() && b.encoder.has_value()) {
+                FOGRE_CHECK(a.encoder->left_ticks == b.encoder->left_ticks);
+                FOGRE_CHECK(a.encoder->left_speed_mps == b.encoder->left_speed_mps);
+            }
+            if (a.range_sensors.size() == 1 && b.range_sensors.size() == 1 &&
+                !a.range_sensors[0].detections.empty() && !b.range_sensors[0].detections.empty()) {
+                FOGRE_CHECK(a.range_sensors[0].detections[0].range_m ==
+                            b.range_sensors[0].detections[0].range_m);
+                FOGRE_CHECK(a.range_sensors[0].detections[0].bearing_rad ==
+                            b.range_sensors[0].detections[0].bearing_rad);
+            }
+        }
+        FOGRE_CHECK(any_gyro_difference_from_bias);
+    }
+
+    // Deterministic full dropout: no detections and no RNG consumption when zero noise.
+    {
+        SensorSuiteConfig config = make_sensor_config();
+        config.range_sensors[0].dropout_probability = 1.0;
+        RngRegistry rng(42);
+        SensorSuite suite(config, *scene, rng);
+        const SensorSuiteOutput out = suite.update(snap0);
+        FOGRE_CHECK(out.range_sensors.size() == 1);
+        if (out.range_sensors.size() == 1) {
+            FOGRE_CHECK(out.range_sensors[0].detections.empty());
+        }
+    }
+
+    // Runtime attaches sensor readings to ObservationBundle and clears on reset.
+    {
+        struct CaptureAlgorithm : fogrescue::core::IAlgorithm
+        {
+            bool saw_bundle = false;
+            bool has_imu = false;
+            bool has_encoder = false;
+            std::size_t range_count = 0;
+
+            auto on_init() -> fogrescue::core::AlgorithmStatus override
+            {
+                return fogrescue::core::AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs)
+                -> fogrescue::core::AlgorithmResult override
+            {
+                saw_bundle = observation.frame.has_value();
+                has_imu = observation.imu.has_value();
+                has_encoder = observation.encoder.has_value();
+                range_count = observation.range_sensors.size();
+                fogrescue::core::AlgorithmResult result;
+                if (observation.frame) {
+                    result.debug = fogrescue::core::make_debug_output(*observation.frame);
+                }
+                fogrescue::core::AlgorithmCommandIntent command;
+                command.speed_mps = 0.5;
+                command.steering_kind = SteeringKind::kFrontWheelRad;
+                command.steering_value = 0.0;
+                result.command = command;
+                return result;
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+        } algorithm;
+
+        RuntimeConfig runtime_config;
+        runtime_config.session.scene = scene;
+        runtime_config.session.physics_step_ns = 10'000'000;
+        runtime_config.sensors = make_sensor_config();
+        SimulationRuntime runtime(runtime_config, algorithm);
+        FOGRE_CHECK(runtime.latest_sensor_output() == nullptr);
+        FOGRE_CHECK(runtime.submit_frame(make_frame()) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());
+        FOGRE_CHECK(algorithm.saw_bundle);
+        FOGRE_CHECK(algorithm.has_imu);
+        FOGRE_CHECK(algorithm.has_encoder);
+        FOGRE_CHECK(algorithm.range_count == 1);
+        FOGRE_CHECK(runtime.latest_sensor_output() != nullptr);
+        runtime.reset(0);
+        FOGRE_CHECK(runtime.latest_sensor_output() == nullptr);
+    }
+
+    return fogrescue::test::summary("test_sensors");
+}

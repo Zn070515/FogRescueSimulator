@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "fogrescue/algorithms/demo_vision.hpp"
+#include "fogrescue/core/algorithm_slot.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/vehicle.hpp"
@@ -18,6 +19,25 @@
 #include "fogrescue/render/renderer.hpp"
 
 namespace fogrescue::workbench_ui {
+
+enum class ActiveAlgorithmKind : std::uint8_t {
+    kDemo = 1,
+    kPlugin = 2,
+    kModel = 3,
+};
+
+enum class ActiveModelBackend : std::uint8_t {
+    kOnnx = 1,
+    kTflite = 2,
+};
+
+struct ActiveModelAlgorithmConfig
+{
+    ActiveModelBackend backend = ActiveModelBackend::kOnnx;
+    std::filesystem::path profile_path;
+    std::filesystem::path model_path;
+    std::filesystem::path runtime_library_path;
+};
 
 struct WorkbenchSessionConfig
 {
@@ -52,6 +72,16 @@ struct WorkbenchSessionConfig
 
     core::Pose2D initial_vehicle_pose{0.15, 1.2, 0.0};
     algorithms::DemoVisionConfig algorithm{};
+    /// Which backend initially controls the runtime vehicle commands.
+    ActiveAlgorithmKind active_algorithm = ActiveAlgorithmKind::kDemo;
+    std::filesystem::path active_plugin_path;
+    std::optional<ActiveModelAlgorithmConfig> active_model;
+    /// Runtime execution mode for the active algorithm (sync deterministic or async worker).
+    core::AlgorithmExecutionMode algorithm_mode =
+        core::AlgorithmExecutionMode::kDeterministicSynchronous;
+    /// Optional scripted dynamic entity motion and experimental sensor suite.
+    std::optional<core::EntityDynamicsConfig> entity_dynamics;
+    std::optional<core::SensorSuiteConfig> sensors;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless
@@ -78,6 +108,15 @@ class WorkbenchSession
     auto algorithm_config() const noexcept -> algorithms::DemoVisionConfig const&;
     auto algorithm_frames_processed() const noexcept -> std::uint64_t;
     auto applied_parameter_names() const noexcept -> std::vector<std::string> const&;
+
+    /// Active runtime algorithm selection (Active Algorithm Selection).
+    auto active_algorithm_id() const -> std::string;
+    auto active_algorithm_error() const -> std::string const&;
+    auto active_algorithm_is_demo() const noexcept -> bool;
+    auto algorithm_switch_count() const noexcept -> std::uint64_t;
+    auto set_active_demo_algorithm() -> std::string;
+    auto set_active_plugin(std::filesystem::path const& plugin_path) -> std::string;
+    auto set_active_model(ActiveModelAlgorithmConfig const& model_config) -> std::string;
 
     auto is_paused() const noexcept -> bool;
     void set_paused(bool paused);
@@ -108,9 +147,13 @@ class WorkbenchSession
    private:
     void submit_due_frames();
     void validate_scene_assets() const;
+    void record_active_algorithm_event(std::string const& kind, std::string const& id);
 
     WorkbenchSessionConfig config_;
-    algorithms::DemoVisionAlgorithm algorithm_;
+    std::shared_ptr<algorithms::DemoVisionAlgorithm> demo_algorithm_;
+    std::shared_ptr<core::AlgorithmSlot> algorithm_slot_;
+    std::string active_algorithm_id_;
+    std::string active_algorithm_error_;
     core::TestVehicleStub vehicle_;
     std::unique_ptr<core::WorkbenchController> controller_;
     std::unique_ptr<render::WorldRenderer> renderer_;

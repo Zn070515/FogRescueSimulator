@@ -7,6 +7,10 @@
 #include <string>
 #include <utility>
 
+#include "fogrescue/algorithms/onnx_model_algorithm.hpp"
+#include "fogrescue/algorithms/tflite_model_algorithm.hpp"
+#include "fogrescue/core/dynamic_algorithm.hpp"
+#include "fogrescue/core/model_profile.hpp"
 #include "fogrescue/core/vehicle.hpp"
 
 namespace fogrescue::workbench_ui {
@@ -89,7 +93,10 @@ void validate_config(WorkbenchSessionConfig const& config)
 
 WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     : config_(std::move(config)),
-      algorithm_(config_.algorithm),
+      demo_algorithm_(std::make_shared<algorithms::DemoVisionAlgorithm>(config_.algorithm)),
+      algorithm_slot_(
+          std::make_shared<core::AlgorithmSlot>(demo_algorithm_, "DemoVisionAlgorithm")),
+      active_algorithm_id_("DemoVisionAlgorithm"),
       vehicle_(core::TestVehicleStubConfig{1.0}, config_.initial_vehicle_pose)
 {
     validate_config(config_);
@@ -140,14 +147,24 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.command.noise =
         core::CommandNoiseConfig{config_.speed_noise_sigma_mps, config_.steering_noise_sigma_rad};
     workbench_config.runtime.vehicle = &vehicle_;
+    workbench_config.runtime.algorithm_mode = config_.algorithm_mode;
+    workbench_config.runtime.entity_dynamics = config_.entity_dynamics;
+    workbench_config.runtime.sensors = config_.sensors;
     workbench_config.log.max_events = 2048;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
-    workbench_config.metadata.algorithm_id = "DemoVisionAlgorithm";
-    workbench_config.metadata.algorithm_version = "demo-vision-v1";
-    workbench_config.metadata.model_id = "none";
-    controller_ = std::make_unique<core::WorkbenchController>(workbench_config, algorithm_);
+    workbench_config.metadata.algorithm_version = "workbench-session";
+    if (config_.active_algorithm == ActiveAlgorithmKind::kDemo) {
+        workbench_config.metadata.algorithm_id = "DemoVisionAlgorithm";
+    } else if (config_.active_algorithm == ActiveAlgorithmKind::kPlugin) {
+        workbench_config.metadata.algorithm_id = "DynamicAlgorithm";
+    } else {
+        workbench_config.metadata.algorithm_id = "ConfiguredModelAlgorithm";
+    }
+    workbench_config.metadata.model_id =
+        config_.active_algorithm == ActiveAlgorithmKind::kModel ? "configured" : "none";
+    controller_ = std::make_unique<core::WorkbenchController>(workbench_config, *algorithm_slot_);
 
     render::RenderObservationSourceConfig source_config;
     source_config.mode = render::ObservationChainMode::kScreenCapture;
@@ -155,6 +172,20 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     source_config.capture_phase_ns = 0;
     source_config.start_time_ns = 0;
     source_ = std::make_unique<render::RenderObservationSource>(*renderer_, source_config);
+
+    if (config_.active_algorithm == ActiveAlgorithmKind::kPlugin) {
+        active_algorithm_error_ = set_active_plugin(config_.active_plugin_path);
+    } else if (config_.active_algorithm == ActiveAlgorithmKind::kModel) {
+        if (!config_.active_model.has_value()) {
+            active_algorithm_error_ = "missing model algorithm configuration";
+        } else {
+            active_algorithm_error_ = set_active_model(*config_.active_model);
+        }
+    }
+    if (!active_algorithm_error_.empty()) {
+        active_algorithm_id_ = algorithm_slot_->active_id();
+        record_active_algorithm_event("error", active_algorithm_error_);
+    }
 
     // Initial display refresh + capture at t = 0.
     submit_due_frames();
@@ -215,17 +246,118 @@ auto WorkbenchSession::renderer() const noexcept -> render::WorldRenderer const&
 
 auto WorkbenchSession::algorithm_config() const noexcept -> algorithms::DemoVisionConfig const&
 {
-    return algorithm_.config();
+    return demo_algorithm_->config();
 }
 
 auto WorkbenchSession::algorithm_frames_processed() const noexcept -> std::uint64_t
 {
-    return algorithm_.frames_processed();
+    return demo_algorithm_->frames_processed();
 }
 
 auto WorkbenchSession::applied_parameter_names() const noexcept -> std::vector<std::string> const&
 {
     return applied_parameter_names_;
+}
+
+auto WorkbenchSession::active_algorithm_id() const -> std::string
+{
+    return active_algorithm_id_;
+}
+
+auto WorkbenchSession::active_algorithm_error() const -> std::string const&
+{
+    return active_algorithm_error_;
+}
+
+auto WorkbenchSession::active_algorithm_is_demo() const noexcept -> bool
+{
+    return algorithm_slot_ != nullptr && algorithm_slot_->active_algorithm() == demo_algorithm_;
+}
+
+auto WorkbenchSession::algorithm_switch_count() const noexcept -> std::uint64_t
+{
+    return algorithm_slot_ != nullptr ? algorithm_slot_->switch_count() : 0U;
+}
+
+void WorkbenchSession::record_active_algorithm_event(std::string const& kind, std::string const& id)
+{
+    if (controller_ == nullptr) {
+        return;
+    }
+    Json payload = Json::object();
+    payload["event"] = kind;
+    payload["algorithm_id"] = id;
+    payload["generation"] = runtime().generation();
+    controller_->recorder().record(runtime().now_ns(), "active_algorithm", payload.dump(),
+                                   runtime().generation());
+}
+
+auto WorkbenchSession::set_active_demo_algorithm() -> std::string
+{
+    try {
+        auto candidate =
+            std::make_shared<algorithms::DemoVisionAlgorithm>(demo_algorithm_->config());
+        if (!algorithm_slot_->replace(candidate, "DemoVisionAlgorithm")) {
+            return "DemoVisionAlgorithm initialization failed";
+        }
+        demo_algorithm_ = std::move(candidate);
+        active_algorithm_id_ = "DemoVisionAlgorithm";
+        active_algorithm_error_.clear();
+        record_active_algorithm_event("switched", active_algorithm_id_);
+        return {};
+    } catch (std::exception const& error) {
+        return error.what();
+    }
+}
+
+auto WorkbenchSession::set_active_plugin(std::filesystem::path const& plugin_path) -> std::string
+{
+    if (plugin_path.empty()) {
+        return "missing algorithm plugin path (use --algorithm-plugin=<shared-library>)";
+    }
+    try {
+        auto candidate = std::make_shared<core::DynamicAlgorithm>(plugin_path);
+        const std::string id = "plugin:" + plugin_path.filename().string();
+        if (!algorithm_slot_->replace(candidate, id)) {
+            return "algorithm plugin initialization failed: " + plugin_path.filename().string();
+        }
+        active_algorithm_id_ = id;
+        active_algorithm_error_.clear();
+        record_active_algorithm_event("switched", active_algorithm_id_);
+        return {};
+    } catch (std::exception const& error) {
+        return error.what();
+    }
+}
+
+auto WorkbenchSession::set_active_model(ActiveModelAlgorithmConfig const& model_config)
+    -> std::string
+{
+    try {
+        const core::ModelProfile profile =
+            core::load_model_profile_from_file(model_config.profile_path.string());
+        std::shared_ptr<core::IAlgorithm> candidate;
+        if (model_config.backend == ActiveModelBackend::kOnnx) {
+            if (profile.task != core::ModelTask::kClassification) {
+                return "ONNX model backend supports classification only";
+            }
+            candidate = std::make_shared<algorithms::OnnxModelAlgorithm>(
+                profile, model_config.runtime_library_path, model_config.model_path);
+        } else {
+            candidate = std::make_shared<algorithms::TfliteModelAlgorithm>(
+                profile, model_config.runtime_library_path, model_config.model_path);
+        }
+        const std::string id = "model:" + profile.id;
+        if (!algorithm_slot_->replace(candidate, id)) {
+            return "model algorithm initialization failed: " + profile.id;
+        }
+        active_algorithm_id_ = id;
+        active_algorithm_error_.clear();
+        record_active_algorithm_event("switched", active_algorithm_id_);
+        return {};
+    } catch (std::exception const& error) {
+        return error.what();
+    }
 }
 
 auto WorkbenchSession::is_paused() const noexcept -> bool
@@ -299,7 +431,7 @@ auto WorkbenchSession::apply_algorithm_parameter(std::string const& name, double
     if (!finite(value)) {
         return "parameter value must be finite";
     }
-    algorithms::DemoVisionConfig updated = algorithm_.config();
+    algorithms::DemoVisionConfig updated = demo_algorithm_->config();
     if (name == "demo_vision.cruise_speed_mps") {
         updated.cruise_speed_mps = value;
     } else if (name == "demo_vision.slowed_speed_mps") {
@@ -316,7 +448,7 @@ auto WorkbenchSession::apply_algorithm_parameter(std::string const& name, double
     try {
         const std::string value_json = Json(value).dump();
         controller_->apply_parameter_change(name, value_json,
-                                            [&] { algorithm_.set_config(updated); });
+                                            [&] { demo_algorithm_->set_config(updated); });
     } catch (std::exception const& error) {
         return error.what();
     } catch (...) {
@@ -423,6 +555,13 @@ auto WorkbenchSession::export_state_json() const -> std::string
     root["scene_id"] = scene().id;
     root["scene_status"] = scene().status;
     root["algorithm_id"] = "DemoVisionAlgorithm";
+    root["active_algorithm_id"] = active_algorithm_id_;
+    root["active_algorithm_error"] = active_algorithm_error_;
+    root["algorithm_switch_count"] = algorithm_switch_count();
+    root["algorithm_mode"] =
+        config_.algorithm_mode == core::AlgorithmExecutionMode::kAsynchronousWorker
+            ? "asynchronous_worker"
+            : "deterministic_synchronous";
     root["model_id"] = "none";
     root["optics_calibrated"] = false;
     root["vehicle_model_id"] = t.vehicle_model_id;
@@ -587,6 +726,86 @@ auto WorkbenchSession::export_state_json() const -> std::string
         root["latest_display"] = std::move(d);
     } else {
         root["latest_display"] = nullptr;
+    }
+
+    const core::WorldSnapshot snapshot = runtime().current_snapshot();
+    Json entity_states = Json::object();
+    Json physical_entities = Json::array();
+    for (auto const& state : snapshot->physical.entity_states) {
+        Json item = Json::object();
+        item["id"] = state.entity_id;
+        item["x_m"] = state.position_m.x;
+        item["y_m"] = state.position_m.y;
+        item["z_m"] = state.position_m.z;
+        item["yaw_rad"] = state.yaw_rad;
+        item["active"] = state.active;
+        physical_entities.push_back(std::move(item));
+    }
+    Json virtual_entities = Json::array();
+    for (auto const& state : snapshot->virtual_world.entity_states) {
+        Json item = Json::object();
+        item["id"] = state.entity_id;
+        item["x_m"] = state.position_m.x;
+        item["y_m"] = state.position_m.y;
+        item["z_m"] = state.position_m.z;
+        item["yaw_rad"] = state.yaw_rad;
+        item["active"] = state.active;
+        virtual_entities.push_back(std::move(item));
+    }
+    entity_states["physical"] = std::move(physical_entities);
+    entity_states["virtual"] = std::move(virtual_entities);
+    root["entity_states"] = std::move(entity_states);
+
+    const core::SensorSuiteOutput* sensor_out = runtime().latest_sensor_output();
+    if (sensor_out == nullptr) {
+        root["sensors"] = nullptr;
+    } else {
+        Json sensors = Json::object();
+        if (sensor_out->imu.has_value()) {
+            Json imu = Json::object();
+            imu["valid"] = sensor_out->imu->valid;
+            imu["sample_time_ns"] = sensor_out->imu->sample_time_ns;
+            imu["accel_forward_mps2"] = sensor_out->imu->accel_forward_mps2;
+            imu["accel_left_mps2"] = sensor_out->imu->accel_left_mps2;
+            imu["accel_up_mps2"] = sensor_out->imu->accel_up_mps2;
+            imu["gyro_yaw_radps"] = sensor_out->imu->gyro_yaw_radps;
+            sensors["imu"] = std::move(imu);
+        } else {
+            sensors["imu"] = nullptr;
+        }
+        if (sensor_out->encoder.has_value()) {
+            Json encoder = Json::object();
+            encoder["valid"] = sensor_out->encoder->valid;
+            encoder["sample_time_ns"] = sensor_out->encoder->sample_time_ns;
+            encoder["left_ticks"] = sensor_out->encoder->left_ticks;
+            encoder["right_ticks"] = sensor_out->encoder->right_ticks;
+            encoder["left_distance_m"] = sensor_out->encoder->left_distance_m;
+            encoder["right_distance_m"] = sensor_out->encoder->right_distance_m;
+            encoder["left_speed_mps"] = sensor_out->encoder->left_speed_mps;
+            encoder["right_speed_mps"] = sensor_out->encoder->right_speed_mps;
+            sensors["encoder"] = std::move(encoder);
+        } else {
+            sensors["encoder"] = nullptr;
+        }
+        Json ranges = Json::array();
+        for (auto const& sample : sensor_out->range_sensors) {
+            Json item = Json::object();
+            item["sensor_id"] = sample.sensor_id;
+            item["kind"] = sample.kind == core::RangeSensorKind::kRadar ? "radar" : "tof";
+            item["valid"] = sample.valid;
+            item["sample_time_ns"] = sample.sample_time_ns;
+            Json detections = Json::array();
+            for (auto const& detection : sample.detections) {
+                Json entry = Json::object();
+                entry["range_m"] = detection.range_m;
+                entry["bearing_rad"] = detection.bearing_rad;
+                detections.push_back(std::move(entry));
+            }
+            item["detections"] = std::move(detections);
+            ranges.push_back(std::move(item));
+        }
+        sensors["range_sensors"] = std::move(ranges);
+        root["sensors"] = std::move(sensors);
     }
     return root.dump(2);
 }

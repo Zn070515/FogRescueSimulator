@@ -40,6 +40,9 @@ using fogrescue::core::ObservationSource;
 using fogrescue::core::TimeNs;
 using fogrescue::core::ViewKind;
 using fogrescue::render::RenderedImage;
+using fogrescue::workbench_ui::ActiveAlgorithmKind;
+using fogrescue::workbench_ui::ActiveModelAlgorithmConfig;
+using fogrescue::workbench_ui::ActiveModelBackend;
 using fogrescue::workbench_ui::AlgorithmWorkspace;
 using fogrescue::workbench_ui::AlgorithmWorkspaceConfig;
 using fogrescue::workbench_ui::AlgorithmWorkspaceState;
@@ -115,6 +118,10 @@ struct CliOptions
     std::filesystem::path litert_library_path;
     std::string page = "main";
     std::filesystem::path algorithm_plugin_path;
+    std::string active_algorithm = "demo";
+    std::string algorithm_mode = "sync";
+    bool sensors_enabled = false;
+    std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
 };
 
 struct TimelineEntry
@@ -195,6 +202,8 @@ struct UiActions
     bool algorithm_run = false;
     bool algorithm_reload = false;
     bool algorithm_toggle_auto = false;
+    bool activate_model = false;
+    bool activate_algorithm = false;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -286,7 +295,9 @@ CliOptions parse_args(int argc, char** argv)
             "[--tab=0..4] [--page=main|model|algorithm] [--screenshot=path] [--hidden] "
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
-            "[--algorithm-plugin=path]");
+            "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
+            "[--algorithm-mode=sync|async] [--sensors=on|off] "
+            "[--entity-velocity=<id>=<vx>,<vy>]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -347,6 +358,38 @@ CliOptions parse_args(int argc, char** argv)
             }
         } else if (arg.rfind("--algorithm-plugin=", 0) == 0) {
             options.algorithm_plugin_path = arg.substr(19U);
+        } else if (arg.rfind("--active-algorithm=", 0) == 0) {
+            options.active_algorithm = arg.substr(19U);
+            if (options.active_algorithm != "demo" && options.active_algorithm != "plugin" &&
+                options.active_algorithm != "model") {
+                throw std::invalid_argument("--active-algorithm must be demo, plugin or model");
+            }
+        } else if (arg.rfind("--algorithm-mode=", 0) == 0) {
+            options.algorithm_mode = arg.substr(17U);
+            if (options.algorithm_mode != "sync" && options.algorithm_mode != "async") {
+                throw std::invalid_argument("--algorithm-mode must be sync or async");
+            }
+        } else if (arg.rfind("--sensors=", 0) == 0) {
+            const std::string value = arg.substr(10U);
+            if (value == "on") {
+                options.sensors_enabled = true;
+            } else if (value == "off") {
+                options.sensors_enabled = false;
+            } else {
+                throw std::invalid_argument("--sensors must be on or off");
+            }
+        } else if (arg.rfind("--entity-velocity=", 0) == 0) {
+            const std::string value = arg.substr(18U);
+            const auto equals = value.find('=');
+            const auto comma = value.find(',', equals == std::string::npos ? 0U : equals + 1U);
+            if (equals == std::string::npos || equals == 0U || comma == std::string::npos ||
+                comma == equals + 1U || comma + 1U >= value.size()) {
+                throw std::invalid_argument("expected --entity-velocity=<entity_id>=<vx>,<vy>");
+            }
+            const double vx =
+                parse_double(value.substr(equals + 1U, comma - equals - 1U), "entity velocity x");
+            const double vy = parse_double(value.substr(comma + 1U), "entity velocity y");
+            options.entity_velocities.emplace_back(value.substr(0, equals), std::make_pair(vx, vy));
         } else if (arg.rfind("--", 0) == 0) {
             throw std::invalid_argument("unknown option: " + arg);
         } else {
@@ -1017,6 +1060,16 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
     }
     const auto pose = session.runtime().current_snapshot()->physical.vehicle_pose;
     line(fmt("pose x=%.3f y=%.3f yaw=%.3f rad", pose.x_m, pose.y_m, pose.yaw_rad));
+    if (const auto* sensors = session.runtime().latest_sensor_output(); sensors != nullptr) {
+        std::size_t detections = 0;
+        for (auto const& sample : sensors->range_sensors) {
+            detections += sample.detections.size();
+        }
+        line(fmt("sensors imu=%d enc=%d range_samples=%zu dets=%zu",
+                 sensors->imu.has_value() ? 1 : 0, sensors->encoder.has_value() ? 1 : 0,
+                 sensors->range_sensors.size(), detections),
+             kColorAccent);
+    }
     EndScissorMode();
 }
 
@@ -1193,10 +1246,14 @@ void draw_model_controls_panel(Font font, ModelWorkspace const* workspace, UiSta
                     state.model_auto_run, true, interactive, kColorPurple)) {
         actions.model_toggle_auto = true;
     }
+    if (draw_button(font, next_button(88.0f), "Use Active", false, ready, interactive,
+                    kColorOrange)) {
+        actions.activate_model = true;
+    }
     draw_text(font,
               trim_to_width(font,
-                            "F7 Run | F8 Reload | M Main/Model | inspection only; runtime "
-                            "algorithm remains DemoVisionAlgorithm",
+                            "F7 Run | F8 Reload | M Main/Model | Use Active switches runtime "
+                            "algorithm",
                             11.0f, content.w),
               content.x, content.y + 32.0f, 11.0f, kColorMuted);
 }
@@ -1300,7 +1357,8 @@ void draw_model_preview_panel(Font font, ModelWorkspace const* workspace, UiStat
               image_area.bottom() + 3.0f, 12.0f, kColorMuted);
 }
 
-void draw_model_info_panel(Font font, ModelWorkspace const* workspace, RectF rect)
+void draw_model_info_panel(Font font, ModelWorkspace const* workspace,
+                           std::string const& active_algorithm_id, RectF rect)
 {
     RectF const content = draw_panel(font, rect, "MODEL INFO / STATUS");
     BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
@@ -1336,7 +1394,8 @@ void draw_model_info_panel(Font font, ModelWorkspace const* workspace, RectF rec
     } else {
         draw_line("STATUS: NOT CONFIGURED", kColorYellow);
     }
-    draw_line("inspection only; runtime algorithm remains DemoVisionAlgorithm", kColorMuted, 11.0f);
+    draw_line(fmt("inspection panel; runtime active algorithm: %s", active_algorithm_id.c_str()),
+              kColorMuted, 11.0f);
     if (model_state->configured) {
         draw_line(
             fmt("backend: %s | runtime: %s", model_state->backend_name.c_str(),
@@ -1518,10 +1577,14 @@ void draw_algorithm_controls_panel(Font font, AlgorithmWorkspace const* workspac
                     state.algorithm_auto_run, true, interactive, kColorPurple)) {
         actions.algorithm_toggle_auto = true;
     }
+    if (draw_button(font, next_button(88.0f), "Use Active", false, ready, interactive,
+                    kColorOrange)) {
+        actions.activate_algorithm = true;
+    }
     draw_text(font,
               trim_to_width(font,
-                            "F7 Run | F8 Reload | A Main/Algorithm | inspection only; runtime "
-                            "algorithm remains DemoVisionAlgorithm",
+                            "F7 Run | F8 Reload | A Main/Algorithm | Use Active switches runtime "
+                            "algorithm",
                             11.0f, content.w),
               content.x, content.y + 32.0f, 11.0f, kColorMuted);
 }
@@ -1586,7 +1649,8 @@ void draw_algorithm_source_panel(Font font, WorkbenchSession& session,
     }
 }
 
-void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace, RectF rect)
+void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace,
+                               std::string const& active_algorithm_id, RectF rect)
 {
     RectF const content = draw_panel(font, rect, "ALGORITHM INFO / STATUS");
     BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
@@ -1623,7 +1687,8 @@ void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace, R
     } else {
         draw_line("STATUS: NOT CONFIGURED", kColorYellow);
     }
-    draw_line("inspection only; runtime algorithm remains DemoVisionAlgorithm", kColorMuted, 11.0f);
+    draw_line(fmt("inspection panel; runtime active algorithm: %s", active_algorithm_id.c_str()),
+              kColorMuted, 11.0f);
     draw_line("ABI: C ABI v1 (fogre_algorithm_get_ops_v1)");
     if (algo_state->configured) {
         draw_line(fmt("plugin: %s",
@@ -1755,7 +1820,8 @@ void draw_algorithm_page(Font font, WorkbenchSession& session, AlgorithmWorkspac
     draw_algorithm_controls_panel(
         font, workspace, state, RectF{right_x, ry, right_w_col, controls_h}, interactive, actions);
     ry += controls_h + margin;
-    draw_algorithm_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
+    draw_algorithm_info_panel(font, workspace, session.active_algorithm_id(),
+                              RectF{right_x, ry, right_w_col, info_h});
     ry += info_h + margin;
     draw_algorithm_result_panel(font, session, workspace,
                                 RectF{right_x, ry, right_w_col, result_h});
@@ -1792,7 +1858,8 @@ void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const*
     draw_model_controls_panel(font, workspace, state, RectF{right_x, ry, right_w_col, controls_h},
                               interactive, actions);
     ry += controls_h + margin;
-    draw_model_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
+    draw_model_info_panel(font, workspace, session.active_algorithm_id(),
+                          RectF{right_x, ry, right_w_col, info_h});
     ry += info_h + margin;
     draw_model_result_panel(font, session, workspace, RectF{right_x, ry, right_w_col, result_h});
 }
@@ -1829,8 +1896,10 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                    telemetry.vehicle_calibrated ? "CALIBRATED" : "UNCALIBRATED"),
                telemetry.vehicle_calibrated ? kColorGreen : kColorRed);
     draw_badge(font, bx, badge_y, "OPTICS UNCALIBRATED", kColorYellow);
+    const std::string active_algo_short =
+        trim_to_width(font, session.active_algorithm_id(), 13.0f, 210.0f);
     draw_badge(font, bx, badge_y,
-               fmt("ALGO DemoVisionAlgorithm %s", state.running ? "RUNNING" : "PAUSED"),
+               fmt("ALGO %s %s", active_algo_short.c_str(), state.running ? "RUNNING" : "PAUSED"),
                state.running ? kColorGreen : kColorYellow);
     const std::string right_status =
         compact_top
@@ -2014,6 +2083,41 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
             state.algorithm_auto_run ? "Algorithm Auto-run enabled" : "Algorithm Auto-run disabled";
         state.status_error = false;
     }
+    if (actions.activate_model && model_workspace != nullptr) {
+        const auto& mc = model_workspace->config();
+        if (mc.backend != ModelBackend::kOnnx && mc.backend != ModelBackend::kTflite) {
+            state.status_message = "Use Active failed: model backend is not configured";
+            state.status_error = true;
+        } else {
+            ActiveModelAlgorithmConfig active;
+            active.backend = mc.backend == ModelBackend::kOnnx ? ActiveModelBackend::kOnnx
+                                                               : ActiveModelBackend::kTflite;
+            active.profile_path = mc.profile_path;
+            active.model_path = mc.model_path;
+            active.runtime_library_path = mc.runtime_library_path;
+            const std::string error = session.set_active_model(active);
+            if (error.empty()) {
+                state.status_message =
+                    fmt("Active algorithm switched: %s", session.active_algorithm_id().c_str());
+                state.status_error = false;
+            } else {
+                state.status_message = "Use Active failed: " + error;
+                state.status_error = true;
+            }
+        }
+    }
+    if (actions.activate_algorithm && algorithm_workspace != nullptr) {
+        const std::string error =
+            session.set_active_plugin(algorithm_workspace->config().plugin_path);
+        if (error.empty()) {
+            state.status_message =
+                fmt("Active algorithm switched: %s", session.active_algorithm_id().c_str());
+            state.status_error = false;
+        } else {
+            state.status_message = "Use Active failed: " + error;
+            state.status_error = true;
+        }
+    }
     if (actions.model_reload && model_workspace != nullptr) {
         model_workspace->reload();
         state.have_model_preview = false;
@@ -2148,6 +2252,83 @@ auto build_session_config(CliOptions const& options,
     config.initial_vehicle_pose =
         fogrescue::core::Pose2D{scene ? scene->arena_width_m * 0.046875 : 0.15,
                                 scene ? scene->arena_height_m * 0.5 : 1.2, 0.0};
+    if (options.active_algorithm == "plugin") {
+        config.active_algorithm = ActiveAlgorithmKind::kPlugin;
+    } else if (options.active_algorithm == "model") {
+        config.active_algorithm = ActiveAlgorithmKind::kModel;
+    } else {
+        config.active_algorithm = ActiveAlgorithmKind::kDemo;
+    }
+    config.active_plugin_path = options.algorithm_plugin_path;
+    if (config.active_algorithm == ActiveAlgorithmKind::kModel) {
+        const ModelWorkspaceConfig model = build_model_config(options);
+        if (model.backend == ModelBackend::kOnnx || model.backend == ModelBackend::kTflite) {
+            ActiveModelAlgorithmConfig active_model;
+            active_model.backend = model.backend == ModelBackend::kOnnx
+                                       ? ActiveModelBackend::kOnnx
+                                       : ActiveModelBackend::kTflite;
+            active_model.profile_path = model.profile_path;
+            active_model.model_path = model.model_path;
+            active_model.runtime_library_path = model.runtime_library_path;
+            config.active_model = active_model;
+        }
+    }
+    config.algorithm_mode =
+        options.algorithm_mode == "async"
+            ? fogrescue::core::AlgorithmExecutionMode::kAsynchronousWorker
+            : fogrescue::core::AlgorithmExecutionMode::kDeterministicSynchronous;
+    if (!options.entity_velocities.empty()) {
+        fogrescue::core::EntityDynamicsConfig dynamics;
+        for (auto const& item : options.entity_velocities) {
+            fogrescue::core::EntityMotionSpec spec;
+            spec.entity_id = item.first;
+            spec.velocity_mps = fogrescue::core::Vec3{item.second.first, item.second.second, 0.0};
+            dynamics.motions.push_back(std::move(spec));
+        }
+        config.entity_dynamics = std::move(dynamics);
+    }
+    if (options.sensors_enabled) {
+        fogrescue::core::SensorSuiteConfig sensors;
+        sensors.imu.enabled = true;
+        sensors.imu.period_ns = 10'000'000;
+        sensors.imu.accel_noise_sigma_mps2 = 0.05;
+        sensors.imu.gyro_noise_sigma_radps = 0.002;
+        sensors.imu.gyro_bias_radps = 0.01;
+        sensors.imu.gyro_bias_ou_sigma_radps = 0.01;
+        sensors.imu.gyro_bias_ou_tau_s = 2.0;
+        sensors.encoder.enabled = true;
+        sensors.encoder.period_ns = 5'000'000;
+        sensors.encoder.ticks_per_meter = 1000.0;
+        sensors.encoder.track_width_m = 0.0;  // uncalibrated: symmetric wheels
+        sensors.encoder.speed_noise_sigma_mps = 0.02;
+        fogrescue::core::RangeSensorConfig tof;
+        tof.enabled = true;
+        tof.id = "tof_front";
+        tof.kind = fogrescue::core::RangeSensorKind::kTof;
+        tof.mount_forward_m = 0.15;
+        tof.mount_height_m = 0.2;
+        tof.max_range_m = 4.0;
+        tof.period_ns = 20'000'000;
+        tof.range_noise_sigma_m = 0.01;
+        tof.bearing_noise_sigma_rad = 0.005;
+        tof.dropout_probability = 0.02;
+        sensors.range_sensors.push_back(tof);
+        fogrescue::core::RangeSensorConfig radar;
+        radar.enabled = true;
+        radar.id = "radar_front";
+        radar.kind = fogrescue::core::RangeSensorKind::kRadar;
+        radar.mount_forward_m = 0.15;
+        radar.mount_height_m = 0.2;
+        radar.fov_rad = 0.35;
+        radar.beam_count = 5;
+        radar.max_range_m = 8.0;
+        radar.period_ns = 50'000'000;
+        radar.range_noise_sigma_m = 0.05;
+        radar.bearing_noise_sigma_rad = 0.01;
+        radar.dropout_probability = 0.05;
+        sensors.range_sensors.push_back(radar);
+        config.sensors = std::move(sensors);
+    }
     return config;
 }
 

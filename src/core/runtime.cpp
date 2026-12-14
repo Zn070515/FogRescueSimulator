@@ -203,6 +203,16 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     if (config_.mission.has_value()) {
         mission_engine_ = std::make_unique<MissionEngine>(*config_.session.scene, *config_.mission);
     }
+    if (config_.entity_dynamics.has_value()) {
+        entity_engine_ = std::make_unique<EntityDynamicsEngine>(
+            *config_.session.scene, *config_.entity_dynamics, session_.now_ns());
+        session_.set_entity_states(entity_engine_->update(session_.now_ns()));
+    }
+    if (config_.sensors.has_value()) {
+        sensor_suite_ =
+            std::make_unique<SensorSuite>(*config_.sensors, *config_.session.scene, session_.rng());
+        sensor_suite_->reset(session_.now_ns());
+    }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);
@@ -299,6 +309,11 @@ auto SimulationRuntime::mission_events_recorded() const noexcept -> std::uint64_
     return session_.current_snapshot()->virtual_world.mission_events_recorded;
 }
 
+auto SimulationRuntime::latest_sensor_output() const noexcept -> SensorSuiteOutput const*
+{
+    return has_sensor_output_ ? &latest_sensor_output_ : nullptr;
+}
+
 auto SimulationRuntime::is_healthy() const noexcept -> bool
 {
     return !init_failed_;
@@ -346,12 +361,24 @@ auto SimulationRuntime::step_physics() -> bool
         new_mission_events = mission_engine_->update(step_target, next_pose);
         mission_count = mission_engine_->total_events();
     }
-    if (vehicle_ != nullptr || mission_engine_ != nullptr) {
-        if (!session_.step_physics_with_state(next_pose, mission_count)) {
+    EntityStateUpdate entity_update;
+    const WorldSnapshot before_snapshot = session_.current_snapshot();
+    if (entity_engine_ != nullptr) {
+        entity_update = entity_engine_->update(step_target);
+    } else {
+        entity_update.physical_entities = before_snapshot->physical.entity_states;
+        entity_update.virtual_entities = before_snapshot->virtual_world.entity_states;
+    }
+    if (vehicle_ != nullptr || mission_engine_ != nullptr || entity_engine_ != nullptr) {
+        if (!session_.step_physics_with_state(next_pose, mission_count, entity_update)) {
             return false;
         }
     } else if (!session_.step_physics()) {
         return false;
+    }
+    if (sensor_suite_ != nullptr) {
+        latest_sensor_output_ = sensor_suite_->update(session_.current_snapshot());
+        has_sensor_output_ = true;
     }
     if (callbacks_.on_mission_event) {
         for (auto const& event : new_mission_events) {
@@ -394,6 +421,11 @@ auto SimulationRuntime::step_physics() -> bool
         ObservationBundle bundle;
         bundle.session_generation = generation;
         bundle.frame = observation.frame;
+        if (has_sensor_output_) {
+            bundle.imu = latest_sensor_output_.imu;
+            bundle.encoder = latest_sensor_output_.encoder;
+            bundle.range_sensors = latest_sensor_output_.range_sensors;
+        }
 
         if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
             worker_ != nullptr) {
@@ -495,6 +527,19 @@ void SimulationRuntime::reset(TimeNs start_ns)
     if (mission_engine_ != nullptr) {
         mission_engine_->reset(start_ns);
     }
+    if (entity_engine_ != nullptr) {
+        entity_engine_->reset(start_ns);
+        session_.set_entity_states(entity_engine_->update(start_ns));
+    }
+    if (config_.sensors.has_value()) {
+        sensor_suite_ =
+            std::make_unique<SensorSuite>(*config_.sensors, *config_.session.scene, session_.rng());
+        sensor_suite_->reset(start_ns);
+    } else {
+        sensor_suite_.reset();
+    }
+    latest_sensor_output_ = SensorSuiteOutput{};
+    has_sensor_output_ = false;
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);

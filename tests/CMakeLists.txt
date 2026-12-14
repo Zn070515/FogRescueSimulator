@@ -46,6 +46,9 @@ target_include_directories(test_vehicle PRIVATE ${PROJECT_SOURCE_DIR}/third_part
 fogrescue_add_test(test_mission test_mission.cpp core.mission)
 target_compile_definitions(test_mission PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_c_algorithm_adapter test_c_algorithm_adapter.cpp core.c_algorithm_adapter)
+fogrescue_add_test(test_algorithm_slot test_algorithm_slot.cpp core.algorithm_slot)
+fogrescue_add_test(test_entity_dynamics test_entity_dynamics.cpp core.entity_dynamics)
+fogrescue_add_test(test_sensors test_sensors.cpp core.sensors)
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
 fogrescue_add_test(test_onnx_model test_onnx_model.cpp core.onnx_model)

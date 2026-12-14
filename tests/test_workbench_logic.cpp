@@ -7,11 +7,15 @@
 
 #include "algorithm_workspace.hpp"
 #include "check.hpp"
+#include "fogrescue/algorithms/demo_vision.hpp"
+#include "fogrescue/core/algorithm_slot.hpp"
+#include "fogrescue/core/dynamic_algorithm.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/world.hpp"
 #include "model_workspace.hpp"
 
 using fogrescue::core::Frame;
+using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
 using fogrescue::workbench_ui::AlgorithmWorkspace;
@@ -97,6 +101,33 @@ int main()
     }
 
 #ifdef FOGRE_PLUGIN_A_PATH
+    // AlgorithmSlot: safe switch between demo-like and plugin backends (no GL).
+    // (covered by core.algorithm_slot as well; this smoke keeps workspace logic embedded)
+#ifdef FOGRE_PLUGIN_A_PATH
+    {
+        auto demo = std::make_shared<fogrescue::algorithms::DemoVisionAlgorithm>();
+        fogrescue::core::AlgorithmSlot slot(demo, "DemoVisionAlgorithm");
+        FOGRE_CHECK(slot.on_init() == fogrescue::core::AlgorithmStatus::kOk);
+        ObservationBundle bundle;
+        bundle.session_generation = 1;
+        bundle.frame = frame;
+        auto demo_result = slot.on_step(bundle, 0);
+        FOGRE_CHECK(demo_result.status == fogrescue::core::AlgorithmStatus::kOk);
+        auto plugin = std::make_shared<fogrescue::core::DynamicAlgorithm>(FOGRE_PLUGIN_A_PATH);
+        FOGRE_CHECK(slot.replace(plugin, "plugin:fogrescue_test_plugin_a.dll"));
+        FOGRE_CHECK(slot.active_id().find("plugin:") == 0);
+        FOGRE_CHECK(slot.switch_count() == 1);
+        auto plugin_result = slot.on_step(bundle, 0);
+        FOGRE_CHECK(plugin_result.status == fogrescue::core::AlgorithmStatus::kOk);
+        FOGRE_CHECK(plugin_result.command.has_value());
+        if (plugin_result.command) {
+            FOGRE_CHECK_NEAR(plugin_result.command->speed_mps, 0.4, 1e-12);
+        }
+        FOGRE_CHECK(slot.replace(demo, "DemoVisionAlgorithm"));
+        FOGRE_CHECK(slot.active_id() == "DemoVisionAlgorithm");
+    }
+#endif
+
     // Algorithm workspace: load test plugin A, execute, hot reload and verify outputs.
     {
         AlgorithmWorkspaceConfig config;

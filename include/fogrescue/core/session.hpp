@@ -37,6 +37,8 @@ class SimulationSession
 
     /// Returns the named RNG stream owned by this session.
     auto random_stream(std::string_view name) -> RandomStream&;
+    auto rng() noexcept -> RngRegistry&;
+    auto rng() const noexcept -> RngRegistry const&;
 
     void pause() noexcept;
     void resume() noexcept;
@@ -50,6 +52,11 @@ class SimulationSession
     auto step_physics_with_state(Pose2D vehicle_pose, std::uint64_t mission_events_recorded)
         -> bool;
 
+    /// Advances one fixed physics step and atomically commits vehicle pose,
+    /// mission event count and runtime entity states into the snapshot.
+    auto step_physics_with_state(Pose2D vehicle_pose, std::uint64_t mission_events_recorded,
+                                 EntityStateUpdate const& entity_update) -> bool;
+
     /// Processes scheduler events due at the current simulation time.
     auto process_due_events() -> EventScheduler::ProcessStats;
 
@@ -59,6 +66,9 @@ class SimulationSession
     /// Commits a vehicle/projected pose into the authoritative physical state and
     /// publishes a new immutable snapshot (used by runtime vehicle adapters).
     void set_vehicle_pose(Pose2D pose);
+
+    /// Commits runtime entity states into the snapshot without stepping time.
+    void set_entity_states(EntityStateUpdate const& entity_update);
 
     /// Rejects results/commands produced in a previous session generation.
     auto accepts_generation(std::uint64_t generation) const noexcept -> bool;

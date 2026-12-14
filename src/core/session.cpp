@@ -55,6 +55,16 @@ auto SimulationSession::random_stream(std::string_view name) -> RandomStream&
     return rng_.random_stream(name);
 }
 
+auto SimulationSession::rng() noexcept -> RngRegistry&
+{
+    return rng_;
+}
+
+auto SimulationSession::rng() const noexcept -> RngRegistry const&
+{
+    return rng_;
+}
+
 void SimulationSession::pause() noexcept
 {
     clock_.pause();
@@ -87,6 +97,14 @@ auto SimulationSession::step_physics() -> bool
 auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
                                                 std::uint64_t mission_events_recorded) -> bool
 {
+    EntityStateUpdate existing{state_.physical.entity_states, state_.virtual_world.entity_states};
+    return step_physics_with_state(vehicle_pose, mission_events_recorded, existing);
+}
+
+auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
+                                                std::uint64_t mission_events_recorded,
+                                                EntityStateUpdate const& entity_update) -> bool
+{
     if (!clock_.step()) {
         return false;
     }
@@ -97,6 +115,8 @@ auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
     state_.competition.session_generation = generation_;
     state_.physical.vehicle_pose = vehicle_pose;
     state_.virtual_world.mission_events_recorded = mission_events_recorded;
+    state_.physical.entity_states = entity_update.physical_entities;
+    state_.virtual_world.entity_states = entity_update.virtual_entities;
     publish_snapshot();
     return true;
 }
@@ -114,6 +134,15 @@ auto SimulationSession::current_snapshot() const noexcept -> WorldSnapshot
 void SimulationSession::set_vehicle_pose(Pose2D pose)
 {
     state_.physical.vehicle_pose = pose;
+    ++revision_;
+    state_.revision = revision_;
+    publish_snapshot();
+}
+
+void SimulationSession::set_entity_states(EntityStateUpdate const& entity_update)
+{
+    state_.physical.entity_states = entity_update.physical_entities;
+    state_.virtual_world.entity_states = entity_update.virtual_entities;
     ++revision_;
     state_.revision = revision_;
     publish_snapshot();

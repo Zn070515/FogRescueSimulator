@@ -40,6 +40,7 @@
 - [`adr/019-model-workspace.md`](adr/019-model-workspace.md) — 图形化模型工作区（ONNX/TFLite 真实模型导入、推理结果/耗时/预处理预览与错误状态）
 - [`adr/020-algorithm-workspace.md`](adr/020-algorithm-workspace.md) — 图形化算法工作区（C ABI v1 插件加载、失败安全热重载、真实指令/DebugOutput 展示）
 - [`adr/021-observation-causality-and-fidelity-sprint2.md`](adr/021-observation-causality-and-fidelity-sprint2.md) — 观测因果链与渲染调度修正（快照历史、曝光/滚动快门完成时间、跨刷新拍屏、观测防乱序、雾区 yaw、字节预算、GUI CI 构建）
+- [`adr/022-active-algorithm-and-world-sensor-slice.md`](adr/022-active-algorithm-and-world-sensor-slice.md) — Active Algorithm Selection、异步主算法执行、动态实体运行时状态与 IMU/编码器/距离传感器切片
 
 ## 验证报告
 
@@ -71,6 +72,7 @@
 - [`reports/2026-12-14-algorithm-workspace.md`](reports/2026-12-14-algorithm-workspace.md) — 模型工作区两轮自审修复与算法工作区（C ABI 插件加载/重载/指令/DebugOutput）验证报告
 - [`reports/2026-12-14-test-ci-workflow-hardening.md`](reports/2026-12-14-test-ci-workflow-hardening.md) — 测试体系、覆盖率门禁、CI Release/Sanitizer 与 Workflow 安全 lint 加强验证报告
 - [`reports/2026-12-14-world-observation-fidelity-sprint2.md`](reports/2026-12-14-world-observation-fidelity-sprint2.md) — World & Observation Fidelity Sprint II（P1 因果链、雾几何、历史预算与 GUI CI 构建）验证报告
+- [`reports/2026-12-14-active-algorithm-world-sensor-slice.md`](reports/2026-12-14-active-algorithm-world-sensor-slice.md) — 优先级 1/2 验证报告（活动插件/异步执行、动态实体与 IMU/编码器/ToF/雷达传感器切片）
 
 ## 基线与配置
 

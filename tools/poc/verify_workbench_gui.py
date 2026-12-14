@@ -27,6 +27,10 @@ def main() -> int:
     parser.add_argument("--expect-param-name", action="append", default=[])
     parser.add_argument("--expect-speed", type=float, default=None)
     parser.add_argument("--expect-reset", action="store_true")
+    parser.add_argument("--expect-active-algorithm-id", default=None)
+    parser.add_argument("--expect-algorithm-mode", choices=["sync", "async"], default=None)
+    parser.add_argument("--expect-debug-text", action="append", default=[])
+    parser.add_argument("--expect-sensors", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -55,6 +59,16 @@ def main() -> int:
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
     check(state.get("scene_id") == "demo_fog_rescue", "state scene_id matches demo_fog_rescue")
     check(state.get("algorithm_id") == "DemoVisionAlgorithm", "algorithm_id is DemoVisionAlgorithm")
+    active_algorithm_id = state.get("active_algorithm_id", "DemoVisionAlgorithm")
+    if args.expect_active_algorithm_id is not None:
+        check(active_algorithm_id == args.expect_active_algorithm_id,
+              f"active algorithm id = {active_algorithm_id!r} "
+              f"expected {args.expect_active_algorithm_id!r}")
+    if args.expect_algorithm_mode is not None:
+        expected_mode = ("asynchronous_worker" if args.expect_algorithm_mode == "async"
+                         else "deterministic_synchronous")
+        check(state.get("algorithm_mode") == expected_mode,
+              f"algorithm_mode = {state.get('algorithm_mode')!r} expected {expected_mode!r}")
     check(state.get("optics_calibrated") is False, "state marks optics as uncalibrated")
     check(state.get("vehicle_calibrated") is False, "state marks vehicle as uncalibrated")
     check(bool(state.get("vehicle_model_id")), "state records vehicle model id")
@@ -87,14 +101,32 @@ def main() -> int:
     check(debug.get("matched") is True, "debug output matched latest observation frame")
     check(int(debug.get("source_frame_id", -1)) == int(observation.get("frame_id", -2)),
           "debug output source_frame_id matches observation frame_id")
-    check(len(debug.get("detections", [])) >= 1,
-          "algorithm produced at least one detection for overlay")
-    check(any("road_center_x=" in text for text in debug.get("texts", [])),
-          "algorithm debug texts contain road_center_x")
+    if active_algorithm_id == "DemoVisionAlgorithm":
+        check(len(debug.get("detections", [])) >= 1,
+              "algorithm produced at least one detection for overlay")
+        check(any("road_center_x=" in text for text in debug.get("texts", [])),
+              "algorithm debug texts contain road_center_x")
+    else:
+        check(len(debug.get("texts", [])) >= 1,
+              f"active algorithm {active_algorithm_id} produced debug text")
+    for needle in args.expect_debug_text:
+        check(any(needle in text for text in debug.get("texts", [])),
+              f"debug texts contain {needle!r}")
 
     captured = state.get("latest_captured_frame") or {}
     check(captured.get("source") == "screen_capture", "latest captured frame source is screen_capture")
     check(int(captured.get("frame_id", 0)) >= 1, "latest captured frame id exists")
+
+    if args.expect_sensors:
+        sensors = state.get("sensors") or {}
+        check(isinstance(sensors, dict), "sensors state object present")
+        check(sensors.get("imu") is not None, "IMU sample present in state")
+        check(sensors.get("encoder") is not None, "encoder sample present in state")
+        check(len(sensors.get("range_sensors", [])) >= 1,
+              "at least one range sensor sample present")
+        entity_states = state.get("entity_states") or {}
+        check(len(entity_states.get("virtual", [])) >= 1,
+              "runtime virtual entity states present in snapshot")
 
     command = state.get("latest_command") or {}
     check(bool(command), "latest_command exists")
@@ -154,8 +186,13 @@ def main() -> int:
               "latest command belongs to post-reset generation")
 
     metadata = experiment.get("metadata", {})
-    check(metadata.get("algorithm_id") == "DemoVisionAlgorithm",
-          "experiment metadata algorithm_id matches")
+    expected_metadata_algorithm_id = (
+        "DemoVisionAlgorithm" if active_algorithm_id == "DemoVisionAlgorithm"
+        else "DynamicAlgorithm" if active_algorithm_id.startswith("plugin:")
+        else "ConfiguredModelAlgorithm"
+    )
+    check(metadata.get("algorithm_id") == expected_metadata_algorithm_id,
+          f"experiment metadata algorithm_id matches {expected_metadata_algorithm_id}")
     check(metadata.get("scenario_id") == "demo_fog_rescue",
           "experiment metadata scenario_id matches")
     check(metadata.get("vehicle", {}).get("calibrated") is False,

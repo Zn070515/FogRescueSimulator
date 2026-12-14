@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "fogrescue/core/sensors.hpp"
 #include "fogrescue/core/time.hpp"
 
 namespace fogrescue::core {
@@ -74,6 +75,11 @@ struct ObservationBundle
 {
     std::uint64_t session_generation = 0;
     std::optional<Frame> frame;
+    /// Optional sensor observations (synthetic/degraded per sensor config).
+    /// Never carry ground-truth entity labels or map topology.
+    std::optional<ImuSample> imu;
+    std::optional<EncoderSample> encoder;
+    std::vector<RangeSensorSample> range_sensors;
 
     auto has_frame() const noexcept -> bool;
     auto is_current_for(std::uint64_t session_generation) const noexcept -> bool;
