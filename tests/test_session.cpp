@@ -10,7 +10,11 @@ using fogrescue::core::TimeNs;
 
 int main()
 {
-    SimulationSession session(SessionConfig{2'500'000, 42, 1024});
+    SessionConfig config;
+    config.physics_step_ns = 2'500'000;
+    config.master_seed = 42;
+    config.max_events_per_instant = 1024;
+    SimulationSession session(config);
     FOGRE_CHECK(session.now_ns() == 0);
     FOGRE_CHECK(session.generation() == 1);
     FOGRE_CHECK(!session.is_paused());

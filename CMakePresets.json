@@ -65,6 +65,26 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "linux-gcc-sanitize",
+      "displayName": "Linux GCC ASan+UBSan Debug (Ninja)",
+      "description": "AddressSanitizer + UndefinedBehaviorSanitizer + warnings-as-errors; run via tools/build-wsl.ps1.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-gcc-sanitize",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "FOGRE_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -83,6 +103,10 @@
     {
       "name": "linux-gcc-release",
       "configurePreset": "linux-gcc-release"
+    },
+    {
+      "name": "linux-gcc-sanitize",
+      "configurePreset": "linux-gcc-sanitize"
     }
   ],
   "testPresets": [
@@ -110,6 +134,13 @@
     {
       "name": "linux-gcc-release",
       "configurePreset": "linux-gcc-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-gcc-sanitize",
+      "configurePreset": "linux-gcc-sanitize",
       "output": {
         "outputOnFailure": true
       }

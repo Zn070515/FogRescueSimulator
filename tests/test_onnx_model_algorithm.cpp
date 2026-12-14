@@ -11,6 +11,7 @@
 
 #include "check.hpp"
 #include "fogrescue/algorithms/onnx_model_algorithm.hpp"
+#include "test_env.hpp"
 
 using fogrescue::algorithms::OnnxModelAlgorithm;
 using fogrescue::algorithms::softmax_stable;
@@ -49,25 +50,10 @@ std::filesystem::path find_runtime_library()
         return configured;
     }
 #endif
-#ifdef _MSC_VER
-    char* env_value = nullptr;
-    size_t env_length = 0;
-    if (_dupenv_s(&env_value, &env_length, "FOGRE_ORT_LIBRARY") == 0 && env_value != nullptr) {
-        std::filesystem::path from_env = env_value;
-        std::free(env_value);
-        if (!from_env.empty() && std::filesystem::exists(from_env)) {
-            return from_env;
-        }
+    const std::filesystem::path from_env = fogrescue::test::env_path("FOGRE_ORT_LIBRARY");
+    if (!from_env.empty() && std::filesystem::exists(from_env)) {
+        return from_env;
     }
-#else
-    const char* env = std::getenv("FOGRE_ORT_LIBRARY");
-    if (env != nullptr) {
-        std::filesystem::path from_env = env;
-        if (!from_env.empty() && std::filesystem::exists(from_env)) {
-            return from_env;
-        }
-    }
-#endif
     return {};
 }
 

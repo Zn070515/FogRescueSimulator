@@ -78,9 +78,21 @@ ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `o
 
 `.github/workflows/ci.yml` 在推送到 `main` 与拉取请求时运行：
 
-- Windows MSVC Debug 构建与全部 CTest；
-- Ubuntu Linux GCC Debug 构建与全部 CTest；
+- Windows MSVC Debug 构建与全部 CTest（warnings-as-errors）；
+- Ubuntu Linux GCC Debug 构建与全部 CTest（warnings-as-errors）；
+- **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
+- **C++ 安全模式 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）；
 - 公开基线清单校验与 Python 工具语法检查。
+
+本地复现：
+
+```powershell
+# C++ 安全模式 lint + 格式化检查（需要 clang-format 在 PATH）
+uv run python tools/lint_cpp.py
+
+# Linux ASan/UBSan + warnings-as-errors
+pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize
+```
 
 渲染与闭环演示需要网络与图形环境，不包含在默认 CI 中；复现方式见 `docs/adr/003-render-poc-raylib.md` 与 `docs/reports/`。
 

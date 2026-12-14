@@ -17,6 +17,8 @@
 | Windows 构建与测试 | `pwsh -NoProfile -File tools/build.ps1` | |
 | Linux/WSL 构建与测试 | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-debug` | |
 | 格式检查 | `clang-format --dry-run --Werror ...` | |
+| C++ 安全 lint | `uv run python tools/lint_cpp.py` | |
+| Sanitizer（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize` | |
 | 基线校验 | `uv run python tools/verify_baseline.py` | |
 | 其他（PoC / 手工验证） | | |
 

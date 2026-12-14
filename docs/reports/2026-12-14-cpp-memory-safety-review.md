@@ -38,3 +38,15 @@
 - ONNX Runtime 路径只在 Windows 下做了真实运行验证，Linux ASan 构建中相关测试跳过；ONNX Runtime 库内部行为不在本仓库审计范围。
 - `SimClock::now_ns()` 与 `Frame` 像素尺寸乘积的极端值溢出尚未做全面防护（正常仿真时间/分辨率范围内不触发）；`CAlgorithmAdapter` 未拒绝 NaN/Inf 指令数值（非内存安全问题）。
 - 可选渲染 PoC 的 `LoadImageFromTexture`/`ExportImage` 返回失败未全部检查；正常路径资源释放完整，异常路径的崩溃防护可在后续 PoC 加固中处理。
+
+## 5. 自动化固化（CI / lint）
+
+将上述一类问题抽象为可重复检查，纳入本地脚本与 GitHub Actions：
+
+- **`tools/lint_cpp.py`**：扫描项目 C/C++ 文件（排除 `third_party` 与构建目录），禁止原始 `new`/`delete`、`malloc/calloc/realloc/free`、`strcpy/strcat/sprintf/gets/scanf/sscanf`、`getenv` 等风险模式；支持行内 `fogre-lint: allow <rule>` 显式例外；同时执行 `clang-format --dry-run --Werror`。测试中读取环境变量已抽象到 `tests/test_env.hpp`（Windows `_dupenv_s` + RAII 释放，POSIX 回退带显式例外标记）。
+- **CMake `FOGRE_WARNINGS_AS_ERRORS=ON`**：Windows `/WX`、GCC/Clang `-Werror`；CI 的 Windows/Linux 构建任务均已启用。
+- **`linux-gcc-sanitize` preset**（`CMakePresets.json`）：GCC Debug + `-fsanitize=address,undefined -fno-omit-frame-pointer -g`，同时开启 warnings-as-errors；`tools/build-wsl.ps1 -Preset linux-gcc-sanitize` 可在 Windows 本地复现。
+- **CI 新任务**（`.github/workflows/ci.yml`）：
+  - `lint-cpp`：固定 `clang-format==22.1.8`，运行 `python tools/lint_cpp.py`；
+  - `sanitize-linux`：`linux-gcc-sanitize` configure/build/ctest，环境设置 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` 与 `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`。
+- PR 模板新增 C++ 安全 lint 与 Sanitizer 验证行；README 持续集成章节补充本地复现命令。
