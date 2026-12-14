@@ -22,6 +22,8 @@ ControlCommandDraft {
 
 ## 接口草案（非冻结 ABI）
 
+当前已实现进程内算法 C ABI v1（`include/fogrescue/c_api/fogrescue_algorithm.h` 与 `CAlgorithmAdapter`，见 ADR-006）。以下为面向完整运行时的接口概念草案：
+
 - **`Frame`**：schema/ABI 版本、`frame_id`、`session_id`/generation、width/height/stride、像素格式、只读缓冲、capture/delivery 时间戳与观测来源；缓冲在调用期间有效，需要保留时应显式复制或 retain/release。
 - **`ObservationBundle`**：可选 frame/传感器采样，各自具有独立采样时间与有效性标记，不保证同时到达；禁止携带真值位置、完整地图拓扑、任务答案或隐藏标签。
 - **`AlgorithmLifecycle`**：`init()`、`step(observation, sim_time)`、`reset`、`shutdown`；返回状态、命令与调试输出。`init` 不接收场景定义或任何世界真值，算法专属配置（模型路径、阈值等）由实现自身持有；算法上下文独立，异常不得跨 ABI 传播，不得跨边界传递 STL 对象或依赖未约定的内存分配器。

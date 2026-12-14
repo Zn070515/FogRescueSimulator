@@ -1,4 +1,5 @@
 add_library(fogrescue_core STATIC
+    c_algorithm_adapter.cpp
     camera.cpp
     command_channel.cpp
     event_scheduler.cpp

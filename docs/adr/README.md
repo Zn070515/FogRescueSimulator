@@ -18,3 +18,4 @@
 | [003](003-render-poc-raylib.md) | 渲染选型 PoC（raylib/OpenGL）与初始渲染路径 | Accepted | 2026-12-14 | raylib 5.5 隐藏窗口离屏渲染：多视角/读回/QR 解码/投影误差/窗口无关性 |
 | [004](004-scene-json-and-nlohmann.md) | 版本化场景 JSON 与 nlohmann/json 3.11.3 | Accepted | 2026-12-14 | 场景 schema v1 严格校验、场景绑定世界快照、vendored 单头文件依赖 |
 | [005](005-algorithm-isolation-and-sync-mode.md) | 算法观测隔离与同步执行模式 | Accepted | 2026-12-14 | 移除 `IAlgorithm::on_init(scene)` 真值暴露；明确确定性同步执行边界与车辆闭环待定 |
+| [006](006-algorithm-c-abi.md) | 算法 C ABI v1 与进程内适配层 | Accepted | 2026-12-14 | 纯 C 头文件 + `CAlgorithmAdapter`：观测视图/命令/调试 sink、无真值暴露、异常隔离 |

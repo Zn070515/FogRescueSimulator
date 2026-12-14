@@ -23,6 +23,7 @@
 - [`adr/003-render-poc-raylib.md`](adr/003-render-poc-raylib.md) — 渲染选型 PoC（raylib/OpenGL）与初始渲染路径
 - [`adr/004-scene-json-and-nlohmann.md`](adr/004-scene-json-and-nlohmann.md) — 版本化场景 JSON schema v1 与 nlohmann/json 3.11.3
 - [`adr/005-algorithm-isolation-and-sync-mode.md`](adr/005-algorithm-isolation-and-sync-mode.md) — 算法观测隔离（`on_init()` 不接收场景真值）与同步执行模式边界
+- [`adr/006-algorithm-c-abi.md`](adr/006-algorithm-c-abi.md) — 算法 C ABI v1 纯 C 头文件与 `CAlgorithmAdapter` 进程内适配层
 
 ## 验证报告
 
@@ -34,6 +35,7 @@
 - [`reports/2026-12-14-w2-camera-observation-render-poc.md`](reports/2026-12-14-w2-camera-observation-render-poc.md) — 场景加载、相机投影、观察帧与 raylib 离屏渲染 PoC
 - [`reports/2026-12-14-w2-w3-runtime-loop.md`](reports/2026-12-14-w2-w3-runtime-loop.md) — 运行时闭环、算法生命周期与 generation/异常隔离
 - [`reports/2026-12-14-w2-w3-closed-loop-demo.md`](reports/2026-12-14-w2-w3-closed-loop-demo.md) — 真实渲染→像素视觉算法→指令记录闭环演示
+- [`reports/2026-12-14-w3-c-abi-adapter.md`](reports/2026-12-14-w3-c-abi-adapter.md) — 算法 C ABI v1 与进程内适配层验证
 
 ## 基线与配置
 

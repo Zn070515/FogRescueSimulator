@@ -11,6 +11,7 @@
 - 仿真时钟、事件调度、延迟队列、命名随机流、高斯/OU 相关噪声、共享源协方差、指令扰动通道与会话快照/复位；
 - 版本化场景 JSON 加载（schema v1 严格校验与双世界示例场景）、针孔相机投影、不可变观察帧与调试隔离、观察帧延迟/抖动交付管线；
 - 运行时闭环（`IAlgorithm` 生命周期、帧→观察延迟→算法→指令扰动→生效指令、reset/generation 过滤与异常隔离）；
+- 算法 C ABI v1 适配层（纯 C 头文件 `fogrescue_algorithm.h` + `CAlgorithmAdapter`，外部 C/C++ 算法仅通过观测视图/调试 sink/命令结构接入，不暴露场景真值）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）。
 
 **尚未完成**：正式比赛视觉算法、稳定 C ABI 与外部算法加载/热重载、真实模型推理后端、完整雾区/拍屏相机光学模型、车辆运动学与真实运动闭环（A11/A12 暂为 BLOCKED/未标定）。
@@ -95,10 +96,10 @@ FogRescueSimulator/
 │   ├── adr/               # 架构决策记录
 │   └── reports/           # 工具链探测与构建/测试验证记录
 ├── spec/                  # 机器可读需求索引与样例配置草案（未标定）
-├── include/fogrescue/     # 公共头文件（core 与 algorithms）
-├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时）
+├── include/fogrescue/     # 公共头文件（c_api / core / algorithms）
+├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 演示级真实像素视觉算法（独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件
+├── tests/                 # CTest 测试套件（16 项）
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3，MIT）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
