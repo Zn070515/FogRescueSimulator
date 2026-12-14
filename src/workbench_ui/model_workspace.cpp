@@ -188,7 +188,13 @@ void ModelWorkspace::reload()
     state_.profile_file = config_.profile_path.filename().string();
     state_.model_file = config_.model_path.filename().string();
     state_.runtime_file = config_.runtime_library_path.filename().string();
-    state_.backend_name = model_backend_name(config_.backend);
+    state_.backend_name = config_.backend == ModelBackend::kNone && !config_.backend_text.empty()
+                              ? config_.backend_text
+                              : model_backend_name(config_.backend);
+    // Attempt/success stats describe the currently loaded model backend;
+    // reload_count remains a lifetime counter.
+    state_.attempt_count = 0;
+    state_.success_count = 0;
     state_.configured = config_.supplied_any_option;
 
     if (!config_.supplied_any_option) {
@@ -203,7 +209,12 @@ void ModelWorkspace::reload()
     };
 
     if (config_.backend == ModelBackend::kNone) {
-        fail("model backend not specified (use --model-backend=onnx|tflite)");
+        if (!config_.backend_text.empty()) {
+            fail("unsupported model backend '" + config_.backend_text +
+                 "' (expected onnx or tflite)");
+        } else {
+            fail("model backend not specified (use --model-backend=onnx|tflite)");
+        }
         return;
     }
     if (config_.profile_path.empty()) {
@@ -239,6 +250,7 @@ void ModelWorkspace::reload()
             auto algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
                 state_.profile, config_.runtime_library_path, config_.model_path);
             if (algorithm->on_init() != fogrescue::core::AlgorithmStatus::kOk) {
+                algorithm->on_shutdown();
                 fail("ONNX algorithm initialization failed");
                 return;
             }
@@ -254,6 +266,7 @@ void ModelWorkspace::reload()
             auto algorithm = std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
                 state_.profile, config_.runtime_library_path, config_.model_path);
             if (algorithm->on_init() != fogrescue::core::AlgorithmStatus::kOk) {
+                algorithm->on_shutdown();
                 fail("TFLite algorithm initialization failed");
                 return;
             }

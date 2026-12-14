@@ -268,8 +268,10 @@ CliOptions parse_args(int argc, char** argv)
             "usage: fogrescue_workbench_gui <scene_json> <out_dir> [label=qr.png ...] "
             "[--seed=N] [--obs-delay-ms=F] [--obs-jitter-ms=F] [--cmd-delay-ms=F] "
             "[--cmd-jitter-ms=F] [--speed-sigma=F] [--steer-sigma=F] [--window=WxH] "
-            "[--font=path] [--auto-steps=N] [--auto-param=name=value]... "
-            "[--screenshot=path] [--hidden]");
+            "[--font=path] [--auto-steps=N] [--auto-param=name=value]... [--auto-reset] "
+            "[--tab=0..4] [--page=main|model] [--screenshot=path] [--hidden] "
+            "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
+            "[--ort-library=path] [--litert-library=path]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -315,10 +317,6 @@ CliOptions parse_args(int argc, char** argv)
             options.screenshot_path = arg.substr(13U);
         } else if (arg.rfind("--model-backend=", 0) == 0) {
             options.model_backend = arg.substr(16U);
-            if (options.model_backend != "onnx" && options.model_backend != "tflite") {
-                throw std::invalid_argument("unsupported --model-backend: " +
-                                            options.model_backend);
-            }
         } else if (arg.rfind("--model-profile=", 0) == 0) {
             options.model_profile_path = arg.substr(16U);
         } else if (arg.rfind("--model-path=", 0) == 0) {
@@ -485,6 +483,7 @@ auto getenv_path(std::string const& name) -> std::filesystem::path
 auto build_model_config(CliOptions const& options) -> ModelWorkspaceConfig
 {
     ModelWorkspaceConfig config;
+    config.backend_text = options.model_backend;
     if (options.model_backend == "onnx") {
         config.backend = ModelBackend::kOnnx;
     } else if (options.model_backend == "tflite") {

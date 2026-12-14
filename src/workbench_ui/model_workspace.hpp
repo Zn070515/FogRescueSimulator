@@ -24,6 +24,9 @@ enum class ModelBackend : std::uint8_t {
 struct ModelWorkspaceConfig
 {
     ModelBackend backend = ModelBackend::kNone;
+    /// Requested backend text when supplied by CLI; used to report unsupported
+    /// backend names as ERROR state instead of failing argument parsing.
+    std::string backend_text;
     std::filesystem::path profile_path;
     std::filesystem::path model_path;
     std::filesystem::path runtime_library_path;
