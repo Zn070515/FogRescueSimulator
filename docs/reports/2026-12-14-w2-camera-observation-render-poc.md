@@ -8,6 +8,7 @@
 |---|---|---|
 | 针孔相机投影 | `include/fogrescue/core/camera.hpp`、`src/core/camera.cpp` | 世界坐标约定 X/Y 地面、Z 向上（m/rad）；`CameraIntrinsics::from_fov` 由输出分辨率与垂直 FOV 生成内参；`CameraPose::look_at` 构造并校验位姿；`PinholeCamera::project` 输出 u/v/depth、in_front、in_bounds、within_depth_range；投影与显示窗口无关；非法内参/位姿抛 `std::invalid_argument` |
 | 观测帧与调试隔离 | `include/fogrescue/core/observation.hpp`、`src/core/observation.cpp` | 不可变 `Frame`（schema 版本、frame_id、session_generation、capture/delivery 时间、来源、分辨率、像素格式 RGB8/BGR8/GRAY8、只读像素缓冲）；`ObservationBundle` 仅承载合规观测并按会话 generation 校验；`DebugOutput`/`DebugDetection` 与原始帧分离 |
+| 观察帧交付管线 | `include/fogrescue/core/observation_pipeline.hpp`、`src/core/observation_pipeline.cpp` | `ObservationPipeline` 对 `Frame` 施加非负延迟/均匀整数抖动（按 capture_time 排程、不早交付），交付时用 `Frame::with_delivery_time()` 更新交付时间并共享不可变像素缓冲；按 session generation 拒绝旧帧入队并在 poll 时丢弃陈旧帧；有界队列 `RejectNew`/`DropOldest` 计数与 `clear()` |
 | 场景加载（schema v1） | `include/fogrescue/core/scene.hpp`、`src/core/scene.cpp`、`third_party/nlohmann/json.hpp` | 版本化场景 JSON 解析与严格校验（未知字段、缺失字段、类型错误、重复 id、非正尺寸、非法枚举、层级冲突、QR 需 label 均抛 `SceneLoadError` 并带字段路径）；`SceneDefinition::entities_in_layer` 分离物理/虚拟/竞赛层；`SessionConfig::scene` 注入后 `WorldState::scene` 在 step/reset 中保持只读共享 |
 | 示例场景 | `config/scenes/demo_fog_rescue.json` | `status: experimental_not_official`；arena 3.2×2.4 m；7 个双世界实体（物理层道路/两条边界/QR 牌/圆柱障碍；虚拟层行人实体/雾区） |
 | 渲染 PoC 资源/校验脚本 | `tools/poc/generate_qr_asset.py`、`tools/poc/verify_render_poc.py` | 用 uv 可选依赖组 `poc`（`opencv-python`）生成 QR 贴图并从渲染导出帧真实解码、校验尺寸/视角差异/窗口尺寸独立性 |
@@ -21,12 +22,14 @@
 | `core.observation` | `tests/test_observation.cpp` | A06/A07 支撑：像素格式通道数；Frame 元数据与只读缓冲（外部 buffer 修改不影响帧）；非法尺寸/缓冲/时间顺序/schema/格式拒绝；generation 校验与陈旧 bundle 拒绝；DebugOutput 与原始帧隔离及源帧匹配 |
 | `core.scene` | `tests/test_scene.cpp` | W2/A06 支撑：合法场景解析、默认字段、物理/虚拟层分离、QR 与障碍字段；JSON 语法错误、schema 版本、缺失/未知字段、重复 id、非法层/种类/形状、维度/正性错误、层级冲突拒绝；示例场景加载；场景指针在 session step/reset 中保持同一共享对象 |
 
+| `core.observation_pipeline` | `tests/test_observation_pipeline.cpp` | W2/W3/A03/A09 支撑：Frame 交付时间更新与像素共享；延迟/抖动不早交付与确定性排序；旧 generation 提交拒绝与排队帧丢弃；有界队列策略与 clear 计数重置 |
+
 ## 3. 执行结果
 
 ### 核心测试
 
-- Windows MSVC Debug：`pwsh -NoProfile -File tools/build.ps1` → **11/11 tests passed**。
-- WSL Linux GCC Debug：`pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-debug` → **11/11 tests passed**（默认构建不含需网络的渲染 PoC）。
+- Windows MSVC Debug：`pwsh -NoProfile -File tools/build.ps1` → **12/12 tests passed**。
+- WSL Linux GCC Debug：`pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-debug` → **12/12 tests passed**（默认构建不含需网络的渲染 PoC）。
 
 ### 渲染 PoC（Windows 11 + RTX 4090 + MSVC 19.44 + raylib 5.5 + OpenCV 5.1）
 
@@ -66,6 +69,6 @@ RESULT: PASS
 
 - 场景 schema v1 仅覆盖基础静态实体；`yaw_rad` 已解析但 raylib PoC 渲染未应用旋转（示例场景 yaw 均为 0）；雾区在 PoC 中仅绘制线框，尚未实现雾效/遮挡。
 - 渲染 PoC 为可选构建（默认关闭、需要网络 FetchContent 拉取 raylib）；Linux/WSL 渲染路径未验证。
-- 尚无场景→渲染实体颜色/材质/纹理的通用资产映射、拍屏相机光学误差模型、观测帧 ABI 到算法运行时的投递队列接线。
+- 观察帧交付管线（`ObservationPipeline`）已实现但尚未与渲染循环、事件调度器与算法运行时自动接线；尚无场景→渲染实体颜色/材质/纹理的通用资产映射与拍屏相机光学误差模型。
 - GPU 显存未采集；投影误差/窗口无关性仅在单一 GPU/驱动/平台实测。
 - 尚未接入实际比赛视觉算法或 ONNX Runtime/NCNN 推理后端（W5）。

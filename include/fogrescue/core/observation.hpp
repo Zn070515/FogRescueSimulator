@@ -39,6 +39,9 @@ class Frame
     auto session_generation() const noexcept -> std::uint64_t;
     auto capture_time_ns() const noexcept -> TimeNs;
     auto delivery_time_ns() const noexcept -> TimeNs;
+    /// Returns a copy with delivery_time_ns updated, sharing the immutable pixel
+    /// buffer. Throws std::invalid_argument if the new delivery precedes capture.
+    auto with_delivery_time(TimeNs delivery_time_ns) const -> Frame;
     auto source() const noexcept -> ObservationSource;
     auto width() const noexcept -> int;
     auto height() const noexcept -> int;

@@ -73,6 +73,16 @@ auto Frame::delivery_time_ns() const noexcept -> TimeNs
     return delivery_time_ns_;
 }
 
+auto Frame::with_delivery_time(TimeNs delivery_time_ns) const -> Frame
+{
+    if (delivery_time_ns < capture_time_ns_) {
+        throw std::invalid_argument("frame delivery time must not precede capture time");
+    }
+    Frame copy = *this;
+    copy.delivery_time_ns_ = delivery_time_ns;
+    return copy;
+}
+
 auto Frame::source() const noexcept -> ObservationSource
 {
     return source_;

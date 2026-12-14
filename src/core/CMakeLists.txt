@@ -3,6 +3,7 @@ add_library(fogrescue_core STATIC
     command_channel.cpp
     event_scheduler.cpp
     observation.cpp
+    observation_pipeline.cpp
     ou_noise.cpp
     random.cpp
     scene.cpp
@@ -15,8 +16,9 @@ add_library(FogRescue::Core ALIAS fogrescue_core)
 target_include_directories(fogrescue_core
     PUBLIC
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-    SYSTEM PRIVATE
-        ${PROJECT_SOURCE_DIR}/third_party
+)
+target_include_directories(fogrescue_core SYSTEM PRIVATE
+    ${PROJECT_SOURCE_DIR}/third_party
 )
 
 target_compile_features(fogrescue_core PUBLIC cxx_std_20)

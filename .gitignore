@@ -23,6 +23,9 @@ __pycache__/
 # Local run artifacts
 logs/
 
+# IDE-generated local runtime state (may contain machine-specific paths)
+.github/modernize/
+
 # OS metadata
 Thumbs.db
 Desktop.ini
