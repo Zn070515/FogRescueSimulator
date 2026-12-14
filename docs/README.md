@@ -33,6 +33,7 @@
 - [`adr/013-workbench-core-experiment-log.md`](adr/013-workbench-core-experiment-log.md) — W4 无头工作台核心、遥测、实验记录与回放
 - [`adr/014-model-profile-v2-detection-tflite-algorithm.md`](adr/014-model-profile-v2-detection-tflite-algorithm.md) — ModelProfile v2 检测/letterbox 与 TfliteModelAlgorithm
 - [`adr/015-vehicle-boundary-and-experimental-mission-engine.md`](adr/015-vehicle-boundary-and-experimental-mission-engine.md) — W6 车辆边界占位（TestPoseProvider/TestVehicleStub）与 W7 实验任务事件引擎
+- [`adr/016-world-integration-and-transaction.md`](adr/016-world-integration-and-transaction.md) — 世界集成冲刺：步进事务因果性、双世界语义、任务/相机集成、有界事件流与安全边界
 
 ## 验证报告
 
@@ -55,6 +56,7 @@
 - [`reports/2026-12-14-w4-workbench-core.md`](reports/2026-12-14-w4-workbench-core.md) — W4 无头工作台核心、遥测、实验记录/回放与无头演示验证
 - [`reports/2026-12-14-w5-detection-tflite-algorithm.md`](reports/2026-12-14-w5-detection-tflite-algorithm.md) — ModelProfile v2 检测/letterbox、YOLO 解码/NMS 与 TfliteModelAlgorithm 验证
 - [`reports/2026-12-14-w6-w7-vehicle-mission-slice.md`](reports/2026-12-14-w6-w7-vehicle-mission-slice.md) — W6 车辆边界/未标定替身与 W7 实验任务事件规则验证（A11/A12 仍 BLOCKED）
+- [`reports/2026-12-14-world-integration-fidelity-sprint.md`](reports/2026-12-14-world-integration-fidelity-sprint.md) — 世界集成冲刺：因果步进、场景语义、任务/相机集成、历史有界化与安全修复验证
 - [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 
 ## 基线与配置

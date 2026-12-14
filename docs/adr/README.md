@@ -28,3 +28,4 @@
 | [013](013-workbench-core-experiment-log.md) | W4 无头工作台核心与实验记录/回放 | Accepted | 2026-12-14 | 运行/暂停/单步/参数变更事件、遥测、有界实验日志 JSON/CSV、严格加载与顺序重放、reset/generation 隔离 |
 | [014](014-model-profile-v2-detection-tflite-algorithm.md) | ModelProfile v2 检测/letterbox 与 TfliteModelAlgorithm | Accepted | 2026-12-14 | v2 检测 Profile、letterbox 映射、YOLO 网格解码/逐类 NMS、int8/float32 TFLite 算法适配与真实推理 |
 | [015](015-vehicle-boundary-and-experimental-mission-engine.md) | W6 车辆边界占位与 W7 实验任务事件引擎 | Accepted | 2026-12-14 | IVehicleModel + TestPoseProvider/TestVehicleStub（未标定标记）、运行时位姿集成、版本化实验任务事件规则 |
+| [016](016-world-integration-and-transaction.md) | 世界集成冲刺：步进事务因果性、世界语义与有界事件流 | Accepted | 2026-12-14 | 交易式步进顺序、虚拟/物理世界归属与交互属性、任务/位姿驱动渲染相机、有界历史+流式回调、控制/噪声/时间/量化边界与热重载互斥 |

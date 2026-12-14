@@ -15,9 +15,10 @@
 - 首版 ONNX 模型推理切片（`OnnxModel` 动态加载 ONNX Runtime C API 执行真实推理，`ModelProfile` schema v1 严格配置、`preprocess_frame` 图像预处理、`OnnxModelAlgorithm` 分类推理与源帧绑定 `DebugOutput`；未配置运行库时推理测试标记 `Skipped`）；
 - 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API；任意合法模型文件不因输入输出数量、形状（含动态维度）、数据类型或量化种类被拒绝，暴露多 IO 张量元数据，支持 `resize_input` 动态形状解析与多 IO 原始字节推理；已用仓库内动态多 IO 夹具与本地 160×160 INT8 5 类 YOLOv3 模型对照验证；无运行库时测试标记 `Skipped`）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）；
-- W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界实验日志 JSON/CSV 导出、严格加载与顺序重放、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
+- W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界运行时历史与流式事件回调、有界实验日志 JSON/CSV 导出、严格加载、基于 `session_generation` 的跨会话重放过滤、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
 - W5 检测模型切片（`ModelProfile` schema v2 支持 letterbox 与 `yolo_grid` 检测 Profile、YOLO 网格解码/逐类 NMS、`TfliteModelAlgorithm` 支持 float32/int8/uint8 量化转换与真实 TFLite 推理，分类/检测结果绑定源帧 `DebugOutput`；`config/models/yolo_grid_detection.example.json` 示例）；
-- W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；版本化实验任务规则引擎 `MissionEngine` 支持进入/离开/停留/超时事件，示例 `config/missions/demo_fog_rescue_experimental.json`）。
+- W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；`MissionEngine` 已接入运行时世界事务并更新 `VirtualState.mission_events_recorded`；`VehicleCameraMount` 将权威车辆位姿映射到渲染相机，闭环演示输出 `pose_trace.csv`；示例 `config/missions/demo_fog_rescue_experimental.json`）；
+- 世界语义与安全基线（示例场景虚拟道路/边界/QR 归入 Virtual World，实体交互属性显式化；交易式步进保证控制指令不影响过去物理区间；指令乱序/NaN 拒绝、转向噪声按语义分单位、时间与任务超时溢出检查、量化转换限幅顺序、动态库热重载并发互斥）。
 
 **尚未完成**：图形化工作台/模型工作区界面、正式比赛视觉算法与完整雾区/拍屏相机光学模型、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
 
