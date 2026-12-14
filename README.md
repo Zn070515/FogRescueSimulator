@@ -1,5 +1,7 @@
 # FogRescue Simulator
 
+[![CI](https://github.com/Zn070515/FogRescueSimulator/actions/workflows/ci.yml/badge.svg)](https://github.com/Zn070515/FogRescueSimulator/actions/workflows/ci.yml)
+
 面向第二十二届全国大学生智能汽车竞赛「雾镜驰援（龙芯）/ 雾境驰援」组的高保真虚实融合智能驾驶仿真平台。以世界状态、因果关系、观测与扰动真实性为核心，支持真实比赛代码接入、闭环验证与可重复实验。
 
 > **当前阶段：W2 进行中（2026-12-14）。** W1 仿真核心（时钟/事件/延迟/随机流/OU与共享源噪声/指令扰动通道/会话复位）已完成；
@@ -48,10 +50,15 @@ uv run --extra poc python tools/poc/generate_qr_asset.py build/render_poc/qr.png
 
 本机工具链实测结果见 [`docs/adr/000-baseline.md`](docs/adr/000-baseline.md)、[`docs/adr/001-python-and-linux-dev.md`](docs/adr/001-python-and-linux-dev.md) 及 `docs/reports/` 下两份验证记录。
 
+## 持续集成（GitHub Actions）
+
+`.github/workflows/ci.yml` 在推送到 `main` 与 PR 时运行：Windows MSVC Debug、Ubuntu Linux GCC Debug（`ctest` 全部测试）以及公开基线校验/Python 工具语法检查。渲染 PoC（raylib FetchContent + OpenGL）需网络与图形环境，不在默认 CI 中运行，按 `docs/adr/003-render-poc-raylib.md` 手动复现。
+
 ## 仓库结构
 
 ```text
 FogRescueSimulator/
+├── .github/               # GitHub Actions CI、PR/Issue 模板、CODEOWNERS、Dependabot
 ├── AGENTS.md              # 开发 Agent 执行约束（基线原件，勿随意改写）
 ├── MANIFEST.json          # kickoff R1 基线文件清单与 SHA-256
 ├── CMakeLists.txt         # 顶层构建入口（C++20）

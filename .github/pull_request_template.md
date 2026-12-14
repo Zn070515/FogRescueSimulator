@@ -1,0 +1,31 @@
+## 变更摘要
+
+- 做了什么：
+- 为什么：
+
+## 关联
+
+- 需求 / 验收项（A01–A14 / W0–W7）：
+- 关联 ADR / issue：
+
+## 验证记录
+
+必须记录实际执行过的命令与结果；未执行的项明确写 `NOT RUN`。
+
+| 检查 | 命令 | 结果（PASS / FAIL / BLOCKED / NOT RUN） |
+|---|---|---|
+| Windows 构建与测试 | `pwsh -NoProfile -File tools/build.ps1` | |
+| Linux/WSL 构建与测试 | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-debug` | |
+| 格式检查 | `clang-format --dry-run --Werror ...` | |
+| 基线校验 | `uv run python tools/verify_baseline.py` | |
+| 其他（PoC / 手工验证） | | |
+
+## 检查清单
+
+- [ ] 新增/修改的行为有测试覆盖，并实际运行通过
+- [ ] 没有提交本机路径、用户名、个人信息、凭据或 `references/` 内部资料
+- [ ] 没有引入数据集管理、标注、训练、模型转换或量化生产功能；YOLO 不是中心依赖
+- [ ] 未确认的车辆/指令/规则仍显式标记为未标定或实验假设，没有伪装成官方规则
+- [ ] 真实模型推理、测试替身、未标定仿真相分离，报告中没有混淆
+- [ ] 技术选型或基线变化已记录 ADR；脚本/报告已脱敏
+- [ ] 若为 PoC，已记录真实命令、数据与已知不足（未捏造结果）

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 项目文档索引
+    url: https://github.com/Zn070515/FogRescueSimulator/blob/main/docs/README.md
+    about: 需求基线、ADR、验证报告与开发约定
