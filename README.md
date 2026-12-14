@@ -13,7 +13,7 @@
 - 运行时闭环（`IAlgorithm` 生命周期、帧→观察延迟→算法→指令扰动→生效指令、reset/generation 过滤与异常隔离；支持确定性同步模式与后台异步 worker 模式，后者含 latest-wins pending、暂停/重置隔离与 wall-clock 耗时记录）；
 - 算法 C ABI v1 适配层（纯 C 头文件 `fogrescue_algorithm.h` + `CAlgorithmAdapter`，外部 C/C++ 算法仅通过观测视图/调试 sink/命令结构接入，不暴露场景真值）与跨平台动态库加载/暂停期热重载（`DynamicAlgorithm`）；
 - 首版 ONNX 模型推理切片（`OnnxModel` 动态加载 ONNX Runtime C API 执行真实推理，`ModelProfile` schema v1 严格配置、`preprocess_frame` 图像预处理、`OnnxModelAlgorithm` 分类推理与源帧绑定 `DebugOutput`；未配置运行库时推理测试标记 `Skipped`）；
-- 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API，支持 float32/int8/uint8 单输入单输出、动态 batch 解析与 per-tensor 量化参数读取；已用本地 160×160 INT8 5 类 YOLOv3 TFLite 模型与 Python TFLite 参考逐字节对照；无运行库/模型时测试标记 `Skipped`）；
+- 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API；任意合法模型文件不因输入输出数量、形状（含动态维度）、数据类型或量化种类被拒绝，暴露多 IO 张量元数据，支持 `resize_input` 动态形状解析与多 IO 原始字节推理；已用仓库内动态多 IO 夹具与本地 160×160 INT8 5 类 YOLOv3 模型对照验证；无运行库时测试标记 `Skipped`）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）。
 
 **尚未完成**：正式比赛视觉算法、稳定 C ABI 与外部算法加载/热重载、真实模型推理后端、完整雾区/拍屏相机光学模型、车辆运动学与真实运动闭环（A11/A12 暂为 BLOCKED/未标定）。
@@ -75,7 +75,7 @@ uv run --extra poc python tools/poc/verify_closed_loop.py build/render_poc/close
 
 ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `onnxruntime.dll` / Linux `libonnxruntime.so`），通过 `-DFOGRE_ORT_LIBRARY=<path>` 或环境变量 `FOGRE_ORT_LIBRARY` 提供；未提供时 `core.onnx_model` 标记为 `Skipped`。测试模型可由 `python tools/poc/generate_tiny_onnx_model.py tests/models/tiny_add.onnx` 生成。
 
-TFLite/LiteRT 模型推理测试通过 `-DFOGRE_LITERT_LIBRARY=<path> -DFOGRE_TFLITE_MODEL=<path>` 或环境变量 `FOGRE_LITERT_LIBRARY`、`FOGRE_TFLITE_MODEL` 提供 LiteRT 运行库与本地 TFLite 模型；未提供时 `core.litert_model` 标记为 `Skipped`。
+TFLite/LiteRT 模型测试通过 `-DFOGRE_LITERT_LIBRARY=<path>` 或环境变量 `FOGRE_LITERT_LIBRARY` 提供 LiteRT 运行库；未提供时 `core.litert_model` 标记为 `Skipped`。设置 `-DFOGRE_TFLITE_MODEL=<path>` 或环境变量 `FOGRE_TFLITE_MODEL` 时额外验证本地复杂模型（如 mybike 5 类 INT8 模型），设置 `FOGRE_TFLITE_CUSTOM_OP_MODEL` 时额外验证含自定义算子的合法模型可导入。仓库内自带动态多 IO 夹具 `tests/models/tiny_dynamic_multi_io.tflite`（生成脚本 `tools/poc/generate_dynamic_tflite_model.py`）。
 
 ## 持续集成（GitHub Actions）
 

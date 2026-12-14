@@ -1,7 +1,7 @@
 # ADR-011: LiteRT（TFLite）动态加载后端与复杂 INT8 模型推理切片
 
 - **日期**：2026-12-14
-- **状态**：Accepted（首版单输入/单输出原始张量推理切片）
+- **状态**：Accepted（首版单输入/单输出限制已由 [ADR-012](012-litert-arbitrary-legal-models.md) 放宽为任意合法模型）
 - **关联**：`docs/05_INTEGRATION.md`（真实模型直接导入）、`docs/08_DELIVERY_AND_TESTS.md`（W5/A08）、[ADR-008](008-onnx-model-backend.md)
 
 ## 背景

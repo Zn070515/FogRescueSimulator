@@ -24,3 +24,4 @@
 | [009](009-model-profile-and-preprocess.md) | ModelProfile 合同、图像预处理与分类推理适配 | Accepted | 2026-12-14 | schema v1 profile 严格校验、RGB/BGR/nearest/bilinear/归一化预处理、`OnnxModelAlgorithm` 帧绑定分类输出 |
 | [010](010-async-algorithm-worker.md) | 异步算法 Worker 模式与耗时记录 | Accepted | 2026-12-14 | 后台 worker 线程、latest-wins 单槽 pending、pause/reset/generation 隔离、wall-clock 耗时记录 |
 | [011](011-litert-tflite-backend.md) | LiteRT（TFLite）动态加载后端与复杂 INT8 模型推理 | Accepted | 2026-12-14 | vendored LiteRT v2.4.1 C API 头文件、`TfliteModel` 动态加载运行库与 mybike 5 类 YOLOv3 INT8 模型真实推理对照 |
+| [012](012-litert-arbitrary-legal-models.md) | 任意合法 TFLite 模型文件不得因形状/IO 形态被拒绝 | Accepted | 2026-12-14 | 放宽为任意输入输出数量/动态形状/类型元数据；编译/执行限制以 ready/readiness_error 表示；多 IO 动态夹具与 resize |

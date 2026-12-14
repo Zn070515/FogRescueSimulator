@@ -109,18 +109,69 @@ auto resolve_required(RuntimeLibrary const& library, char const* name) -> Functi
 auto element_byte_size(TensorDataType dtype) noexcept -> std::size_t
 {
     switch (dtype) {
-        case TensorDataType::kFloat32:
-            return 4;
+        case TensorDataType::kBool:
         case TensorDataType::kInt8:
         case TensorDataType::kUInt8:
+        case TensorDataType::kFloat8E4M3FN:
+        case TensorDataType::kFloat8E5M2:
             return 1;
-        case TensorDataType::kOther:
+        case TensorDataType::kInt16:
+        case TensorDataType::kUInt16:
+        case TensorDataType::kFloat16:
+        case TensorDataType::kBFloat16:
+            return 2;
+        case TensorDataType::kInt32:
+        case TensorDataType::kUInt32:
+        case TensorDataType::kFloat32:
+            return 4;
+        case TensorDataType::kInt64:
+        case TensorDataType::kUInt64:
+        case TensorDataType::kFloat64:
+        case TensorDataType::kComplex64:
+            return 8;
+        case TensorDataType::kComplex128:
+            return 16;
+        default:
             return 0;
     }
-    return 0;
+}
+
+auto is_known_element_type(int value) noexcept -> bool
+{
+    return value >= 0 && value <= 23;
+}
+
+auto make_ranked_tensor_type(LiteRtTensorInfo const& info) -> LiteRtRankedTensorType
+{
+    LiteRtRankedTensorType type{};
+    type.element_type = static_cast<LiteRtElementType>(static_cast<int>(info.dtype));
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#endif
+    // 7-bit rank bitfield: value is bounded by LITERT_TENSOR_MAX_RANK.
+    type.layout.rank = static_cast<unsigned int>(info.shape.size());
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+    type.layout.has_strides = 0;
+    for (std::size_t i = 0; i < info.shape.size(); ++i) {
+        type.layout.dimensions[i] = static_cast<std::int32_t>(info.shape[i]);
+    }
+    return type;
 }
 
 }  // namespace
+
+auto LiteRtTensorInfo::has_dynamic_dimensions() const noexcept -> bool
+{
+    for (std::int64_t dim : shape) {
+        if (dim < 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 auto LiteRtTensorInfo::element_count() const noexcept -> std::size_t
 {
@@ -173,6 +224,7 @@ struct TfliteModel::Impl
     decltype(&LiteRtGetRankedTensorType) get_ranked_tensor_type = nullptr;
     decltype(&LiteRtGetQuantizationTypeId) get_quantization_type_id = nullptr;
     decltype(&LiteRtGetPerTensorQuantization) get_per_tensor_quantization = nullptr;
+    decltype(&LiteRtGetPerChannelQuantization) get_per_channel_quantization = nullptr;
     decltype(&LiteRtGetCompiledModelInputBufferRequirements) get_input_buffer_requirements =
         nullptr;
     decltype(&LiteRtGetCompiledModelOutputBufferRequirements) get_output_buffer_requirements =
@@ -191,23 +243,17 @@ struct TfliteModel::Impl
     LiteRtEnvironment environment = nullptr;
     ::LiteRtModel model = nullptr;
     LiteRtCompiledModel compiled_model = nullptr;
-    LiteRtTensorBuffer input_buffer = nullptr;
-    LiteRtTensorBuffer output_buffer = nullptr;
-    LiteRtTensorInfo input_info;
-    LiteRtTensorInfo output_info;
-    std::size_t input_byte_size = 0;
-    std::size_t output_byte_size = 0;
+
+    std::vector<LiteRtTensorInfo> input_infos;
+    std::vector<LiteRtTensorInfo> output_infos;
+    std::vector<LiteRtTensorBuffer> input_buffers;
+    std::vector<LiteRtTensorBuffer> output_buffers;
+    bool buffers_ready = false;
+    std::string buffer_error;
 
     ~Impl()
     {
-        if (destroy_tensor_buffer != nullptr) {
-            if (input_buffer != nullptr) {
-                destroy_tensor_buffer(input_buffer);
-            }
-            if (output_buffer != nullptr) {
-                destroy_tensor_buffer(output_buffer);
-            }
-        }
+        destroy_buffers();
         if (destroy_compiled_model != nullptr && compiled_model != nullptr) {
             destroy_compiled_model(compiled_model);
         }
@@ -228,88 +274,256 @@ struct TfliteModel::Impl
                                std::to_string(static_cast<int>(status)));
     }
 
-    auto read_tensor_info(LiteRtTensor tensor, LiteRtRankedTensorType& tensor_type,
-                          bool& had_dynamic_dimensions) const -> LiteRtTensorInfo
+    void destroy_buffers() noexcept
     {
-        LiteRtTensorTypeId type_id = kLiteRtRankedTensorType;
-        check(get_tensor_type_id(tensor, &type_id), "LiteRtGetTensorTypeId");
-        if (type_id != kLiteRtRankedTensorType) {
-            throw TfliteModelError("only ranked tensors are supported");
+        if (destroy_tensor_buffer != nullptr) {
+            for (LiteRtTensorBuffer buffer : input_buffers) {
+                if (buffer != nullptr) {
+                    destroy_tensor_buffer(buffer);
+                }
+            }
+            for (LiteRtTensorBuffer buffer : output_buffers) {
+                if (buffer != nullptr) {
+                    destroy_tensor_buffer(buffer);
+                }
+            }
         }
-        tensor_type = LiteRtRankedTensorType{};
-        check(get_ranked_tensor_type(tensor, &tensor_type), "LiteRtGetRankedTensorType");
+        input_buffers.clear();
+        output_buffers.clear();
+        buffers_ready = false;
+    }
 
+    /// Reads tensor metadata without rejecting legal-but-unusual models: unknown
+    /// ranks/types/quantization are represented rather than treated as errors.
+    auto read_tensor_info(LiteRtTensor tensor) const -> LiteRtTensorInfo
+    {
         LiteRtTensorInfo info;
-        switch (tensor_type.element_type) {
-            case kLiteRtElementTypeFloat32:
-                info.dtype = TensorDataType::kFloat32;
-                break;
-            case kLiteRtElementTypeInt8:
-                info.dtype = TensorDataType::kInt8;
-                break;
-            case kLiteRtElementTypeUInt8:
-                info.dtype = TensorDataType::kUInt8;
-                break;
-            default:
-                throw TfliteModelError("unsupported tensor element type " +
-                                       std::to_string(static_cast<int>(tensor_type.element_type)));
-        }
-
-        const unsigned int rank = tensor_type.layout.rank;
-        if (rank > LITERT_TENSOR_MAX_RANK) {
-            throw TfliteModelError("tensor rank exceeds LiteRT maximum");
-        }
-        info.shape.reserve(rank);
-        for (unsigned int i = 0; i < rank; ++i) {
-            const std::int32_t dim = tensor_type.layout.dimensions[i];
-            if (dim == -1) {
-                // Dynamic dimension: resolve to batch 1 via compiled model resize below.
-                had_dynamic_dimensions = true;
-                info.shape.push_back(1);
-            } else if (dim <= 0) {
-                throw TfliteModelError(
-                    "unsupported tensor dimension (rank=" + std::to_string(rank) + ", dim[" +
-                    std::to_string(i) + "]=" + std::to_string(dim) + ")");
-            } else {
-                info.shape.push_back(static_cast<std::int64_t>(dim));
+        LiteRtTensorTypeId type_id = kLiteRtRankedTensorType;
+        const LiteRtStatus type_status = get_tensor_type_id(tensor, &type_id);
+        if (type_status == kLiteRtStatusOk && type_id == kLiteRtRankedTensorType) {
+            LiteRtRankedTensorType ranked{};
+            const LiteRtStatus rank_status = get_ranked_tensor_type(tensor, &ranked);
+            if (rank_status == kLiteRtStatusOk) {
+                const int element_value = static_cast<int>(ranked.element_type);
+                info.dtype = is_known_element_type(element_value)
+                                 ? static_cast<TensorDataType>(element_value)
+                                 : TensorDataType::kUnknown;
+                const unsigned int rank = ranked.layout.rank;
+                if (rank <= LITERT_TENSOR_MAX_RANK) {
+                    info.shape.reserve(rank);
+                    for (unsigned int i = 0; i < rank; ++i) {
+                        info.shape.push_back(
+                            static_cast<std::int64_t>(ranked.layout.dimensions[i]));
+                    }
+                }
             }
         }
 
         LiteRtQuantizationTypeId q_type = kLiteRtQuantizationNone;
-        check(get_quantization_type_id(tensor, &q_type), "LiteRtGetQuantizationTypeId");
-        if (q_type == kLiteRtQuantizationPerTensor) {
-            LiteRtQuantizationPerTensor quantization{};
-            check(get_per_tensor_quantization(tensor, &quantization),
-                  "LiteRtGetPerTensorQuantization");
-            info.quantization.present = true;
-            info.quantization.scale = static_cast<double>(quantization.scale);
-            info.quantization.zero_point = quantization.zero_point;
-        } else if (q_type != kLiteRtQuantizationNone) {
-            throw TfliteModelError("only per-tensor or no quantization is supported");
+        if (get_quantization_type_id(tensor, &q_type) == kLiteRtStatusOk) {
+            if (q_type == kLiteRtQuantizationPerTensor) {
+                LiteRtQuantizationPerTensor quantization{};
+                if (get_per_tensor_quantization(tensor, &quantization) == kLiteRtStatusOk) {
+                    info.quantization.kind = TensorQuantizationKind::kPerTensor;
+                    info.quantization.scale = static_cast<double>(quantization.scale);
+                    info.quantization.zero_point = quantization.zero_point;
+                }
+            } else if (q_type == kLiteRtQuantizationPerChannel) {
+                LiteRtQuantizationPerChannel quantization{};
+                if (get_per_channel_quantization(tensor, &quantization) == kLiteRtStatusOk) {
+                    info.quantization.kind = TensorQuantizationKind::kPerChannel;
+                    info.quantization.quantized_dimension = quantization.quantized_dimension;
+                    if (quantization.num_channels > 0 && quantization.scales != nullptr &&
+                        quantization.zero_points != nullptr) {
+                        info.quantization.scales.reserve(
+                            static_cast<std::size_t>(quantization.num_channels));
+                        info.quantization.zero_points.reserve(
+                            static_cast<std::size_t>(quantization.num_channels));
+                        const std::size_t channels =
+                            static_cast<std::size_t>(quantization.num_channels);
+                        for (std::size_t i = 0; i < channels; ++i) {
+                            info.quantization.scales.push_back(
+                                static_cast<double>(quantization.scales[i]));
+                            info.quantization.zero_points.push_back(quantization.zero_points[i]);
+                        }
+                    }
+                }
+            } else if (q_type == kLiteRtQuantizationBlockWise) {
+                info.quantization.kind = TensorQuantizationKind::kBlockWise;
+            } else if (q_type != kLiteRtQuantizationNone) {
+                info.quantization.kind = TensorQuantizationKind::kUnsupported;
+            }
         }
         return info;
     }
 
-    void create_buffer(LiteRtTensorBufferRequirements requirements,
-                       LiteRtRankedTensorType const& tensor_type, std::size_t expected_bytes,
-                       LiteRtTensorBuffer& out_buffer, char const* context)
+    auto refresh_output_layouts() -> bool
     {
+        const std::size_t count = output_infos.size();
+        if (count == 0) {
+            return true;
+        }
+        std::vector<LiteRtLayout> layouts(count);
+        const LiteRtStatus status =
+            get_output_tensor_layouts(compiled_model, 0, count, layouts.data(), true);
+        if (status != kLiteRtStatusOk) {
+            return false;
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const unsigned int rank = layouts[i].rank;
+            if (rank > LITERT_TENSOR_MAX_RANK) {
+                return false;
+            }
+            std::vector<std::int64_t> shape;
+            shape.reserve(rank);
+            for (unsigned int j = 0; j < rank; ++j) {
+                shape.push_back(static_cast<std::int64_t>(layouts[i].dimensions[j]));
+            }
+            output_infos[i].shape = std::move(shape);
+        }
+        return true;
+    }
+
+    auto validate_tensor_info(LiteRtTensorInfo const& info, char const* label,
+                              LiteRtRankedTensorType& concrete_type) -> bool
+    {
+        if (info.has_dynamic_dimensions()) {
+            buffer_error = std::string(label) + " has unresolved dynamic dimensions";
+            return false;
+        }
+        if (info.shape.size() > LITERT_TENSOR_MAX_RANK) {
+            buffer_error = std::string(label) + " rank exceeds LiteRT maximum";
+            return false;
+        }
+        for (std::int64_t dim : info.shape) {
+            if (dim <= 0 || dim > std::numeric_limits<std::int32_t>::max()) {
+                buffer_error = std::string(label) + " has unsupported dimension size";
+                return false;
+            }
+        }
+        if (info.byte_size() == 0) {
+            buffer_error =
+                std::string(label) + " has an unsupported element type or empty tensor size";
+            return false;
+        }
+        concrete_type = make_ranked_tensor_type(info);
+        return true;
+    }
+
+    auto create_buffer(LiteRtTensorBufferRequirements requirements,
+                       LiteRtRankedTensorType const& tensor_type, std::size_t expected_bytes,
+                       char const* label, LiteRtTensorBuffer& out_buffer) -> bool
+    {
+        if (requirements == nullptr) {
+            buffer_error = std::string(label) + " has no buffer requirements";
+            return false;
+        }
         LiteRtTensorBufferType buffer_type = kLiteRtTensorBufferTypeUnknown;
-        check(get_supported_buffer_type(requirements, 0, &buffer_type), context);
+        if (get_supported_buffer_type(requirements, 0, &buffer_type) != kLiteRtStatusOk) {
+            buffer_error = std::string(label) + " has no supported buffer type";
+            return false;
+        }
         std::size_t required_size = 0;
-        check(get_requirements_buffer_size(requirements, &required_size), context);
+        if (get_requirements_buffer_size(requirements, &required_size) != kLiteRtStatusOk) {
+            buffer_error = std::string(label) + " buffer size is unavailable";
+            return false;
+        }
         if (required_size < expected_bytes) {
-            throw TfliteModelError(std::string(context) +
-                                   ": buffer requirement smaller than tensor");
+            buffer_error = std::string(label) + " buffer requirement is smaller than tensor";
+            return false;
         }
-        check(create_managed_tensor_buffer(environment, buffer_type, &tensor_type, required_size,
-                                           &out_buffer),
-              context);
+        LiteRtTensorBuffer buffer = nullptr;
+        const LiteRtStatus create_status = create_managed_tensor_buffer(
+            environment, buffer_type, &tensor_type, required_size, &buffer);
+        if (create_status != kLiteRtStatusOk || buffer == nullptr) {
+            if (buffer != nullptr) {
+                destroy_tensor_buffer(buffer);
+            }
+            buffer_error = std::string(label) + " allocation failed (LiteRT status " +
+                           std::to_string(static_cast<int>(create_status)) + ")";
+            return false;
+        }
         std::size_t packed_size = 0;
-        check(get_tensor_buffer_packed_size(out_buffer, &packed_size), context);
-        if (packed_size != expected_bytes) {
-            throw TfliteModelError(std::string(context) + ": unexpected packed buffer size");
+        const LiteRtStatus packed_status = get_tensor_buffer_packed_size(buffer, &packed_size);
+        if (packed_status != kLiteRtStatusOk || packed_size != expected_bytes) {
+            destroy_tensor_buffer(buffer);
+            buffer_error = std::string(label) + " packed size does not match tensor byte size";
+            return false;
         }
+        out_buffer = buffer;
+        return true;
+    }
+
+    /// Allocates buffers when possible; never throws so the model stays importable.
+    auto prepare_buffers() -> bool
+    {
+        destroy_buffers();
+        buffer_error.clear();
+
+        std::vector<LiteRtRankedTensorType> input_types(input_infos.size());
+        std::vector<LiteRtRankedTensorType> output_types(output_infos.size());
+        for (std::size_t i = 0; i < input_infos.size(); ++i) {
+            const std::string label = "input[" + std::to_string(i) + "]";
+            if (!validate_tensor_info(input_infos[i], label.c_str(), input_types[i])) {
+                return false;
+            }
+        }
+        for (std::size_t i = 0; i < output_infos.size(); ++i) {
+            const std::string label = "output[" + std::to_string(i) + "]";
+            if (!validate_tensor_info(output_infos[i], label.c_str(), output_types[i])) {
+                return false;
+            }
+        }
+
+        std::vector<LiteRtTensorBuffer> new_inputs(input_infos.size(), nullptr);
+        std::vector<LiteRtTensorBuffer> new_outputs(output_infos.size(), nullptr);
+        auto cleanup = [&]() noexcept {
+            for (LiteRtTensorBuffer buffer : new_inputs) {
+                if (buffer != nullptr) {
+                    destroy_tensor_buffer(buffer);
+                }
+            }
+            for (LiteRtTensorBuffer buffer : new_outputs) {
+                if (buffer != nullptr) {
+                    destroy_tensor_buffer(buffer);
+                }
+            }
+        };
+
+        for (std::size_t i = 0; i < input_infos.size(); ++i) {
+            LiteRtTensorBufferRequirements requirements = nullptr;
+            const LiteRtParamIndex index = static_cast<LiteRtParamIndex>(i);
+            if (get_input_buffer_requirements(compiled_model, 0, index, &requirements) !=
+                kLiteRtStatusOk) {
+                buffer_error = "input[" + std::to_string(i) + "] buffer requirements unavailable";
+                cleanup();
+                return false;
+            }
+            if (!create_buffer(requirements, input_types[i], input_infos[i].byte_size(),
+                               ("input[" + std::to_string(i) + "]").c_str(), new_inputs[i])) {
+                cleanup();
+                return false;
+            }
+        }
+        for (std::size_t i = 0; i < output_infos.size(); ++i) {
+            LiteRtTensorBufferRequirements requirements = nullptr;
+            const LiteRtParamIndex index = static_cast<LiteRtParamIndex>(i);
+            if (get_output_buffer_requirements(compiled_model, 0, index, &requirements) !=
+                kLiteRtStatusOk) {
+                buffer_error = "output[" + std::to_string(i) + "] buffer requirements unavailable";
+                cleanup();
+                return false;
+            }
+            if (!create_buffer(requirements, output_types[i], output_infos[i].byte_size(),
+                               ("output[" + std::to_string(i) + "]").c_str(), new_outputs[i])) {
+                cleanup();
+                return false;
+            }
+        }
+        input_buffers = std::move(new_inputs);
+        output_buffers = std::move(new_outputs);
+        buffers_ready = true;
+        return true;
     }
 };
 
@@ -359,6 +573,9 @@ TfliteModel::TfliteModel(std::filesystem::path const& runtime_library_path,
     impl_->get_per_tensor_quantization =
         resolve_required<decltype(&LiteRtGetPerTensorQuantization)>(
             lib, "LiteRtGetPerTensorQuantization");
+    impl_->get_per_channel_quantization =
+        resolve_required<decltype(&LiteRtGetPerChannelQuantization)>(
+            lib, "LiteRtGetPerChannelQuantization");
     impl_->get_input_buffer_requirements =
         resolve_required<decltype(&LiteRtGetCompiledModelInputBufferRequirements)>(
             lib, "LiteRtGetCompiledModelInputBufferRequirements");
@@ -394,21 +611,26 @@ TfliteModel::TfliteModel(std::filesystem::path const& runtime_library_path,
 
     LiteRtOptions options = nullptr;
     impl_->check(impl_->create_options(&options), "LiteRtCreateOptions");
-    try {
-        impl_->check(impl_->set_options_hardware_accelerators(options, kLiteRtHwAcceleratorCpu),
-                     "LiteRtSetOptionsHardwareAccelerators");
-        const std::string model_path_narrow = model_path.string();
-        impl_->check(impl_->create_model_from_file(impl_->environment, model_path_narrow.c_str(),
-                                                   &impl_->model),
-                     "LiteRtCreateModelFromFile");
-        impl_->check(impl_->create_compiled_model(impl_->environment, impl_->model, options,
-                                                  &impl_->compiled_model),
-                     "LiteRtCreateCompiledModel");
-    } catch (...) {
+    const std::string model_path_narrow = model_path.string();
+    const LiteRtStatus model_status =
+        impl_->create_model_from_file(impl_->environment, model_path_narrow.c_str(), &impl_->model);
+    if (model_status != kLiteRtStatusOk) {
         impl_->destroy_options(options);
-        throw;
+        impl_->check(model_status, "LiteRtCreateModelFromFile");
+    }
+    LiteRtStatus compile_status =
+        impl_->set_options_hardware_accelerators(options, kLiteRtHwAcceleratorCpu);
+    if (compile_status == kLiteRtStatusOk) {
+        compile_status = impl_->create_compiled_model(impl_->environment, impl_->model, options,
+                                                      &impl_->compiled_model);
     }
     impl_->destroy_options(options);
+    if (compile_status != kLiteRtStatusOk) {
+        impl_->compiled_model = nullptr;
+        impl_->buffer_error = "LiteRT failed to compile model (status " +
+                              std::to_string(static_cast<int>(compile_status)) +
+                              "); model may use unsupported or custom ops";
+    }
 
     LiteRtSubgraph subgraph = nullptr;
     impl_->check(impl_->get_model_subgraph(impl_->model, 0, &subgraph), "LiteRtGetModelSubgraph");
@@ -418,86 +640,77 @@ TfliteModel::TfliteModel(std::filesystem::path const& runtime_library_path,
                  "LiteRtGetNumSubgraphInputs");
     impl_->check(impl_->get_num_subgraph_outputs(subgraph, &output_count),
                  "LiteRtGetNumSubgraphOutputs");
-    if (input_count != 1 || output_count != 1) {
-        throw TfliteModelError("only single-input single-output models are supported");
+
+    impl_->input_infos.reserve(input_count);
+    for (LiteRtParamIndex i = 0; i < input_count; ++i) {
+        LiteRtTensor tensor = nullptr;
+        impl_->check(impl_->get_subgraph_input(subgraph, i, &tensor), "LiteRtGetSubgraphInput");
+        impl_->input_infos.push_back(impl_->read_tensor_info(tensor));
+    }
+    impl_->output_infos.reserve(output_count);
+    for (LiteRtParamIndex i = 0; i < output_count; ++i) {
+        LiteRtTensor tensor = nullptr;
+        impl_->check(impl_->get_subgraph_output(subgraph, i, &tensor), "LiteRtGetSubgraphOutput");
+        impl_->output_infos.push_back(impl_->read_tensor_info(tensor));
     }
 
-    LiteRtTensor input_tensor = nullptr;
-    LiteRtTensor output_tensor = nullptr;
-    impl_->check(impl_->get_subgraph_input(subgraph, 0, &input_tensor), "LiteRtGetSubgraphInput");
-    impl_->check(impl_->get_subgraph_output(subgraph, 0, &output_tensor),
-                 "LiteRtGetSubgraphOutput");
-    LiteRtRankedTensorType input_type{};
-    LiteRtRankedTensorType output_type{};
-    bool input_dynamic = false;
-    bool output_dynamic = false;
-    impl_->input_info = impl_->read_tensor_info(input_tensor, input_type, input_dynamic);
-    impl_->output_info = impl_->read_tensor_info(output_tensor, output_type, output_dynamic);
-    if (input_dynamic) {
+    // A syntactically valid model that the local LiteRT cannot compile (e.g. a
+    // model using custom ops) is still imported with metadata intact.
+    if (impl_->compiled_model == nullptr) {
+        impl_->destroy_buffers();
+        return;
+    }
+
+    // Try resolving dynamic input dimensions to 1 so common dynamic-batch models
+    // work out of the box. Failure keeps the model importable; callers can resize.
+    bool resized_any = false;
+    bool resize_failed = false;
+    for (std::size_t i = 0; i < impl_->input_infos.size(); ++i) {
+        if (!impl_->input_infos[i].has_dynamic_dimensions()) {
+            continue;
+        }
+        std::vector<std::int64_t> default_shape = impl_->input_infos[i].shape;
         std::vector<int> dims;
-        dims.reserve(impl_->input_info.shape.size());
-        for (std::int64_t dim : impl_->input_info.shape) {
+        dims.reserve(default_shape.size());
+        bool convertible = true;
+        for (std::int64_t& dim : default_shape) {
+            if (dim < 0) {
+                dim = 1;
+            }
+            if (dim <= 0 || dim > std::numeric_limits<int>::max()) {
+                convertible = false;
+                break;
+            }
             dims.push_back(static_cast<int>(dim));
         }
-        impl_->check(
-            impl_->resize_input_tensor(impl_->compiled_model, 0, 0, dims.data(), dims.size()),
-            "LiteRtCompiledModelResizeInputTensor");
-        if (output_dynamic) {
-            LiteRtLayout output_layout{};
-            impl_->check(
-                impl_->get_output_tensor_layouts(impl_->compiled_model, 0, 1, &output_layout, true),
-                "LiteRtGetCompiledModelOutputTensorLayouts");
-            if (output_layout.rank != impl_->output_info.shape.size()) {
-                throw TfliteModelError("resized model output rank mismatch");
-            }
-            for (unsigned int i = 0; i < output_layout.rank; ++i) {
-                if (output_layout.dimensions[i] <= 0) {
-                    throw TfliteModelError("model output shape remains dynamic after resize");
-                }
-                impl_->output_info.shape[i] = output_layout.dimensions[i];
-                output_type.layout.dimensions[i] = output_layout.dimensions[i];
-            }
-            output_type.layout.rank = output_layout.rank;
+        if (!convertible) {
+            resize_failed = true;
+            continue;
+        }
+        const LiteRtStatus status = impl_->resize_input_tensor(
+            impl_->compiled_model, 0, static_cast<LiteRtParamIndex>(i), dims.data(), dims.size());
+        if (status == kLiteRtStatusOk) {
+            impl_->input_infos[i].shape = std::move(default_shape);
+            resized_any = true;
+        } else {
+            resize_failed = true;
         }
     }
-
-    auto apply_concrete_layout = [](LiteRtRankedTensorType& type,
-                                    std::vector<std::int64_t> const& shape) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wconversion"
-#endif
-        // 7-bit rank bitfield: value is bounded by LITERT_TENSOR_MAX_RANK (8).
-        type.layout.rank = static_cast<unsigned int>(shape.size());
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-        type.layout.has_strides = 0;
-        for (std::size_t i = 0; i < shape.size(); ++i) {
-            type.layout.dimensions[i] = static_cast<std::int32_t>(shape[i]);
+    if (resized_any) {
+        if (!impl_->refresh_output_layouts()) {
+            resize_failed = true;
         }
-    };
-    apply_concrete_layout(input_type, impl_->input_info.shape);
-    apply_concrete_layout(output_type, impl_->output_info.shape);
-
-    impl_->input_byte_size = impl_->input_info.byte_size();
-    impl_->output_byte_size = impl_->output_info.byte_size();
-    if (impl_->input_byte_size == 0 || impl_->output_byte_size == 0) {
-        throw TfliteModelError("unsupported tensor byte size");
     }
-
-    LiteRtTensorBufferRequirements input_requirements = nullptr;
-    LiteRtTensorBufferRequirements output_requirements = nullptr;
-    impl_->check(
-        impl_->get_input_buffer_requirements(impl_->compiled_model, 0, 0, &input_requirements),
-        "LiteRtGetCompiledModelInputBufferRequirements");
-    impl_->check(
-        impl_->get_output_buffer_requirements(impl_->compiled_model, 0, 0, &output_requirements),
-        "LiteRtGetCompiledModelOutputBufferRequirements");
-    impl_->create_buffer(input_requirements, input_type, impl_->input_byte_size,
-                         impl_->input_buffer, "input tensor buffer");
-    impl_->create_buffer(output_requirements, output_type, impl_->output_byte_size,
-                         impl_->output_buffer, "output tensor buffer");
+    if (resize_failed) {
+        impl_->buffer_error =
+            "dynamic tensor dimensions could not be resolved automatically; call resize_input()";
+    }
+    if (!resize_failed) {
+        impl_->prepare_buffers();
+    } else {
+        // Do not allocate buffers while input metadata may still be dynamic.
+        impl_->destroy_buffers();
+    }
 }
 
 TfliteModel::~TfliteModel() = default;
@@ -510,61 +723,159 @@ auto TfliteModel::operator=(TfliteModel&& other) noexcept -> TfliteModel&
     return *this;
 }
 
-auto TfliteModel::input_info() const noexcept -> LiteRtTensorInfo const&
+auto TfliteModel::input_count() const noexcept -> std::size_t
 {
-    static LiteRtTensorInfo const kEmpty;
-    return impl_ ? impl_->input_info : kEmpty;
+    return impl_ ? impl_->input_infos.size() : 0U;
 }
 
-auto TfliteModel::output_info() const noexcept -> LiteRtTensorInfo const&
+auto TfliteModel::output_count() const noexcept -> std::size_t
 {
-    static LiteRtTensorInfo const kEmpty;
-    return impl_ ? impl_->output_info : kEmpty;
+    return impl_ ? impl_->output_infos.size() : 0U;
 }
 
-auto TfliteModel::input_byte_size() const noexcept -> std::size_t
+auto TfliteModel::inputs() const noexcept -> std::vector<LiteRtTensorInfo> const&
 {
-    return impl_ ? impl_->input_byte_size : 0U;
+    static std::vector<LiteRtTensorInfo> const kEmpty;
+    return impl_ ? impl_->input_infos : kEmpty;
 }
 
-auto TfliteModel::output_byte_size() const noexcept -> std::size_t
+auto TfliteModel::outputs() const noexcept -> std::vector<LiteRtTensorInfo> const&
 {
-    return impl_ ? impl_->output_byte_size : 0U;
+    static std::vector<LiteRtTensorInfo> const kEmpty;
+    return impl_ ? impl_->output_infos : kEmpty;
 }
 
-auto TfliteModel::run_raw(std::vector<std::uint8_t> const& input_bytes) -> std::vector<std::uint8_t>
+auto TfliteModel::input_info(std::size_t index) const -> LiteRtTensorInfo const&
 {
-    if (impl_ == nullptr || impl_->compiled_model == nullptr) {
+    if (impl_ == nullptr) {
         throw TfliteModelError("model is not loaded");
     }
-    if (input_bytes.size() != impl_->input_byte_size) {
-        throw TfliteModelError("input byte size mismatch: expected " +
-                               std::to_string(impl_->input_byte_size) + ", got " +
-                               std::to_string(input_bytes.size()));
+    if (index >= impl_->input_infos.size()) {
+        throw TfliteModelError("input index out of range");
+    }
+    return impl_->input_infos[index];
+}
+
+auto TfliteModel::output_info(std::size_t index) const -> LiteRtTensorInfo const&
+{
+    if (impl_ == nullptr) {
+        throw TfliteModelError("model is not loaded");
+    }
+    if (index >= impl_->output_infos.size()) {
+        throw TfliteModelError("output index out of range");
+    }
+    return impl_->output_infos[index];
+}
+
+auto TfliteModel::ready() const noexcept -> bool
+{
+    return impl_ ? impl_->buffers_ready : false;
+}
+
+auto TfliteModel::readiness_error() const noexcept -> std::string const&
+{
+    static std::string const kEmpty;
+    return impl_ ? impl_->buffer_error : kEmpty;
+}
+
+void TfliteModel::resize_input(std::size_t input_index, std::vector<std::int64_t> const& shape)
+{
+    if (impl_ == nullptr) {
+        throw TfliteModelError("model is not loaded");
+    }
+    if (impl_->compiled_model == nullptr) {
+        throw TfliteModelError("model is not compiled: " + (impl_->buffer_error.empty()
+                                                                ? std::string("unknown reason")
+                                                                : impl_->buffer_error));
+    }
+    if (input_index >= impl_->input_infos.size()) {
+        throw TfliteModelError("input index out of range");
+    }
+    auto const& current = impl_->input_infos[input_index];
+    if (shape.size() != current.shape.size()) {
+        throw TfliteModelError("input shape rank mismatch: expected " +
+                               std::to_string(current.shape.size()) + ", got " +
+                               std::to_string(shape.size()));
+    }
+    if (shape.size() > LITERT_TENSOR_MAX_RANK) {
+        throw TfliteModelError("input shape rank exceeds LiteRT maximum");
+    }
+    std::vector<int> dims;
+    dims.reserve(shape.size());
+    for (std::int64_t dim : shape) {
+        if (dim <= 0 || dim > std::numeric_limits<std::int32_t>::max()) {
+            throw TfliteModelError("input shape dimensions must be positive int32 values");
+        }
+        dims.push_back(static_cast<int>(dim));
+    }
+    impl_->check(impl_->resize_input_tensor(impl_->compiled_model, 0,
+                                            static_cast<LiteRtParamIndex>(input_index), dims.data(),
+                                            dims.size()),
+                 "LiteRtCompiledModelResizeInputTensor");
+    impl_->input_infos[input_index].shape = shape;
+    if (!impl_->refresh_output_layouts()) {
+        throw TfliteModelError("LiteRtGetCompiledModelOutputTensorLayouts failed after resize");
+    }
+    impl_->prepare_buffers();
+}
+
+auto TfliteModel::run_raw(std::vector<std::vector<std::uint8_t>> const& inputs)
+    -> std::vector<std::vector<std::uint8_t>>
+{
+    if (impl_ == nullptr) {
+        throw TfliteModelError("model is not loaded");
+    }
+    if (!impl_->buffers_ready) {
+        throw TfliteModelError("model is not ready for inference: " +
+                               (impl_->buffer_error.empty()
+                                    ? std::string("unsupported tensor shapes or types")
+                                    : impl_->buffer_error));
+    }
+    if (inputs.size() != impl_->input_infos.size()) {
+        throw TfliteModelError("input count mismatch: expected " +
+                               std::to_string(impl_->input_infos.size()) + ", got " +
+                               std::to_string(inputs.size()));
+    }
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const std::size_t expected = impl_->input_infos[i].byte_size();
+        if (inputs[i].size() != expected) {
+            throw TfliteModelError("input[" + std::to_string(i) +
+                                   "] byte size mismatch: expected " + std::to_string(expected) +
+                                   ", got " + std::to_string(inputs[i].size()));
+        }
     }
 
-    void* host = nullptr;
-    impl_->check(
-        impl_->lock_tensor_buffer(impl_->input_buffer, &host, kLiteRtTensorBufferLockModeWrite),
-        "LiteRtLockTensorBuffer(input)");
-    std::memcpy(host, input_bytes.data(), impl_->input_byte_size);
-    impl_->check(impl_->unlock_tensor_buffer(impl_->input_buffer),
-                 "LiteRtUnlockTensorBuffer(input)");
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        void* host = nullptr;
+        impl_->check(impl_->lock_tensor_buffer(impl_->input_buffers[i], &host,
+                                               kLiteRtTensorBufferLockModeWrite),
+                     "LiteRtLockTensorBuffer(input)");
+        std::memcpy(host, inputs[i].data(), inputs[i].size());
+        impl_->check(impl_->unlock_tensor_buffer(impl_->input_buffers[i]),
+                     "LiteRtUnlockTensorBuffer(input)");
+    }
 
-    LiteRtTensorBuffer input_buffers[] = {impl_->input_buffer};
-    LiteRtTensorBuffer output_buffers[] = {impl_->output_buffer};
-    impl_->check(
-        impl_->run_compiled_model(impl_->compiled_model, 0, 1, input_buffers, 1, output_buffers),
-        "LiteRtRunCompiledModel");
+    impl_->check(impl_->run_compiled_model(
+                     impl_->compiled_model, 0, impl_->input_buffers.size(),
+                     impl_->input_buffers.empty() ? nullptr : impl_->input_buffers.data(),
+                     impl_->output_buffers.size(),
+                     impl_->output_buffers.empty() ? nullptr : impl_->output_buffers.data()),
+                 "LiteRtRunCompiledModel");
 
-    std::vector<std::uint8_t> output(impl_->output_byte_size);
-    impl_->check(
-        impl_->lock_tensor_buffer(impl_->output_buffer, &host, kLiteRtTensorBufferLockModeRead),
-        "LiteRtLockTensorBuffer(output)");
-    std::memcpy(output.data(), host, impl_->output_byte_size);
-    impl_->check(impl_->unlock_tensor_buffer(impl_->output_buffer),
-                 "LiteRtUnlockTensorBuffer(output)");
-    return output;
+    std::vector<std::vector<std::uint8_t>> outputs;
+    outputs.reserve(impl_->output_buffers.size());
+    for (std::size_t i = 0; i < impl_->output_buffers.size(); ++i) {
+        std::vector<std::uint8_t> data(impl_->output_infos[i].byte_size());
+        void* host = nullptr;
+        impl_->check(impl_->lock_tensor_buffer(impl_->output_buffers[i], &host,
+                                               kLiteRtTensorBufferLockModeRead),
+                     "LiteRtLockTensorBuffer(output)");
+        std::memcpy(data.data(), host, data.size());
+        impl_->check(impl_->unlock_tensor_buffer(impl_->output_buffers[i]),
+                     "LiteRtUnlockTensorBuffer(output)");
+        outputs.push_back(std::move(data));
+    }
+    return outputs;
 }
 
 }  // namespace fogrescue::core
