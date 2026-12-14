@@ -63,6 +63,7 @@ struct RuntimeConfig
 
 /// Wires the fixed-step session clock, observation delivery pipeline,
 /// algorithm lifecycle, command perturbation channel and immutable snapshots.
+/// The referenced algorithm object must outlive the SimulationRuntime.
 ///
 /// Execution mode: algorithms are invoked synchronously inside step_physics()
 /// as a deterministic in-process experiment runner. Blocking algorithm work

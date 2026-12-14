@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -52,6 +53,14 @@ class DelayQueue
         if (base_delay_ns < 0 || jitter_ns < 0) {
             throw std::invalid_argument("delay and jitter must be non-negative");
         }
+        if (base_delay_ns > std::numeric_limits<DurationNs>::max() - jitter_ns) {
+            throw std::overflow_error("delay plus jitter overflows");
+        }
+        const DurationNs total_delay_ns = base_delay_ns + jitter_ns;
+        if (now_ns > std::numeric_limits<TimeNs>::max() - total_delay_ns) {
+            throw std::overflow_error("scheduled ready time overflows");
+        }
+        const TimeNs ready_at_ns = now_ns + total_delay_ns;
         if (items_.size() >= capacity_) {
             if (overflow_ == OverflowPolicy::kRejectNew) {
                 ++rejected_count_;
@@ -66,7 +75,7 @@ class DelayQueue
 
         Item item;
         item.scheduled_at_ns = now_ns;
-        item.ready_at_ns = now_ns + base_delay_ns + jitter_ns;
+        item.ready_at_ns = ready_at_ns;
         item.sequence = next_sequence_++;
         item.payload = std::move(payload);
         items_.push_back(std::move(item));

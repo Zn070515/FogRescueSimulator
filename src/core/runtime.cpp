@@ -179,6 +179,10 @@ void SimulationRuntime::reset(TimeNs start_ns)
         }
     }
 
+    // Release IO objects before resetting session RNG streams so no dangling
+    // stream references remain alive during teardown.
+    observation_pipeline_.reset();
+    command_channel_.reset();
     session_.reset(start_ns);
     rebuild_io();
     delivered_observations_.clear();

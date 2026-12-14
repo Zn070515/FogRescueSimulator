@@ -139,18 +139,27 @@ auto parse_shape(Json const& object, std::string const& path) -> std::vector<std
 
 auto ModelProfile::input_height() const noexcept -> int
 {
+    if (input_shape.size() != 4) {
+        return 0;
+    }
     return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[2])
                                          : static_cast<int>(input_shape[1]);
 }
 
 auto ModelProfile::input_width() const noexcept -> int
 {
+    if (input_shape.size() != 4) {
+        return 0;
+    }
     return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[3])
                                          : static_cast<int>(input_shape[2]);
 }
 
 auto ModelProfile::input_channels() const noexcept -> int
 {
+    if (input_shape.size() != 4) {
+        return 0;
+    }
     return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[1])
                                          : static_cast<int>(input_shape[3]);
 }

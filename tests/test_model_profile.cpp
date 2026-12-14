@@ -80,6 +80,17 @@ ModelProfile profile_for_shape(std::vector<std::int64_t> shape, TensorLayout lay
 
 int main()
 {
+    // Default/malformed profile accessors must not index an empty shape vector.
+    {
+        ModelProfile default_profile;
+        FOGRE_CHECK(default_profile.input_height() == 0);
+        FOGRE_CHECK(default_profile.input_width() == 0);
+        FOGRE_CHECK(default_profile.input_channels() == 0);
+        ModelProfile short_shape;
+        short_shape.input_shape = {1, 3, 8};
+        FOGRE_CHECK(short_shape.input_height() == 0);
+    }
+
     // Valid profile parsing.
     ModelProfile profile = load_model_profile_from_json(kValidProfile);
     FOGRE_CHECK(profile.schema_version == 1);

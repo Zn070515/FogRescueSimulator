@@ -74,9 +74,11 @@ struct SceneDefinition
     std::vector<EntityDefinition> entities;
 
     /// Entities owned by one layer, in declaration order.
+    /// Returned pointers are valid until `entities` is modified.
     auto entities_in_layer(WorldLayer layer) const -> std::vector<EntityDefinition const*>;
 
     /// Returns the entity with the given id, or nullptr when absent.
+    /// Returned pointer is valid until `entities` is modified.
     auto find_entity(std::string_view entity_id) const noexcept -> EntityDefinition const*;
 };
 

@@ -1,4 +1,5 @@
 // Acceptance A03: non-negative delay/jitter, exact due times, bounded queue policies.
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -138,6 +139,29 @@ int main()
     if (after_clear.size() == 1) {
         FOGRE_CHECK(after_clear[0].payload == 42);
         FOGRE_CHECK(after_clear[0].sequence == 1);
+    }
+
+    // Ready-time overflow is rejected without mutating the queue.
+    {
+        DelayQueue<int> overflow_queue(2);
+        bool overflow = false;
+        try {
+            (void)overflow_queue.enqueue(std::numeric_limits<fogrescue::core::TimeNs>::max() - 5,
+                                         10, 0, 1);
+        } catch (std::overflow_error const&) {
+            overflow = true;
+        }
+        FOGRE_CHECK(overflow);
+        FOGRE_CHECK(overflow_queue.empty());
+        bool delay_overflow = false;
+        try {
+            (void)overflow_queue.enqueue(0, std::numeric_limits<fogrescue::core::DurationNs>::max(),
+                                         1, 1);
+        } catch (std::overflow_error const&) {
+            delay_overflow = true;
+        }
+        FOGRE_CHECK(delay_overflow);
+        FOGRE_CHECK(overflow_queue.empty());
     }
 
     return fogrescue::test::summary("test_delay_queue");

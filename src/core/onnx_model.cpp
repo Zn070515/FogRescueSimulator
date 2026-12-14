@@ -270,7 +270,7 @@ OnnxModel::OnnxModel(std::filesystem::path const& runtime_library_path,
         }
         if (name != nullptr) {
             info.name = name;
-            api->AllocatorFree(allocator, name);
+            impl_->check(api->AllocatorFree(allocator, name), "AllocatorFree");
         }
 
         OrtTypeInfo* raw_type_info = nullptr;
@@ -311,20 +311,37 @@ OnnxModel::OnnxModel(std::filesystem::path const& runtime_library_path,
 
 OnnxModel::~OnnxModel() = default;
 OnnxModel::OnnxModel(OnnxModel&& other) noexcept = default;
-auto OnnxModel::operator=(OnnxModel&& other) noexcept -> OnnxModel& = default;
+auto OnnxModel::operator=(OnnxModel&& other) noexcept -> OnnxModel&
+{
+    if (this != &other) {
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
 
 auto OnnxModel::runtime_version() const -> std::string
 {
+    if (impl_ == nullptr) {
+        return {};
+    }
     return impl_->runtime_version;
 }
 
 auto OnnxModel::input_info() const noexcept -> OnnxTensorInfo const&
 {
+    static OnnxTensorInfo const kEmptyInfo;
+    if (impl_ == nullptr) {
+        return kEmptyInfo;
+    }
     return impl_->input_info;
 }
 
 auto OnnxModel::output_info() const noexcept -> OnnxTensorInfo const&
 {
+    static OnnxTensorInfo const kEmptyInfo;
+    if (impl_ == nullptr) {
+        return kEmptyInfo;
+    }
     return impl_->output_info;
 }
 

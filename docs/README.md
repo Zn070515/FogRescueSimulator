@@ -42,6 +42,7 @@
 - [`reports/2026-12-14-w3-dynamic-algorithm.md`](reports/2026-12-14-w3-dynamic-algorithm.md) — 外部算法动态库加载与热重载验证
 - [`reports/2026-12-14-w5-onnx-model-slice.md`](reports/2026-12-14-w5-onnx-model-slice.md) — ONNX Runtime 动态加载与首版真实模型推理切片验证
 - [`reports/2026-12-14-w5-model-profile-inference.md`](reports/2026-12-14-w5-model-profile-inference.md) — ModelProfile、图像预处理与分类模型推理适配验证
+- [`reports/2026-12-14-cpp-memory-safety-review.md`](reports/2026-12-14-cpp-memory-safety-review.md) — C++ 内存安全（野指针/泄漏/UB/资源释放）审查与 Sanitizer 结果
 
 ## 基线与配置
 

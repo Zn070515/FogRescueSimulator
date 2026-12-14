@@ -142,6 +142,10 @@ int main()
     if (output_moved.size() == 4) {
         FOGRE_CHECK(near_float(output_moved[0], 11.0f));
     }
+    // Moved-from object accessors are safe and expose empty metadata.
+    FOGRE_CHECK(model.runtime_version().empty());
+    FOGRE_CHECK(model.input_info().shape.empty());
+    FOGRE_CHECK(model.output_info().shape.empty());
 
     return fogrescue::test::summary("test_onnx_model");
 }
