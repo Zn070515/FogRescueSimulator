@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "algorithm_workspace.hpp"
 #include "fogrescue/core/render_model.hpp"
 #include "fogrescue/render/renderer.hpp"
 #include "model_workspace.hpp"
@@ -39,6 +40,9 @@ using fogrescue::core::ObservationSource;
 using fogrescue::core::TimeNs;
 using fogrescue::core::ViewKind;
 using fogrescue::render::RenderedImage;
+using fogrescue::workbench_ui::AlgorithmWorkspace;
+using fogrescue::workbench_ui::AlgorithmWorkspaceConfig;
+using fogrescue::workbench_ui::AlgorithmWorkspaceState;
 using fogrescue::workbench_ui::draw_button;
 using fogrescue::workbench_ui::draw_detections;
 using fogrescue::workbench_ui::draw_image_fit;
@@ -110,6 +114,7 @@ struct CliOptions
     std::filesystem::path ort_library_path;
     std::filesystem::path litert_library_path;
     std::string page = "main";
+    std::filesystem::path algorithm_plugin_path;
 };
 
 struct TimelineEntry
@@ -163,6 +168,10 @@ struct UiState
     std::uint64_t model_preview_generation = 0;
     std::uint64_t model_auto_frame_id = 0;
     std::uint64_t model_auto_generation = 0;
+
+    bool algorithm_auto_run = false;
+    std::uint64_t algorithm_auto_frame_id = 0;
+    std::uint64_t algorithm_auto_generation = 0;
 };
 
 struct UiActions
@@ -178,9 +187,14 @@ struct UiActions
     std::string param_name;
     double param_value = 0.0;
     bool toggle_page = false;
+    bool algorithm_toggle_page = false;
+    bool go_main = false;
     bool model_run = false;
     bool model_reload = false;
     bool model_toggle_auto = false;
+    bool algorithm_run = false;
+    bool algorithm_reload = false;
+    bool algorithm_toggle_auto = false;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -269,9 +283,10 @@ CliOptions parse_args(int argc, char** argv)
             "[--seed=N] [--obs-delay-ms=F] [--obs-jitter-ms=F] [--cmd-delay-ms=F] "
             "[--cmd-jitter-ms=F] [--speed-sigma=F] [--steer-sigma=F] [--window=WxH] "
             "[--font=path] [--auto-steps=N] [--auto-param=name=value]... [--auto-reset] "
-            "[--tab=0..4] [--page=main|model] [--screenshot=path] [--hidden] "
+            "[--tab=0..4] [--page=main|model|algorithm] [--screenshot=path] [--hidden] "
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
-            "[--ort-library=path] [--litert-library=path]");
+            "[--ort-library=path] [--litert-library=path] "
+            "[--algorithm-plugin=path]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -327,9 +342,11 @@ CliOptions parse_args(int argc, char** argv)
             options.litert_library_path = arg.substr(17U);
         } else if (arg.rfind("--page=", 0) == 0) {
             options.page = arg.substr(7U);
-            if (options.page != "main" && options.page != "model") {
-                throw std::invalid_argument("--page must be main or model");
+            if (options.page != "main" && options.page != "model" && options.page != "algorithm") {
+                throw std::invalid_argument("--page must be main, model or algorithm");
             }
+        } else if (arg.rfind("--algorithm-plugin=", 0) == 0) {
+            options.algorithm_plugin_path = arg.substr(19U);
         } else if (arg.rfind("--", 0) == 0) {
             throw std::invalid_argument("unknown option: " + arg);
         } else {
@@ -506,6 +523,14 @@ auto build_model_config(CliOptions const& options) -> ModelWorkspaceConfig
                                  !options.model_profile_path.empty() ||
                                  !options.model_path.empty() || !options.ort_library_path.empty() ||
                                  !options.litert_library_path.empty();
+    return config;
+}
+
+auto build_algorithm_config(CliOptions const& options) -> AlgorithmWorkspaceConfig
+{
+    AlgorithmWorkspaceConfig config;
+    config.plugin_path = options.algorithm_plugin_path;
+    config.supplied_any_option = !options.algorithm_plugin_path.empty();
     return config;
 }
 
@@ -1064,28 +1089,31 @@ void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, R
         x += width + gap;
         return r;
     };
-    if (draw_button(font, next_button(56.0f), state.running ? "Pause" : "Run", state.running, true,
+    if (draw_button(font, next_button(52.0f), state.running ? "Pause" : "Run", state.running, true,
                     interactive, kColorGreen)) {
         actions.toggle_run = true;
     }
-    if (draw_button(font, next_button(44.0f), "Step", false, true, interactive, kColorAccent)) {
+    if (draw_button(font, next_button(38.0f), "Step", false, true, interactive, kColorAccent)) {
         actions.step = true;
     }
-    if (draw_button(font, next_button(48.0f), "Reset", false, true, interactive, kColorRed)) {
+    if (draw_button(font, next_button(42.0f), "Reset", false, true, interactive, kColorRed)) {
         actions.reset = true;
     }
-    if (draw_button(font, next_button(70.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
+    if (draw_button(font, next_button(62.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
                     false, true, interactive, kColorPurple)) {
         actions.cycle_speed = true;
     }
-    if (draw_button(font, next_button(70.0f), "Save JSON", false, true, interactive)) {
+    if (draw_button(font, next_button(48.0f), "JSON", false, true, interactive)) {
         actions.save_json = true;
     }
-    if (draw_button(font, next_button(66.0f), "Save CSV", false, true, interactive)) {
+    if (draw_button(font, next_button(44.0f), "CSV", false, true, interactive)) {
         actions.save_csv = true;
     }
-    if (draw_button(font, next_button(58.0f), "Model", false, true, interactive, kColorOrange)) {
+    if (draw_button(font, next_button(52.0f), "Model", false, true, interactive, kColorOrange)) {
         actions.toggle_page = true;
+    }
+    if (draw_button(font, next_button(48.0f), "Algo", false, true, interactive, kColorOrange)) {
+        actions.algorithm_toggle_page = true;
     }
 
     const auto config = session.algorithm_config();
@@ -1133,7 +1161,7 @@ void draw_model_controls_panel(Font font, ModelWorkspace const* workspace, UiSta
         return r;
     };
     if (draw_button(font, next_button(62.0f), "Main", false, true, interactive, kColorAccent)) {
-        actions.toggle_page = true;
+        actions.go_main = true;
     }
     if (draw_button(font, next_button(76.0f), "Reload", false, true, interactive, kColorYellow)) {
         actions.model_reload = true;
@@ -1445,6 +1473,275 @@ void draw_model_result_panel(Font font, WorkbenchSession& session, ModelWorkspac
     EndScissorMode();
 }
 
+void draw_algorithm_controls_panel(Font font, AlgorithmWorkspace const* workspace, UiState& state,
+                                   RectF rect, bool interactive, UiActions& actions)
+{
+    RectF const content = draw_panel(font, rect, "ALGORITHM WORKSPACE (C ABI v1)");
+    float x = content.x;
+    const float y = content.y;
+    const float h = 26.0f;
+    auto next_button = [&](float width) -> RectF {
+        RectF r{x, y, width, h};
+        x += width + 5.0f;
+        return r;
+    };
+    if (draw_button(font, next_button(62.0f), "Main", false, true, interactive, kColorAccent)) {
+        actions.go_main = true;
+    }
+    if (draw_button(font, next_button(76.0f), "Reload", false, true, interactive, kColorYellow)) {
+        actions.algorithm_reload = true;
+    }
+    const bool ready = workspace != nullptr && workspace->state().status == "ready";
+    if (draw_button(font, next_button(56.0f), "Run", false, ready, interactive, kColorGreen)) {
+        actions.algorithm_run = true;
+    }
+    if (draw_button(font, next_button(96.0f), state.algorithm_auto_run ? "Auto: ON" : "Auto: OFF",
+                    state.algorithm_auto_run, true, interactive, kColorPurple)) {
+        actions.algorithm_toggle_auto = true;
+    }
+    draw_text(font,
+              trim_to_width(font,
+                            "F7 Run | F8 Reload | A Main/Algorithm | inspection only; runtime "
+                            "algorithm remains DemoVisionAlgorithm",
+                            11.0f, content.w),
+              content.x, content.y + 32.0f, 11.0f, kColorMuted);
+}
+
+void draw_algorithm_source_panel(Font font, WorkbenchSession& session,
+                                 AlgorithmWorkspace const* workspace, TextureSlot const& obs_tex,
+                                 RectF rect)
+{
+    RectF const content =
+        draw_panel(font, rect, "ALGORITHM INPUT FRAME (latest delivered observation)");
+    const auto observation = session.latest_delivered_observation();
+    if (!observation.has_value()) {
+        draw_text(font, "waiting for delivered observation...", content.x + 6.0f, content.y + 6.0f,
+                  14.0f, kColorMuted);
+        return;
+    }
+    const Frame& frame = observation->frame;
+    const float info_h = 20.0f;
+    const RectF image_area{content.x, content.y, content.w, std::max(40.0f, content.h - info_h)};
+    const ImagePlacement placement = draw_image_fit(
+        obs_tex.texture(), obs_tex.width(), obs_tex.height(), image_area, Color{8, 10, 14, 255});
+    const AlgorithmWorkspaceState* algo_state =
+        workspace != nullptr ? &workspace->state() : nullptr;
+    bool matched = false;
+    bool stale = false;
+    if (algo_state != nullptr && algo_state->has_result) {
+        matched = algo_state->result_frame_id == frame.frame_id() &&
+                  algo_state->result_generation == frame.session_generation();
+        stale = !matched;
+        if (matched) {
+            draw_detections(font, placement, frame.width(), frame.height(), algo_state->detections,
+                            12.0f);
+        }
+    }
+    const std::string info =
+        fmt("frame #%llu gen %llu | %s | %dx%d", static_cast<unsigned long long>(frame.frame_id()),
+            static_cast<unsigned long long>(frame.session_generation()),
+            source_name(frame.source()), frame.width(), frame.height());
+    draw_text(font, trim_to_width(font, info, 12.0f, content.w), content.x,
+              image_area.bottom() + 3.0f, 12.0f, kColorAccent);
+    if (placement.valid) {
+        std::string status;
+        Color status_color = kColorMuted;
+        if (matched) {
+            status = "overlay: plugin DebugOutput detections matched to this frame";
+            status_color = kColorGreen;
+        } else if (stale && algo_state != nullptr) {
+            status = fmt("stale: plugin result bound to frame #%llu gen %llu (not overlaid)",
+                         static_cast<unsigned long long>(algo_state->result_frame_id),
+                         static_cast<unsigned long long>(algo_state->result_generation));
+            status_color = kColorYellow;
+        } else {
+            status = "no matching plugin result for this frame";
+        }
+        const float strip_h = 22.0f;
+        DrawRectangleRec(Rectangle{placement.image_rect.x, placement.image_rect.bottom() - strip_h,
+                                   placement.image_rect.w, strip_h},
+                         Color{10, 13, 18, 215});
+        draw_text(font, trim_to_width(font, status, 12.0f, placement.image_rect.w - 10.0f),
+                  placement.image_rect.x + 5.0f, placement.image_rect.bottom() - strip_h + 5.0f,
+                  12.0f, status_color);
+    }
+}
+
+void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "ALGORITHM INFO / STATUS");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    const AlgorithmWorkspaceState* algo_state =
+        workspace != nullptr ? &workspace->state() : nullptr;
+    float y = content.y;
+    const float line_h = 16.0f;
+    auto draw_line = [&](std::string const& text, Color color = kColorText, float size = 13.0f) {
+        if (y + size + 1.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, size, content.w), content.x, y, size, color);
+        y += line_h;
+    };
+    auto draw_wrapped = [&](std::string const& text, Color color, float size = 12.0f) {
+        for (auto const& line_text : wrap_text(font, text, size, content.w)) {
+            if (y + size + 1.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x, y, size, color);
+            y += size + 3.0f;
+        }
+    };
+    if (algo_state == nullptr) {
+        draw_line("algorithm workspace unavailable", kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    if (algo_state->status == "ready") {
+        draw_line("STATUS: READY  (C ABI v1 plugin loaded)", kColorGreen);
+    } else if (algo_state->status == "error") {
+        draw_line("STATUS: ERROR  (plugin not runnable)", kColorRed);
+    } else {
+        draw_line("STATUS: NOT CONFIGURED", kColorYellow);
+    }
+    draw_line("inspection only; runtime algorithm remains DemoVisionAlgorithm", kColorMuted, 11.0f);
+    draw_line("ABI: C ABI v1 (fogre_algorithm_get_ops_v1)");
+    if (algo_state->configured) {
+        draw_line(fmt("plugin: %s",
+                      algo_state->plugin_file.empty() ? "-" : algo_state->plugin_file.c_str()),
+                  kColorMuted);
+        draw_line(fmt("reloads=%llu attempts=%llu successes=%llu",
+                      static_cast<unsigned long long>(algo_state->reload_count),
+                      static_cast<unsigned long long>(algo_state->attempt_count),
+                      static_cast<unsigned long long>(algo_state->success_count)),
+                  kColorMuted, 12.0f);
+        if (!algo_state->reload_error.empty()) {
+            y += 2.0f;
+            draw_wrapped("RELOAD: " + algo_state->reload_error, kColorYellow, 12.0f);
+        }
+    }
+    if (!algo_state->error_message.empty()) {
+        y += 2.0f;
+        draw_wrapped("LOAD ERROR: " + algo_state->error_message, kColorRed, 12.0f);
+    }
+    if (algo_state->status == "not_configured") {
+        draw_wrapped("No algorithm plugin configured. Pass --algorithm-plugin=<shared-library>.",
+                     kColorMuted, 12.0f);
+    }
+    EndScissorMode();
+}
+
+void draw_algorithm_result_panel(Font font, WorkbenchSession& session,
+                                 AlgorithmWorkspace const* workspace, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "PLUGIN RESULT (COMMAND / DEBUG OUTPUT)");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    const AlgorithmWorkspaceState* algo_state =
+        workspace != nullptr ? &workspace->state() : nullptr;
+    float y = content.y;
+    auto draw_line = [&](std::string const& text, Color color = kColorText, float size = 13.0f) {
+        if (y + size + 1.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, size, content.w), content.x, y, size, color);
+        y += size + 4.0f;
+    };
+    auto draw_wrapped = [&](std::string const& text, Color color, float size = 12.0f) {
+        for (auto const& line_text : wrap_text(font, text, size, content.w)) {
+            if (y + size + 1.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x, y, size, color);
+            y += size + 3.0f;
+        }
+    };
+    if (algo_state == nullptr) {
+        draw_line("algorithm workspace unavailable", kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    if (!algo_state->run_error.empty()) {
+        draw_wrapped("RUN ERROR: " + algo_state->run_error, kColorRed, 12.0f);
+        y += 2.0f;
+    }
+    if (!algo_state->has_result) {
+        if (algo_state->status == "error") {
+            draw_line("plugin load failed; no plugin result available", kColorRed);
+        } else if (algo_state->status == "not_configured") {
+            draw_line("no algorithm plugin configured", kColorMuted);
+        } else if (algo_state->run_error.empty()) {
+            draw_line("no successful plugin run yet (press Run / F7)", kColorMuted);
+        }
+        EndScissorMode();
+        return;
+    }
+    const auto observation = session.latest_delivered_observation();
+    const bool stale = workspace->is_result_stale(
+        observation.has_value(), observation.has_value() ? observation->frame_id : 0U,
+        observation.has_value() ? observation->session_generation : 0U);
+    draw_line(fmt("result frame #%llu gen %llu | wall %.3f ms (PC) | stale=%s",
+                  static_cast<unsigned long long>(algo_state->result_frame_id),
+                  static_cast<unsigned long long>(algo_state->result_generation),
+                  algo_state->wall_ms, stale ? "YES" : "NO"),
+              stale ? kColorYellow : kColorGreen);
+    if (algo_state->has_command) {
+        draw_line(fmt("command: speed=%.4f m/s  steering_kind=%s  value=%.5f",
+                      algo_state->command_speed_mps, algo_state->steering_kind.c_str(),
+                      algo_state->command_steering_value),
+                  kColorAccent);
+    } else {
+        draw_line("command: none", kColorMuted);
+    }
+    if (!algo_state->texts.empty()) {
+        draw_line(fmt("debug texts (%zu):", algo_state->texts.size()), kColorAccent, 12.0f);
+        for (auto const& text : algo_state->texts) {
+            draw_wrapped("- " + text, kColorText, 12.0f);
+        }
+    }
+    if (!algo_state->detections.empty()) {
+        draw_line(fmt("detections (%zu):", algo_state->detections.size()), kColorAccent, 12.0f);
+        for (auto const& detection : algo_state->detections) {
+            draw_line(fmt("box %s conf=%.3f (%.1f,%.1f %.1fx%.1f)", detection.label.c_str(),
+                          detection.confidence, detection.x_px, detection.y_px, detection.width_px,
+                          detection.height_px),
+                      kColorGreen, 12.0f);
+        }
+    }
+    EndScissorMode();
+}
+
+void draw_algorithm_page(Font font, WorkbenchSession& session, AlgorithmWorkspace const* workspace,
+                         UiState& state, TextureSlot const& obs_tex, float width, float height,
+                         float top_h, float bottom_h, float margin, bool interactive,
+                         UiActions& actions)
+{
+    const float content_y = top_h + margin;
+    const float content_h = height - top_h - bottom_h - margin * 2.0f;
+    const float usable_w = width - margin * 3.0f;
+    const float left_w = usable_w * 0.62f;
+    const float right_w_col = usable_w - left_w;
+    const float left_x = margin;
+    const float right_x = margin * 2.0f + left_w;
+    if (content_h < 120.0f || usable_w < 320.0f) {
+        draw_text(font, "window too small", margin, content_y, 14.0f, kColorRed);
+        return;
+    }
+    draw_algorithm_source_panel(font, session, workspace, obs_tex,
+                                RectF{left_x, content_y, left_w, content_h});
+    const float controls_h = 86.0f;
+    const float info_h = content_h * 0.36f;
+    const float result_h = std::max(70.0f, content_h - controls_h - info_h - margin * 2.0f);
+    float ry = content_y;
+    draw_algorithm_controls_panel(
+        font, workspace, state, RectF{right_x, ry, right_w_col, controls_h}, interactive, actions);
+    ry += controls_h + margin;
+    draw_algorithm_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
+    ry += info_h + margin;
+    draw_algorithm_result_panel(font, session, workspace,
+                                RectF{right_x, ry, right_w_col, result_h});
+}
+
 void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
                      UiState& state, TextureSlot const& obs_tex, TextureSlot const& preview_tex,
                      float width, float height, float top_h, float bottom_h, float margin,
@@ -1484,7 +1781,8 @@ void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const*
 void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, UiState& state,
                     TextureSlot const& view_tex, TextureSlot const& obs_tex,
                     TextureSlot const& model_preview_tex, ModelWorkspace const* model_workspace,
-                    int width, int height, bool interactive, UiActions& actions)
+                    AlgorithmWorkspace const* algorithm_workspace, int width, int height,
+                    bool interactive, UiActions& actions)
 {
     const Font font = font_handle.get();
     const float top_h = 46.0f;
@@ -1543,6 +1841,10 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         draw_model_page(font, session, model_workspace, state, obs_tex, model_preview_tex,
                         static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
                         margin, interactive, actions);
+    } else if (state.page == 2) {
+        draw_algorithm_page(font, session, algorithm_workspace, state, obs_tex,
+                            static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
+                            margin, interactive, actions);
     } else {
         const float left_top_h = content_h * 0.58f;
         const float lower_y = content_y + left_top_h + margin;
@@ -1582,8 +1884,10 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
               13.0f, state.status_error ? kColorRed : kColorText);
     const std::string hint =
         state.page == 1 ? "M Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
-                        : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  "
-                          "Esc Quit";
+        : state.page == 2
+            ? "A Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
+            : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  A Algo  "
+              "Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
     draw_text(font, hint, static_cast<float>(width) - hint_w - margin,
               static_cast<float>(height) - bottom_h + 8.0f, 12.0f, kColorMuted);
@@ -1607,7 +1911,8 @@ auto save_experiments(WorkbenchSession& session, CliOptions const& options, bool
 }
 
 void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& actions,
-                   CliOptions const& options, ModelWorkspace* model_workspace)
+                   CliOptions const& options, ModelWorkspace* model_workspace,
+                   AlgorithmWorkspace* algorithm_workspace)
 {
     if (actions.select_tab >= 0 && actions.select_tab < kTabCount &&
         actions.select_tab != state.active_tab) {
@@ -1618,14 +1923,76 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         state.status_message = fmt("View: %s", kTabNames[state.active_tab]);
         state.status_error = false;
     }
+    if (actions.go_main) {
+        state.page = 0;
+        state.direct_rendered = false;
+        state.force_direct_render = true;
+        state.status_message = "Main workspace";
+        state.status_error = false;
+    }
     if (actions.toggle_page) {
-        state.page = state.page == 0 ? 1 : 0;
+        state.page = state.page == 1 ? 0 : 1;
         if (state.page == 0) {
             state.direct_rendered = false;
             state.force_direct_render = true;
         }
         state.status_message =
             state.page == 1 ? "Model workspace (inspection only)" : "Main workspace";
+        state.status_error = false;
+    }
+    if (actions.algorithm_toggle_page) {
+        state.page = state.page == 2 ? 0 : 2;
+        if (state.page == 0) {
+            state.direct_rendered = false;
+            state.force_direct_render = true;
+        }
+        state.status_message =
+            state.page == 2 ? "Algorithm workspace (inspection only)" : "Main workspace";
+        state.status_error = false;
+    }
+    if (actions.algorithm_reload && algorithm_workspace != nullptr) {
+        (void)algorithm_workspace->reload();
+        const auto& algo_state = algorithm_workspace->state();
+        if (algo_state.status == "ready") {
+            if (!algo_state.reload_error.empty()) {
+                state.status_message = "Algorithm reload failed: " + algo_state.reload_error;
+                state.status_error = true;
+            } else {
+                state.status_message =
+                    fmt("Algorithm plugin refreshed: %s", algo_state.plugin_file.c_str());
+                state.status_error = false;
+            }
+        } else if (algo_state.status == "not_configured") {
+            state.status_message = "Algorithm plugin not configured";
+            state.status_error = false;
+        } else {
+            state.status_message = "Algorithm load error: " + algo_state.error_message;
+            state.status_error = true;
+        }
+    }
+    if (actions.algorithm_run && algorithm_workspace != nullptr) {
+        const auto observation = session.latest_delivered_observation();
+        if (!observation.has_value()) {
+            state.status_message = "Algorithm run failed: no delivered observation frame yet";
+            state.status_error = true;
+        } else {
+            const bool success = algorithm_workspace->run_on_frame(observation->frame);
+            if (success) {
+                state.status_message = fmt("Algorithm plugin frame #%llu: %.3f ms (PC)",
+                                           static_cast<unsigned long long>(observation->frame_id),
+                                           algorithm_workspace->state().wall_ms);
+                state.status_error = false;
+            } else {
+                state.status_message =
+                    "Algorithm run error: " + algorithm_workspace->state().run_error;
+                state.status_error = true;
+            }
+        }
+    }
+    if (actions.algorithm_toggle_auto) {
+        state.algorithm_auto_run = !state.algorithm_auto_run;
+        state.status_message =
+            state.algorithm_auto_run ? "Algorithm Auto-run enabled" : "Algorithm Auto-run disabled";
         state.status_error = false;
     }
     if (actions.model_reload && model_workspace != nullptr) {
@@ -1767,12 +2134,13 @@ auto build_session_config(CliOptions const& options,
 
 auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& fonts,
                    TextureSlot& view_tex, TextureSlot& obs_tex, TextureSlot& model_preview_tex,
-                   ModelWorkspace& model_workspace, CliOptions const& options) -> int
+                   ModelWorkspace& model_workspace, AlgorithmWorkspace& algorithm_workspace,
+                   CliOptions const& options) -> int
 {
     session.set_paused(false);
     state.running = false;
     state.active_tab = options.initial_tab;
-    state.page = options.page == "model" ? 1 : 0;
+    state.page = options.page == "model" ? 1 : (options.page == "algorithm" ? 2 : 0);
     const int param_step = options.auto_steps > 0 ? options.auto_steps / 2 : 0;
     for (int step = 0; step < options.auto_steps; ++step) {
         if (step == param_step) {
@@ -1804,6 +2172,13 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
         if (model_workspace.state().status == "ready" && observation.has_value()) {
             (void)model_workspace.run_on_frame(observation->frame);
         }
+    } else if (state.page == 2) {
+        // Exercise hot reload, then run the plugin on the latest delivered frame.
+        (void)algorithm_workspace.reload();
+        const auto observation = session.latest_delivered_observation();
+        if (algorithm_workspace.state().status == "ready" && observation.has_value()) {
+            (void)algorithm_workspace.run_on_frame(observation->frame);
+        }
     }
     update_model_preview_texture(&model_workspace, state, model_preview_tex);
 
@@ -1818,7 +2193,7 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     BeginTextureMode(target);
     ClearBackground(kColorBackground);
     draw_workbench(fonts, session, state, view_tex, obs_tex, model_preview_tex, &model_workspace,
-                   width, height, false, actions);
+                   &algorithm_workspace, width, height, false, actions);
     EndTextureMode();
 
     Image image = LoadImageFromTexture(target.texture);
@@ -1863,16 +2238,22 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
         }
         {
             const auto latest_observation = session.latest_delivered_observation();
+            const bool has_latest = latest_observation.has_value();
+            const std::uint64_t latest_frame_id = has_latest ? latest_observation->frame_id : 0U;
+            const std::uint64_t latest_generation =
+                has_latest ? latest_observation->session_generation : 0U;
             std::ofstream model_file(options.out_dir / "model_state.json");
-            model_file << model_workspace.state_json(
-                              latest_observation.has_value(),
-                              latest_observation.has_value() ? latest_observation->frame_id : 0U,
-                              latest_observation.has_value()
-                                  ? latest_observation->session_generation
-                                  : 0U)
+            model_file << model_workspace.state_json(has_latest, latest_frame_id, latest_generation)
                        << '\n';
             if (!model_file) {
                 throw std::runtime_error("failed to write model_state.json");
+            }
+            std::ofstream algorithm_file(options.out_dir / "algorithm_state.json");
+            algorithm_file << algorithm_workspace.state_json(has_latest, latest_frame_id,
+                                                             latest_generation)
+                           << '\n';
+            if (!algorithm_file) {
+                throw std::runtime_error("failed to write algorithm_state.json");
             }
         }
         const std::string save_error = save_experiments(session, options, true, true);
@@ -1894,6 +2275,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
               << " state_json=" << (options.out_dir / "workbench_state.json").string()
               << " model_state=" << (options.out_dir / "model_state.json").string()
               << " model_status=" << model_workspace.state().status
+              << " algorithm_state=" << (options.out_dir / "algorithm_state.json").string()
+              << " algorithm_status=" << algorithm_workspace.state().status
               << " calibrated=0 optics_calibrated=0\n";
     return 0;
 }
@@ -1968,14 +2351,18 @@ int main(int argc, char** argv)
         return 1;
     }
     std::unique_ptr<ModelWorkspace> model_workspace;
+    std::unique_ptr<AlgorithmWorkspace> algorithm_workspace;
     try {
         model_workspace = std::make_unique<ModelWorkspace>(build_model_config(options));
+        algorithm_workspace = std::make_unique<AlgorithmWorkspace>(build_algorithm_config(options));
     } catch (std::exception const& error) {
-        std::cerr << "model workspace init error: " << error.what() << '\n';
+        std::cerr << "workspace init error: " << error.what() << '\n';
         view_tex.clear();
         obs_tex.clear();
         model_preview_tex.clear();
         fonts.unload();
+        algorithm_workspace.reset();
+        model_workspace.reset();
         session.reset();
         CloseWindow();
         return 1;
@@ -1983,14 +2370,14 @@ int main(int argc, char** argv)
 
     UiState state;
     state.active_tab = options.initial_tab;
-    state.page = options.page == "model" ? 1 : 0;
+    state.page = options.page == "model" ? 1 : (options.page == "algorithm" ? 2 : 0);
     state.running = false;
     session->set_paused(true);
 
     int exit_code = 0;
     if (auto_mode) {
         exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex,
-                                  *model_workspace, options);
+                                  *model_workspace, *algorithm_workspace, options);
     } else {
         auto last_wall = std::chrono::steady_clock::now();
         while (!WindowShouldClose()) {
@@ -2041,13 +2428,25 @@ int main(int argc, char** argv)
             if (IsKeyPressed(KEY_M)) {
                 actions.toggle_page = true;
             }
+            if (IsKeyPressed(KEY_A)) {
+                actions.algorithm_toggle_page = true;
+            }
             if (IsKeyPressed(KEY_F7)) {
-                actions.model_run = true;
+                if (state.page == 2) {
+                    actions.algorithm_run = true;
+                } else {
+                    actions.model_run = true;
+                }
             }
             if (IsKeyPressed(KEY_F8)) {
-                actions.model_reload = true;
+                if (state.page == 2) {
+                    actions.algorithm_reload = true;
+                } else {
+                    actions.model_reload = true;
+                }
             }
-            apply_actions(*session, state, actions, options, model_workspace.get());
+            apply_actions(*session, state, actions, options, model_workspace.get(),
+                          algorithm_workspace.get());
 
             if (state.running && !session->is_paused()) {
                 const double step_seconds =
@@ -2083,6 +2482,21 @@ int main(int argc, char** argv)
                     }
                 }
             }
+            if (state.page == 2 && state.algorithm_auto_run &&
+                algorithm_workspace->state().status == "ready") {
+                const auto observation = session->latest_delivered_observation();
+                if (observation.has_value() &&
+                    (observation->frame_id != state.algorithm_auto_frame_id ||
+                     observation->session_generation != state.algorithm_auto_generation)) {
+                    state.algorithm_auto_frame_id = observation->frame_id;
+                    state.algorithm_auto_generation = observation->session_generation;
+                    if (!algorithm_workspace->run_on_frame(observation->frame)) {
+                        state.status_message =
+                            "Algorithm auto-run error: " + algorithm_workspace->state().run_error;
+                        state.status_error = true;
+                    }
+                }
+            }
 
             update_timeline(*session, state);
             const double now_seconds =
@@ -2097,9 +2511,11 @@ int main(int argc, char** argv)
             BeginDrawing();
             ClearBackground(kColorBackground);
             draw_workbench(fonts, *session, state, view_tex, obs_tex, model_preview_tex,
-                           model_workspace.get(), screen_w, screen_h, true, mouse_actions);
+                           model_workspace.get(), algorithm_workspace.get(), screen_w, screen_h,
+                           true, mouse_actions);
             EndDrawing();
-            apply_actions(*session, state, mouse_actions, options, model_workspace.get());
+            apply_actions(*session, state, mouse_actions, options, model_workspace.get(),
+                          algorithm_workspace.get());
         }
     }
 
@@ -2107,6 +2523,7 @@ int main(int argc, char** argv)
     obs_tex.clear();
     model_preview_tex.clear();
     fonts.unload();
+    algorithm_workspace.reset();
     model_workspace.reset();
     session.reset();
     CloseWindow();
