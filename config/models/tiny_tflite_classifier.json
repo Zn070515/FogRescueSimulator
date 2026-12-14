@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "tiny_tflite_classifier",
+  "task": "classification",
+  "input_name": "*",
+  "output_name": "*",
+  "input_shape": [1, 8, 8, 3],
+  "layout": "nhwc",
+  "color_order": "rgb",
+  "resize": "nearest",
+  "normalize": {
+    "scale": 0.00392156862745098,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  },
+  "labels": ["blue", "red"],
+  "confidence_threshold": 0.5
+}

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,10 +45,16 @@ class OnnxModelAlgorithm : public fogrescue::core::IAlgorithm
     auto profile() const noexcept -> fogrescue::core::ModelProfile const&;
     auto runtime_version() const -> std::string;
 
+    /// Details of the most recent successful classification step (label,
+    /// confidence and real softmax probabilities). Cleared on reset, empty
+    /// frame or error; never populated from fabricated data.
+    auto last_classification() const noexcept -> std::optional<ClassificationOutput> const&;
+
    private:
     fogrescue::core::ModelProfile profile_;
     fogrescue::core::OnnxModel model_;
     std::uint64_t frames_processed_ = 0;
+    std::optional<ClassificationOutput> last_classification_;
 };
 
 }  // namespace fogrescue::algorithms

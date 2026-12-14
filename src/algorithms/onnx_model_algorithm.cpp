@@ -75,6 +75,7 @@ auto OnnxModelAlgorithm::on_init() -> AlgorithmStatus
 auto OnnxModelAlgorithm::on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult
 {
     AlgorithmResult result;
+    last_classification_.reset();
     if (!observation.frame) {
         result.debug.texts.push_back("no_frame");
         return result;
@@ -103,6 +104,12 @@ auto OnnxModelAlgorithm::on_step(ObservationBundle const& observation, TimeNs) -
                       label.c_str(), confidence);
         result.debug.texts.push_back(text);
 
+        ClassificationOutput classification;
+        classification.label = label;
+        classification.confidence = confidence;
+        classification.probabilities = probabilities;
+        last_classification_ = std::move(classification);
+
         if (confidence >= profile_.confidence_threshold) {
             DebugDetection detection;
             detection.label = label;
@@ -124,6 +131,7 @@ auto OnnxModelAlgorithm::on_step(ObservationBundle const& observation, TimeNs) -
 auto OnnxModelAlgorithm::on_reset() -> void
 {
     frames_processed_ = 0;
+    last_classification_.reset();
 }
 
 auto OnnxModelAlgorithm::on_shutdown() -> void {}
@@ -141,6 +149,12 @@ auto OnnxModelAlgorithm::profile() const noexcept -> core::ModelProfile const&
 auto OnnxModelAlgorithm::runtime_version() const -> std::string
 {
     return model_.runtime_version();
+}
+
+auto OnnxModelAlgorithm::last_classification() const noexcept
+    -> std::optional<ClassificationOutput> const&
+{
+    return last_classification_;
 }
 
 }  // namespace fogrescue::algorithms

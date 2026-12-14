@@ -320,6 +320,21 @@ int main()
                     detection_profile.input_width() == 160);
     }
 
+    // Shipped TFLite tiny classifier fixture profile loads with wildcard tensor names.
+    {
+        const std::string path =
+            std::string(FOGRE_SOURCE_DIR) + "/config/models/tiny_tflite_classifier.json";
+        const ModelProfile tflite_profile = load_model_profile_from_file(path);
+        FOGRE_CHECK(tflite_profile.id == "tiny_tflite_classifier");
+        FOGRE_CHECK(tflite_profile.schema_version == 2);
+        FOGRE_CHECK(tflite_profile.task == fogrescue::core::ModelTask::kClassification);
+        FOGRE_CHECK(tflite_profile.input_name == "*");
+        FOGRE_CHECK(tflite_profile.output_name == "*");
+        FOGRE_CHECK(tflite_profile.labels.size() == 2);
+        FOGRE_CHECK(tflite_profile.input_height() == 8 && tflite_profile.input_width() == 8);
+        FOGRE_CHECK(tflite_profile.layout == fogrescue::core::TensorLayout::kNhwc);
+    }
+
     // Schema v2 classification with letterbox; strict validation failures.
     auto rejects_profile = [](std::string_view text) -> bool {
         try {

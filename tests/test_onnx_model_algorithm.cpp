@@ -180,6 +180,18 @@ int main()
         FOGRE_CHECK(det.height_px == 8.0);
     }
     FOGRE_CHECK(algorithm.frames_processed() == 1);
+    FOGRE_CHECK(algorithm.last_classification().has_value());
+    if (algorithm.last_classification().has_value()) {
+        const auto& classification = *algorithm.last_classification();
+        FOGRE_CHECK(classification.label == "blue");
+        FOGRE_CHECK_NEAR(classification.confidence, 1.0, 0.01);
+        FOGRE_CHECK(classification.probabilities.size() == 2);
+        if (classification.probabilities.size() == 2) {
+            FOGRE_CHECK_NEAR(classification.probabilities[0] + classification.probabilities[1], 1.0,
+                             1e-9);
+            FOGRE_CHECK_NEAR(classification.probabilities[0], classification.confidence, 1e-9);
+        }
+    }
 
     // Varying input (red frame) changes the real model output to "red".
     Frame red = make_solid_frame(8, 255, 0, 0, PixelFormat::kRgb8, 56);
@@ -190,6 +202,10 @@ int main()
     FOGRE_CHECK(red_result.debug.detections.size() == 1);
     if (red_result.debug.detections.size() == 1) {
         FOGRE_CHECK(red_result.debug.detections[0].label == "red");
+    }
+    FOGRE_CHECK(algorithm.last_classification().has_value());
+    if (algorithm.last_classification().has_value()) {
+        FOGRE_CHECK(algorithm.last_classification()->label == "red");
     }
 
     // BGR8 source channel order is converted according to the profile color_order.
@@ -220,10 +236,13 @@ int main()
         FOGRE_CHECK(empty_result.debug.detections.empty());
         FOGRE_CHECK(has_text_containing(empty_result.debug, "no_frame"));
         FOGRE_CHECK(fresh.frames_processed() == 0);
+        FOGRE_CHECK(!fresh.last_classification().has_value());
         (void)fresh.on_step(bundle_for(blue), 0);
         FOGRE_CHECK(fresh.frames_processed() == 1);
+        FOGRE_CHECK(fresh.last_classification().has_value());
         fresh.on_reset();
         FOGRE_CHECK(fresh.frames_processed() == 0);
+        FOGRE_CHECK(!fresh.last_classification().has_value());
         fresh.on_shutdown();
     }
 
