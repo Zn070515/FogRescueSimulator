@@ -26,3 +26,4 @@
 | [011](011-litert-tflite-backend.md) | LiteRT（TFLite）动态加载后端与复杂 INT8 模型推理 | Accepted | 2026-12-14 | vendored LiteRT v2.4.1 C API 头文件、`TfliteModel` 动态加载运行库与 mybike 5 类 YOLOv3 INT8 模型真实推理对照 |
 | [012](012-litert-arbitrary-legal-models.md) | 任意合法 TFLite 模型文件不得因形状/IO 形态被拒绝 | Accepted | 2026-12-14 | 放宽为任意输入输出数量/动态形状/类型元数据；编译/执行限制以 ready/readiness_error 表示；多 IO 动态夹具与 resize |
 | [013](013-workbench-core-experiment-log.md) | W4 无头工作台核心与实验记录/回放 | Accepted | 2026-12-14 | 运行/暂停/单步/参数变更事件、遥测、有界实验日志 JSON/CSV、严格加载与顺序重放、reset/generation 隔离 |
+| [014](014-model-profile-v2-detection-tflite-algorithm.md) | ModelProfile v2 检测/letterbox 与 TfliteModelAlgorithm | Accepted | 2026-12-14 | v2 检测 Profile、letterbox 映射、YOLO 网格解码/逐类 NMS、int8/float32 TFLite 算法适配与真实推理 |

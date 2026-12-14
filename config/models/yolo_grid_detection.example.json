@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "yolo_grid_5class_example",
+  "task": "detection",
+  "input_name": "serving_default_input_3:0",
+  "output_name": "StatefulPartitionedCall:0",
+  "input_shape": [1, 160, 160, 3],
+  "layout": "nhwc",
+  "color_order": "rgb",
+  "resize": "bilinear",
+  "normalize": {
+    "scale": 0.00392156862745098,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  },
+  "labels": ["baseball", "bear_brown", "bear_white", "sandbag_blue", "sandbag_red"],
+  "confidence_threshold": 0.25,
+  "letterbox": {
+    "enabled": true,
+    "pad_value": 114
+  },
+  "detection": {
+    "format": "yolo_grid",
+    "anchors": [[8, 9], [14, 16], [25, 26]],
+    "objectness_threshold": 0.25,
+    "nms_iou_threshold": 0.55,
+    "max_detections": 10,
+    "min_box_size_px": 2.0,
+    "filter_invalid_boxes": true
+  }
+}

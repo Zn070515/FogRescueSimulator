@@ -174,34 +174,52 @@ auto load_model_profile_from_json(std::string_view json_text) -> ModelProfile
     }
 
     const std::string root_path = "$";
-    require_allowed_keys(
-        root,
-        {"schema_version", "id", "task", "input_name", "output_name", "input_shape", "layout",
-         "color_order", "resize", "normalize", "labels", "confidence_threshold"},
-        root_path);
-
     auto const& schema_version = require_field(root, "schema_version", root_path);
     if (!schema_version.is_number_integer()) {
         throw error_at("$.schema_version", "expected integer");
     }
-    bool version_is_one = false;
+    std::uint64_t version = 0U;
     if (schema_version.is_number_unsigned()) {
-        version_is_one = schema_version.get<std::uint64_t>() == 1U;
+        version = schema_version.get<std::uint64_t>();
     } else {
-        version_is_one = schema_version.get<std::int64_t>() == 1;
+        const auto signed_version = schema_version.get<std::int64_t>();
+        if (signed_version < 0) {
+            throw error_at("$.schema_version", "unsupported schema_version (expected 1 or 2)");
+        }
+        version = static_cast<std::uint64_t>(signed_version);
     }
-    if (!version_is_one) {
-        throw error_at("$.schema_version", "unsupported schema_version (expected 1)");
+    if (version != 1U && version != 2U) {
+        throw error_at("$.schema_version", "unsupported schema_version (expected 1 or 2)");
+    }
+    const bool is_v2 = version == 2U;
+    if (is_v2) {
+        require_allowed_keys(root,
+                             {"schema_version", "id", "task", "input_name", "output_name",
+                              "input_shape", "layout", "color_order", "resize", "normalize",
+                              "labels", "confidence_threshold", "letterbox", "detection"},
+                             root_path);
+    } else {
+        require_allowed_keys(
+            root,
+            {"schema_version", "id", "task", "input_name", "output_name", "input_shape", "layout",
+             "color_order", "resize", "normalize", "labels", "confidence_threshold"},
+            root_path);
     }
 
     ModelProfile profile;
-    profile.schema_version = 1;
+    profile.schema_version = static_cast<int>(version);
     profile.id = require_string(root, "id", root_path);
     const std::string task = require_string(root, "task", root_path);
-    if (task != "classification") {
-        throw error_at("$.task", "unsupported task '" + task + "' (expected 'classification')");
+    if (task == "classification") {
+        profile.task = ModelTask::kClassification;
+    } else if (task == "detection") {
+        if (!is_v2) {
+            throw error_at("$.task", "detection task requires schema_version 2");
+        }
+        profile.task = ModelTask::kDetection;
+    } else {
+        throw error_at("$.task", "unsupported task '" + task + "'");
     }
-    profile.task = ModelTask::kClassification;
     profile.input_name = require_string(root, "input_name", root_path);
     profile.output_name = require_string(root, "output_name", root_path);
     profile.input_shape = parse_shape(root, root_path);
@@ -272,6 +290,123 @@ auto load_model_profile_from_json(std::string_view json_text) -> ModelProfile
         require_field(root, "confidence_threshold", root_path), "$.confidence_threshold");
     if (profile.confidence_threshold < 0.0 || profile.confidence_threshold > 1.0) {
         throw error_at("$.confidence_threshold", "must be in [0, 1]");
+    }
+
+    if (is_v2) {
+        auto const letterbox_it = root.find("letterbox");
+        if (letterbox_it != root.end()) {
+            const std::string letterbox_path = "$.letterbox";
+            require_allowed_keys(*letterbox_it, {"enabled", "pad_value"}, letterbox_path);
+            const Json& enabled_value = require_field(*letterbox_it, "enabled", letterbox_path);
+            if (!enabled_value.is_boolean()) {
+                throw error_at(letterbox_path + ".enabled", "expected boolean");
+            }
+            profile.letterbox.enabled = enabled_value.get<bool>();
+            const Json& pad_value = require_field(*letterbox_it, "pad_value", letterbox_path);
+            if (!pad_value.is_number_integer()) {
+                throw error_at(letterbox_path + ".pad_value", "expected integer");
+            }
+            const auto parsed_pad = pad_value.is_number_unsigned()
+                                        ? static_cast<std::int64_t>(pad_value.get<std::uint64_t>())
+                                        : pad_value.get<std::int64_t>();
+            if (pad_value.is_number_unsigned() && pad_value.get<std::uint64_t>() > 255U) {
+                throw error_at(letterbox_path + ".pad_value", "must be in [0, 255]");
+            }
+            if (parsed_pad < 0 || parsed_pad > 255) {
+                throw error_at(letterbox_path + ".pad_value", "must be in [0, 255]");
+            }
+            profile.letterbox.pad_value = static_cast<std::uint8_t>(parsed_pad);
+        }
+    }
+
+    const auto detection_it = root.find("detection");
+    if (profile.task == ModelTask::kDetection) {
+        if (detection_it == root.end()) {
+            throw error_at("$.detection", "missing field 'detection' for detection task");
+        }
+        const std::string detection_path = "$.detection";
+        require_allowed_keys(*detection_it,
+                             {"format", "anchors", "objectness_threshold", "nms_iou_threshold",
+                              "max_detections", "min_box_size_px", "filter_invalid_boxes"},
+                             detection_path);
+        const Json& format_value = require_field(*detection_it, "format", detection_path);
+        if (!format_value.is_string() || format_value.get<std::string>().empty()) {
+            throw error_at(detection_path + ".format", "expected non-empty string");
+        }
+        profile.detection.format = format_value.get<std::string>();
+        if (profile.detection.format != "yolo_grid") {
+            throw error_at(detection_path + ".format", "unsupported detection format '" +
+                                                           profile.detection.format +
+                                                           "' (expected 'yolo_grid')");
+        }
+
+        const Json& anchors_value = require_field(*detection_it, "anchors", detection_path);
+        if (!anchors_value.is_array() || anchors_value.empty() || anchors_value.size() > 64U) {
+            throw error_at(detection_path + ".anchors",
+                           "expected non-empty array of up to 64 anchor boxes");
+        }
+        for (std::size_t i = 0; i < anchors_value.size(); ++i) {
+            const std::string anchor_path = detection_path + ".anchors[" + std::to_string(i) + "]";
+            const Json& anchor = anchors_value[i];
+            if (!anchor.is_array() || anchor.size() != 2U) {
+                throw error_at(anchor_path, "expected array of 2 positive numbers");
+            }
+            AnchorBox box;
+            box.width = require_positive_number(anchor[0], anchor_path + "[0]");
+            box.height = require_positive_number(anchor[1], anchor_path + "[1]");
+            profile.detection.anchors.push_back(box);
+        }
+
+        const std::string objectness_path = detection_path + ".objectness_threshold";
+        profile.detection.objectness_threshold = require_number(
+            require_field(*detection_it, "objectness_threshold", detection_path), objectness_path);
+        if (profile.detection.objectness_threshold < 0.0 ||
+            profile.detection.objectness_threshold > 1.0) {
+            throw error_at(objectness_path, "must be in [0, 1]");
+        }
+        const std::string iou_path = detection_path + ".nms_iou_threshold";
+        profile.detection.nms_iou_threshold = require_number(
+            require_field(*detection_it, "nms_iou_threshold", detection_path), iou_path);
+        if (profile.detection.nms_iou_threshold < 0.0 ||
+            profile.detection.nms_iou_threshold > 1.0) {
+            throw error_at(iou_path, "must be in [0, 1]");
+        }
+
+        const Json& max_det_value = require_field(*detection_it, "max_detections", detection_path);
+        if (!max_det_value.is_number_integer()) {
+            throw error_at(detection_path + ".max_detections", "expected integer");
+        }
+        std::int64_t max_detections = 0;
+        if (max_det_value.is_number_unsigned()) {
+            if (max_det_value.get<std::uint64_t>() > 1024U) {
+                throw error_at(detection_path + ".max_detections", "must be in [1, 1024]");
+            }
+            max_detections = static_cast<std::int64_t>(max_det_value.get<std::uint64_t>());
+        } else {
+            max_detections = max_det_value.get<std::int64_t>();
+        }
+        if (max_detections < 1 || max_detections > 1024) {
+            throw error_at(detection_path + ".max_detections", "must be in [1, 1024]");
+        }
+        profile.detection.max_detections = static_cast<int>(max_detections);
+
+        auto const min_box_it = detection_it->find("min_box_size_px");
+        if (min_box_it != detection_it->end()) {
+            const double value = require_number(*min_box_it, detection_path + ".min_box_size_px");
+            if (value < 0.0) {
+                throw error_at(detection_path + ".min_box_size_px", "must be non-negative");
+            }
+            profile.detection.min_box_size_px = value;
+        }
+        auto const filter_it = detection_it->find("filter_invalid_boxes");
+        if (filter_it != detection_it->end()) {
+            if (!filter_it->is_boolean()) {
+                throw error_at(detection_path + ".filter_invalid_boxes", "expected boolean");
+            }
+            profile.detection.filter_invalid_boxes = filter_it->get<bool>();
+        }
+    } else if (detection_it != root.end()) {
+        throw error_at("$.detection", "only allowed for detection task");
     }
     return profile;
 }

@@ -1,6 +1,7 @@
 add_library(fogrescue_algorithms STATIC
     demo_vision.cpp
     onnx_model_algorithm.cpp
+    tflite_model_algorithm.cpp
 )
 add_library(FogRescue::Algorithms ALIAS fogrescue_algorithms)
 

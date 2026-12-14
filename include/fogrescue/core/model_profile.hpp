@@ -16,6 +16,30 @@ class ModelProfileError : public std::runtime_error
 
 enum class ModelTask : std::uint8_t {
     kClassification = 1,
+    kDetection = 2,
+};
+
+struct AnchorBox
+{
+    double width = 0.0;
+    double height = 0.0;
+};
+
+struct LetterboxConfig
+{
+    bool enabled = false;
+    std::uint8_t pad_value = 114;
+};
+
+struct DetectionPostprocessConfig
+{
+    std::string format = "yolo_grid";
+    std::vector<AnchorBox> anchors;
+    double objectness_threshold = 0.25;
+    double nms_iou_threshold = 0.5;
+    int max_detections = 20;
+    double min_box_size_px = 0.0;
+    bool filter_invalid_boxes = false;
 };
 
 enum class TensorLayout : std::uint8_t {
@@ -57,6 +81,8 @@ struct ModelProfile
     ModelNormalization normalize{};
     std::vector<std::string> labels;
     double confidence_threshold = 0.5;
+    LetterboxConfig letterbox{};
+    DetectionPostprocessConfig detection{};
 
     auto input_height() const noexcept -> int;
     auto input_width() const noexcept -> int;

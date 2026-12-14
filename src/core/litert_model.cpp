@@ -221,6 +221,7 @@ struct TfliteModel::Impl
     decltype(&LiteRtGetSubgraphInput) get_subgraph_input = nullptr;
     decltype(&LiteRtGetSubgraphOutput) get_subgraph_output = nullptr;
     decltype(&LiteRtGetTensorTypeId) get_tensor_type_id = nullptr;
+    decltype(&LiteRtGetTensorName) get_tensor_name = nullptr;
     decltype(&LiteRtGetRankedTensorType) get_ranked_tensor_type = nullptr;
     decltype(&LiteRtGetQuantizationTypeId) get_quantization_type_id = nullptr;
     decltype(&LiteRtGetPerTensorQuantization) get_per_tensor_quantization = nullptr;
@@ -298,6 +299,10 @@ struct TfliteModel::Impl
     auto read_tensor_info(LiteRtTensor tensor) const -> LiteRtTensorInfo
     {
         LiteRtTensorInfo info;
+        const char* tensor_name = nullptr;
+        if (get_tensor_name(tensor, &tensor_name) == kLiteRtStatusOk && tensor_name != nullptr) {
+            info.name = tensor_name;
+        }
         LiteRtTensorTypeId type_id = kLiteRtRankedTensorType;
         const LiteRtStatus type_status = get_tensor_type_id(tensor, &type_id);
         if (type_status == kLiteRtStatusOk && type_id == kLiteRtRankedTensorType) {
@@ -566,6 +571,8 @@ TfliteModel::TfliteModel(std::filesystem::path const& runtime_library_path,
         resolve_required<decltype(&LiteRtGetSubgraphOutput)>(lib, "LiteRtGetSubgraphOutput");
     impl_->get_tensor_type_id =
         resolve_required<decltype(&LiteRtGetTensorTypeId)>(lib, "LiteRtGetTensorTypeId");
+    impl_->get_tensor_name =
+        resolve_required<decltype(&LiteRtGetTensorName)>(lib, "LiteRtGetTensorName");
     impl_->get_ranked_tensor_type =
         resolve_required<decltype(&LiteRtGetRankedTensorType)>(lib, "LiteRtGetRankedTensorType");
     impl_->get_quantization_type_id = resolve_required<decltype(&LiteRtGetQuantizationTypeId)>(

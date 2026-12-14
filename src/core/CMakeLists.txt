@@ -2,6 +2,7 @@ add_library(fogrescue_core STATIC
     c_algorithm_adapter.cpp
     camera.cpp
     command_channel.cpp
+    detection.cpp
     dynamic_algorithm.cpp
     event_scheduler.cpp
     experiment_log.cpp

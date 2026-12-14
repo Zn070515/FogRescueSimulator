@@ -26,6 +26,7 @@ fogrescue_add_test(test_observation test_observation.cpp core.observation)
 fogrescue_add_test(test_scene test_scene.cpp core.scene)
 target_compile_definitions(test_scene PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_observation_pipeline test_observation_pipeline.cpp core.observation_pipeline)
+fogrescue_add_test(test_detection test_detection.cpp core.detection)
 fogrescue_add_test(test_runtime test_runtime.cpp core.runtime)
 target_compile_definitions(test_runtime PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_runtime_async test_runtime_async.cpp core.runtime_async)
@@ -65,6 +66,21 @@ if(FOGRE_TFLITE_MODEL)
     target_compile_definitions(test_litert_model PRIVATE FOGRE_TFLITE_MODEL_PATH="${FOGRE_TFLITE_MODEL}")
 endif()
 set_tests_properties(core.litert_model PROPERTIES SKIP_RETURN_CODE 77)
+
+fogrescue_add_test(test_tflite_model_algorithm test_tflite_model_algorithm.cpp
+    core.tflite_model_algorithm)
+target_link_libraries(test_tflite_model_algorithm PRIVATE FogRescue::Algorithms)
+target_compile_definitions(test_tflite_model_algorithm PRIVATE
+    FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(FOGRE_LITERT_LIBRARY)
+    target_compile_definitions(test_tflite_model_algorithm PRIVATE
+        FOGRE_LITERT_LIBRARY_PATH="${FOGRE_LITERT_LIBRARY}")
+endif()
+if(FOGRE_TFLITE_MODEL)
+    target_compile_definitions(test_tflite_model_algorithm PRIVATE
+        FOGRE_TFLITE_MODEL_PATH="${FOGRE_TFLITE_MODEL}")
+endif()
+set_tests_properties(core.tflite_model_algorithm PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(test_c_header test_c_header.c)
 target_include_directories(test_c_header PRIVATE ${PROJECT_SOURCE_DIR}/include)

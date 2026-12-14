@@ -68,6 +68,7 @@ struct TensorQuantization
 
 struct LiteRtTensorInfo
 {
+    std::string name;
     /// Tensor shape; negative dimensions indicate dynamic dimensions reported by LiteRT.
     std::vector<std::int64_t> shape;
     TensorDataType dtype = TensorDataType::kUnknown;

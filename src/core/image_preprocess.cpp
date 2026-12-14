@@ -52,31 +52,19 @@ auto to_model_channels(Rgb const& rgb, ColorOrder order) noexcept -> Rgb
     return rgb;
 }
 
-auto sample_nearest(Frame const& frame, int dst_x, int dst_y, int dst_w, int dst_h,
-                    ColorOrder order) -> Rgb
+auto sample_nearest_at(Frame const& frame, double fx, double fy, ColorOrder order) -> Rgb
 {
     const int src_w = frame.width();
     const int src_h = frame.height();
-    int sx = static_cast<int>((static_cast<double>(dst_x) + 0.5) * static_cast<double>(src_w) /
-                              static_cast<double>(dst_w));
-    int sy = static_cast<int>((static_cast<double>(dst_y) + 0.5) * static_cast<double>(src_h) /
-                              static_cast<double>(dst_h));
-    sx = std::clamp(sx, 0, src_w - 1);
-    sy = std::clamp(sy, 0, src_h - 1);
+    const int sx = std::clamp(static_cast<int>(std::floor(fx + 0.5)), 0, src_w - 1);
+    const int sy = std::clamp(static_cast<int>(std::floor(fy + 0.5)), 0, src_h - 1);
     return to_model_channels(read_pixel(frame, sx, sy), order);
 }
 
-auto sample_bilinear(Frame const& frame, int dst_x, int dst_y, int dst_w, int dst_h,
-                     ColorOrder order) -> Rgb
+auto sample_bilinear_at(Frame const& frame, double fx, double fy, ColorOrder order) -> Rgb
 {
     const int src_w = frame.width();
     const int src_h = frame.height();
-    const double fx = (static_cast<double>(dst_x) + 0.5) * static_cast<double>(src_w) /
-                          static_cast<double>(dst_w) -
-                      0.5;
-    const double fy = (static_cast<double>(dst_y) + 0.5) * static_cast<double>(src_h) /
-                          static_cast<double>(dst_h) -
-                      0.5;
     const int x0 = static_cast<int>(std::floor(fx));
     const int y0 = static_cast<int>(std::floor(fy));
     const int x1 = x0 + 1;
@@ -101,6 +89,30 @@ auto sample_bilinear(Frame const& frame, int dst_x, int dst_y, int dst_w, int ds
                p00.b * w00 + p10.b * w10 + p01.b * w01 + p11.b * w11};
 }
 
+auto sample_nearest(Frame const& frame, int dst_x, int dst_y, int dst_w, int dst_h,
+                    ColorOrder order) -> Rgb
+{
+    const double fx = (static_cast<double>(dst_x) + 0.5) * static_cast<double>(frame.width()) /
+                          static_cast<double>(dst_w) -
+                      0.5;
+    const double fy = (static_cast<double>(dst_y) + 0.5) * static_cast<double>(frame.height()) /
+                          static_cast<double>(dst_h) -
+                      0.5;
+    return sample_nearest_at(frame, fx, fy, order);
+}
+
+auto sample_bilinear(Frame const& frame, int dst_x, int dst_y, int dst_w, int dst_h,
+                     ColorOrder order) -> Rgb
+{
+    const double fx = (static_cast<double>(dst_x) + 0.5) * static_cast<double>(frame.width()) /
+                          static_cast<double>(dst_w) -
+                      0.5;
+    const double fy = (static_cast<double>(dst_y) + 0.5) * static_cast<double>(frame.height()) /
+                          static_cast<double>(dst_h) -
+                      0.5;
+    return sample_bilinear_at(frame, fx, fy, order);
+}
+
 auto normalize_channel(double value, int channel, ModelNormalization const& normalize) -> float
 {
     const double normalized =
@@ -110,6 +122,40 @@ auto normalize_channel(double value, int channel, ModelNormalization const& norm
 }
 
 }  // namespace
+
+auto compute_letterbox_transform(int source_width, int source_height, int model_width,
+                                 int model_height, bool letterbox) -> LetterboxTransform
+{
+    if (source_width <= 0 || source_height <= 0 || model_width <= 0 || model_height <= 0) {
+        throw ModelProfileError("image/model dimensions for resize must be positive");
+    }
+    LetterboxTransform transform;
+    transform.source_width = source_width;
+    transform.source_height = source_height;
+    transform.model_width = model_width;
+    transform.model_height = model_height;
+    if (!letterbox) {
+        transform.scale_x = static_cast<double>(model_width) / static_cast<double>(source_width);
+        transform.scale_y = static_cast<double>(model_height) / static_cast<double>(source_height);
+        transform.pad_x = 0.0;
+        transform.pad_y = 0.0;
+        transform.letterboxed = false;
+        return transform;
+    }
+    const double uniform_scale =
+        std::min(static_cast<double>(model_width) / static_cast<double>(source_width),
+                 static_cast<double>(model_height) / static_cast<double>(source_height));
+    transform.scale_x = uniform_scale;
+    transform.scale_y = uniform_scale;
+    transform.pad_x =
+        (static_cast<double>(model_width) - static_cast<double>(source_width) * uniform_scale) /
+        2.0;
+    transform.pad_y =
+        (static_cast<double>(model_height) - static_cast<double>(source_height) * uniform_scale) /
+        2.0;
+    transform.letterboxed = true;
+    return transform;
+}
 
 auto preprocess_frame(Frame const& frame, ModelProfile const& profile) -> std::vector<float>
 {
@@ -125,20 +171,52 @@ auto preprocess_frame(Frame const& frame, ModelProfile const& profile) -> std::v
         throw ModelProfileError("profile input dimensions must be positive");
     }
 
+    const LetterboxTransform transform = compute_letterbox_transform(
+        frame.width(), frame.height(), dst_w, dst_h, profile.letterbox.enabled);
+    const double active_width = static_cast<double>(frame.width()) * transform.scale_x;
+    const double active_height = static_cast<double>(frame.height()) * transform.scale_y;
+
     const auto plane_size = static_cast<std::size_t>(dst_h) * static_cast<std::size_t>(dst_w);
     std::vector<float> tensor(plane_size * 3U);
 
     for (int y = 0; y < dst_h; ++y) {
         for (int x = 0; x < dst_w; ++x) {
             Rgb sample;
-            if (profile.resize == ResizeMode::kNearest) {
+            bool padding = false;
+            if (profile.letterbox.enabled) {
+                const double px = static_cast<double>(x) + 0.5;
+                const double py = static_cast<double>(y) + 0.5;
+                if (px < transform.pad_x || px > transform.pad_x + active_width ||
+                    py < transform.pad_y || py > transform.pad_y + active_height) {
+                    padding = true;
+                } else {
+                    const double src_fx = (px - transform.pad_x) / transform.scale_x - 0.5;
+                    const double src_fy = (py - transform.pad_y) / transform.scale_y - 0.5;
+                    if (profile.resize == ResizeMode::kNearest) {
+                        sample = sample_nearest_at(frame, src_fx, src_fy, profile.color_order);
+                    } else {
+                        sample = sample_bilinear_at(frame, src_fx, src_fy, profile.color_order);
+                    }
+                }
+            } else if (profile.resize == ResizeMode::kNearest) {
                 sample = sample_nearest(frame, x, y, dst_w, dst_h, profile.color_order);
             } else {
                 sample = sample_bilinear(frame, x, y, dst_w, dst_h, profile.color_order);
             }
-            const float c0 = normalize_channel(sample.r, 0, profile.normalize);
-            const float c1 = normalize_channel(sample.g, 1, profile.normalize);
-            const float c2 = normalize_channel(sample.b, 2, profile.normalize);
+
+            float c0 = 0.0F;
+            float c1 = 0.0F;
+            float c2 = 0.0F;
+            if (padding) {
+                const double pad = static_cast<double>(profile.letterbox.pad_value);
+                c0 = normalize_channel(pad, 0, profile.normalize);
+                c1 = normalize_channel(pad, 1, profile.normalize);
+                c2 = normalize_channel(pad, 2, profile.normalize);
+            } else {
+                c0 = normalize_channel(sample.r, 0, profile.normalize);
+                c1 = normalize_channel(sample.g, 1, profile.normalize);
+                c2 = normalize_channel(sample.b, 2, profile.normalize);
+            }
             if (profile.layout == TensorLayout::kNchw) {
                 const auto pixel_index =
                     static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_w) +

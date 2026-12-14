@@ -113,7 +113,7 @@ int main()
 
     // Invalid profiles are rejected explicitly.
     FOGRE_CHECK(throws_profile_error("{ not json"));
-    FOGRE_CHECK(throws_profile_error(R"({"schema_version": 2, "id": "x", "task": "classification",
+    FOGRE_CHECK(throws_profile_error(R"({"schema_version": 3, "id": "x", "task": "classification",
         "input_name": "i", "output_name": "o", "input_shape": [1,3,8,8], "layout": "nchw",
         "color_order": "rgb", "resize": "nearest",
         "normalize": {"scale": 1, "mean": [0,0,0], "std": [1,1,1]},
@@ -296,6 +296,113 @@ int main()
         }
         FOGRE_CHECK(missing_file);
     }
+
+    // Schema v2 detection example profile.
+    {
+        const std::string path =
+            std::string(FOGRE_SOURCE_DIR) + "/config/models/yolo_grid_detection.example.json";
+        const ModelProfile detection_profile = load_model_profile_from_file(path);
+        FOGRE_CHECK(detection_profile.schema_version == 2);
+        FOGRE_CHECK(detection_profile.task == fogrescue::core::ModelTask::kDetection);
+        FOGRE_CHECK(detection_profile.labels.size() == 5);
+        FOGRE_CHECK(detection_profile.detection.format == "yolo_grid");
+        FOGRE_CHECK(detection_profile.detection.anchors.size() == 3);
+        FOGRE_CHECK_NEAR(detection_profile.detection.anchors[2].width, 25.0, 1e-12);
+        FOGRE_CHECK_NEAR(detection_profile.detection.anchors[2].height, 26.0, 1e-12);
+        FOGRE_CHECK_NEAR(detection_profile.detection.objectness_threshold, 0.25, 1e-12);
+        FOGRE_CHECK_NEAR(detection_profile.detection.nms_iou_threshold, 0.55, 1e-12);
+        FOGRE_CHECK(detection_profile.detection.max_detections == 10);
+        FOGRE_CHECK_NEAR(detection_profile.detection.min_box_size_px, 2.0, 1e-12);
+        FOGRE_CHECK(detection_profile.detection.filter_invalid_boxes);
+        FOGRE_CHECK(detection_profile.letterbox.enabled);
+        FOGRE_CHECK(detection_profile.letterbox.pad_value == 114);
+        FOGRE_CHECK(detection_profile.input_height() == 160 &&
+                    detection_profile.input_width() == 160);
+    }
+
+    // Schema v2 classification with letterbox; strict validation failures.
+    auto rejects_profile = [](std::string_view text) -> bool {
+        try {
+            (void)load_model_profile_from_json(text);
+            return false;
+        } catch (ModelProfileError const&) {
+            return true;
+        }
+    };
+    const std::string valid_detection = R"json({
+      "schema_version": 2,
+      "id": "det",
+      "task": "detection",
+      "input_name": "in",
+      "output_name": "out",
+      "input_shape": [1, 32, 32, 3],
+      "layout": "nhwc",
+      "color_order": "rgb",
+      "resize": "nearest",
+      "normalize": {"scale": 1, "mean": [0,0,0], "std": [1,1,1]},
+      "labels": ["a", "b"],
+      "confidence_threshold": 0.3,
+      "letterbox": {"enabled": true, "pad_value": 114},
+      "detection": {
+        "format": "yolo_grid",
+        "anchors": [[4, 5], [8, 9]],
+        "objectness_threshold": 0.2,
+        "nms_iou_threshold": 0.5,
+        "max_detections": 4
+      }
+    })json";
+    {
+        const ModelProfile parsed = load_model_profile_from_json(valid_detection);
+        FOGRE_CHECK(parsed.schema_version == 2);
+        FOGRE_CHECK(parsed.task == fogrescue::core::ModelTask::kDetection);
+        FOGRE_CHECK(parsed.detection.anchors.size() == 2);
+        FOGRE_CHECK(!parsed.detection.filter_invalid_boxes);
+        FOGRE_CHECK_NEAR(parsed.detection.min_box_size_px, 0.0, 1e-12);
+    }
+    const std::string v2_classification = R"json({
+      "schema_version": 2,
+      "id": "cls",
+      "task": "classification",
+      "input_name": "images",
+      "output_name": "logits",
+      "input_shape": [1, 3, 8, 8],
+      "layout": "nchw",
+      "color_order": "rgb",
+      "resize": "bilinear",
+      "normalize": {"scale": 0.00392156862745098, "mean": [0,0,0], "std": [1,1,1]},
+      "labels": ["x", "y"],
+      "confidence_threshold": 0.5,
+      "letterbox": {"enabled": false, "pad_value": 0}
+    })json";
+    FOGRE_CHECK(load_model_profile_from_json(v2_classification).schema_version == 2);
+
+    // v1 rejects new fields/tasks; v2 detection strictness.
+    FOGRE_CHECK(rejects_profile(
+        R"json({"schema_version":1,"id":"c","task":"classification","input_name":"i","output_name":"o","input_shape":[1,3,8,8],"layout":"nchw","color_order":"rgb","resize":"nearest","normalize":{"scale":1,"mean":[0,0,0],"std":[1,1,1]},"labels":["a"],"confidence_threshold":0.5,"letterbox":{"enabled":true,"pad_value":0}})json"));
+    FOGRE_CHECK(rejects_profile(
+        R"json({"schema_version":1,"id":"d","task":"detection","input_name":"i","output_name":"o","input_shape":[1,32,32,3],"layout":"nhwc","color_order":"rgb","resize":"nearest","normalize":{"scale":1,"mean":[0,0,0],"std":[1,1,1]},"labels":["a"],"confidence_threshold":0.5,"detection":{"format":"yolo_grid","anchors":[[1,1]],"objectness_threshold":0.2,"nms_iou_threshold":0.5,"max_detections":1}})json"));
+    FOGRE_CHECK(rejects_profile(
+        R"json({"schema_version":2,"id":"d","task":"detection","input_name":"i","output_name":"o","input_shape":[1,32,32,3],"layout":"nhwc","color_order":"rgb","resize":"nearest","normalize":{"scale":1,"mean":[0,0,0],"std":[1,1,1]},"labels":["a"],"confidence_threshold":0.5})json"));
+    FOGRE_CHECK(rejects_profile(
+        R"json({"schema_version":2,"id":"d","task":"classification","input_name":"i","output_name":"o","input_shape":[1,3,8,8],"layout":"nchw","color_order":"rgb","resize":"nearest","normalize":{"scale":1,"mean":[0,0,0],"std":[1,1,1]},"labels":["a"],"confidence_threshold":0.5,"detection":{"format":"yolo_grid","anchors":[[1,1]],"objectness_threshold":0.2,"nms_iou_threshold":0.5,"max_detections":1}})json"));
+
+    auto replace_first = [](std::string text, std::string const& from,
+                            std::string const& to) -> std::string {
+        const auto position = text.find(from);
+        if (position != std::string::npos) {
+            text.replace(position, from.size(), to);
+        }
+        return text;
+    };
+    FOGRE_CHECK(rejects_profile(replace_first(valid_detection, "\"yolo_grid\"", "\"other\"")));
+    FOGRE_CHECK(rejects_profile(
+        replace_first(valid_detection, "\"max_detections\": 4", "\"max_detections\": 0")));
+    FOGRE_CHECK(rejects_profile(replace_first(valid_detection, "\"objectness_threshold\": 0.2",
+                                              "\"objectness_threshold\": 1.5")));
+    FOGRE_CHECK(rejects_profile(
+        replace_first(valid_detection, "\"pad_value\": 114", "\"pad_value\": 300")));
+    FOGRE_CHECK(rejects_profile(
+        replace_first(valid_detection, "\"anchors\": [[4, 5], [8, 9]]", "\"anchors\": []")));
 
     return fogrescue::test::summary("test_model_profile");
 }
