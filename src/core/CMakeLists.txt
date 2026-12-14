@@ -6,6 +6,7 @@ add_library(fogrescue_core STATIC
     observation_pipeline.cpp
     ou_noise.cpp
     random.cpp
+    runtime.cpp
     scene.cpp
     session.cpp
     time.cpp

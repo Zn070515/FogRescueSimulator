@@ -33,6 +33,7 @@
 - [`reports/2026-12-14-w1-core.md`](reports/2026-12-14-w1-core.md) — W1 仿真核心初版（时钟/事件/延迟/随机流/扰动/会话）与 A02/A03/A04/A09 部分验证记录
 - [`reports/2026-12-14-w1-perturbance-channel.md`](reports/2026-12-14-w1-perturbance-channel.md) — OU 相关噪声、共享源协方差与指令扰动通道（A05/A10）验证记录
 - [`reports/2026-12-14-w2-camera-observation-render-poc.md`](reports/2026-12-14-w2-camera-observation-render-poc.md) — 场景 JSON 加载、相机投影、不可变观察帧与 raylib 场景驱动离屏渲染 PoC 验证记录
+- [`reports/2026-12-14-w2-w3-runtime-loop.md`](reports/2026-12-14-w2-w3-runtime-loop.md) — 运行时闭环（帧→观察延迟→算法→指令扰动→生效指令）与 generation/异常隔离验证记录
 
 ## 基线与资料
 
