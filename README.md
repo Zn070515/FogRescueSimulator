@@ -81,7 +81,7 @@ ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `o
 - Windows MSVC Debug 构建与全部 CTest（warnings-as-errors）；
 - Ubuntu Linux GCC Debug 构建与全部 CTest（warnings-as-errors）；
 - **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
-- **C++ 安全模式 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）；
+- **C++ 安全 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）：不禁止底层/激进写法（原始 `new/delete`、手动分配、C 字符串/输入函数等），但要求在同一行或上一行用 `// fogre-lint: handled <rule>: <处理方式>` 显式说明所有权/边界/释放等后果处理；未注明的激进写法会使 lint 失败，已注明的写法继续由 ASan/UBSan/LeakSanitizer 与测试验证；
 - 公开基线清单校验与 Python 工具语法检查。
 
 本地复现：

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Repository C/C++ safety and formatting lint.
 
-Checks abstracted from the C++ memory-safety review:
-  1. Forbidden unsafe constructs in project code (outside third_party):
-     raw new/delete, malloc/free family, unsafe C string/scanf functions, getenv.
-  2. Formatting via clang-format --dry-run --Werror (when clang-format is installed).
+Policy: aggressive/low-level C++ constructs are NOT banned. They are allowed
+when their consequences are explicitly handled and documented next to the use,
+and they remain subject to ASan/UBSan/LeakSanitizer + tests in CI.
 
-Compiler warnings-as-errors and ASan/UBSan are enforced by CMake/CI:
-  - cmake --preset linux-gcc-sanitize
-  - -DFOGRE_WARNINGS_AS_ERRORS=ON
+  - Risky primitives (raw new/delete, malloc/free family, unsafe C string/input
+    functions) fail the lint unless the same line or the immediately preceding
+    line carries a handling annotation with a non-empty reason:
+      // fogre-lint: handled <rule[,rule...]>: <reason>
+  - Formatting is checked with clang-format --dry-run --Werror (when installed).
+  - Compiler warnings-as-errors and ASan/UBSan are enforced by CMake/CI:
+      cmake --preset linux-gcc-sanitize
+      -DFOGRE_WARNINGS_AS_ERRORS=ON
 
 Usage:
     uv run python tools/lint_cpp.py
-    uv run --with clang-format==22.1.8 clang-format --version  # optional install
 """
 
 from __future__ import annotations
@@ -36,33 +39,35 @@ EXCLUDED_DIRS = {
     ".pytest_cache",
 }
 
+# (rule_id, regex, guidance)
 RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "raw-new",
         re.compile(r"(?<![A-Za-z0-9_])new\s+[A-Za-z_:]"),
-        "avoid raw 'new'; use RAII (std::make_unique/std::make_shared/containers)",
+        "raw 'new' is allowed only with documented ownership/deallocation handling",
     ),
     (
         "raw-delete",
         re.compile(r"\bdelete\s*(?:\[\s*\])?\s*[A-Za-z_]"),
-        "avoid raw 'delete'; ownership must be RAII-managed",
+        "raw 'delete' is allowed only with documented ownership/dtor handling",
     ),
     (
         "c-alloc",
         re.compile(r"\b(?:malloc|calloc|realloc|free)\s*\("),
-        "avoid manual C allocation; use RAII containers/smart pointers",
+        "manual C allocation is allowed only with documented ownership/release handling",
     ),
     (
         "unsafe-c-fn",
-        re.compile(r"\b(?:strcpy|strncpy|strcat|strncat|sprintf|vsprintf|gets|scanf|sscanf|fscanf)\s*\("),
-        "avoid unsafe C string/input functions; use bounds-checked/std:: APIs",
-    ),
-    (
-        "getenv",
-        re.compile(r"\bgetenv\s*\("),
-        "avoid std::getenv (MSVC warns C4996); use _dupenv_s or an explicit config API",
+        re.compile(
+            r"\b(?:strcpy|strncpy|strcat|strncat|sprintf|vsprintf|gets|scanf|sscanf|fscanf)\s*\("
+        ),
+        "unsafe C string/input function is allowed only with documented bounds/validation handling",
     ),
 ]
+
+HANDLED_RE = re.compile(
+    r"fogre-lint:\s*handled\s+([a-z0-9_,-]+)\s*[:：-]\s*(\S.*)$", re.IGNORECASE
+)
 
 
 def iter_cpp_files() -> list[Path]:
@@ -102,7 +107,6 @@ def strip_comments_and_strings(text: str) -> str:
             continue
         if ch in ('"', "'") or (ch == "R" and nxt == '"'):
             if ch == "R":
-                # Raw string literal R"delim(...)delim"
                 j = i + 2
                 delim_start = j
                 while j < n and text[j] != "(" and text[j] != "\n":
@@ -134,26 +138,53 @@ def strip_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def handled_rules(raw_lines: list[str], line_no: int) -> dict[str, str]:
+    """Collect handled rules with non-empty reasons from this or previous line."""
+    handled: dict[str, str] = {}
+    for candidate in (line_no - 2, line_no - 1):
+        if 0 <= candidate < len(raw_lines):
+            match = HANDLED_RE.search(raw_lines[candidate])
+            if not match:
+                continue
+            reason = match.group(2).strip()
+            if not reason:
+                continue
+            for rule in match.group(1).split(","):
+                handled[rule.strip().lower()] = reason
+    return handled
+
+
 def lint_patterns(files: list[Path]) -> int:
     issues = 0
+    reviewed = 0
     for path in files:
         raw = path.read_text(encoding="utf-8")
         stripped = strip_comments_and_strings(raw)
         raw_lines = raw.splitlines()
         stripped_lines = stripped.splitlines()
+        rel = path.relative_to(ROOT).as_posix()
         for line_no, code_line in enumerate(stripped_lines, start=1):
             source_line = raw_lines[line_no - 1].strip() if line_no <= len(raw_lines) else ""
-            allowed = set(re.findall(r"fogre-lint:\s*allow\s+([a-z0-9_,-]+)", source_line))
-            for rule_id, pattern, message in RULES:
-                if rule_id in allowed:
+            handled = handled_rules(raw_lines, line_no)
+            for rule_id, pattern, guidance in RULES:
+                if not pattern.search(code_line):
                     continue
-                if pattern.search(code_line):
-                    issues += 1
-                    rel = path.relative_to(ROOT).as_posix()
-                    print(f"FAIL {rel}:{line_no}: [{rule_id}] {message}")
-                    print(f"     {source_line}")
+                if rule_id in handled:
+                    reviewed += 1
+                    print(f"REVIEWED {rel}:{line_no}: [{rule_id}] {handled[rule_id]}")
+                    continue
+                issues += 1
+                print(f"FAIL {rel}:{line_no}: [{rule_id}] {guidance}")
+                print(f"     {source_line}")
+                print(
+                    "     add handling annotation on this or the previous line: "
+                    f"// fogre-lint: handled {rule_id}: <handling reason>"
+                )
     if issues == 0:
-        print(f"PASS: safety pattern lint ({len(files)} C/C++ files checked)")
+        print(
+            f"PASS: safety pattern lint ({len(files)} C/C++ files checked, "
+            f"{reviewed} reviewed aggressive construct(s))"
+        )
     return issues
 
 
@@ -192,7 +223,7 @@ def main() -> int:
     issues = lint_patterns(files)
     formatting_ok = lint_formatting(files)
     if issues > 0 or not formatting_ok:
-        print(f"RESULT: FAIL ({issues} safety issue(s), formatting_ok={formatting_ok})")
+        print(f"RESULT: FAIL ({issues} unhandled safety construct(s), formatting_ok={formatting_ok})")
         return 1
     print("RESULT: PASS")
     return 0

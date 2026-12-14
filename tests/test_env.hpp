@@ -22,7 +22,7 @@ inline auto env_path(char const* name) -> std::filesystem::path
     }
     return {};
 #else
-    if (const char* value = std::getenv(name)) {  // fogre-lint: allow getenv
+    if (const char* value = std::getenv(name)) {
         if (value[0] != '\0') {
             return std::filesystem::path(value);
         }

@@ -43,7 +43,7 @@
 
 将上述一类问题抽象为可重复检查，纳入本地脚本与 GitHub Actions：
 
-- **`tools/lint_cpp.py`**：扫描项目 C/C++ 文件（排除 `third_party` 与构建目录），禁止原始 `new`/`delete`、`malloc/calloc/realloc/free`、`strcpy/strcat/sprintf/gets/scanf/sscanf`、`getenv` 等风险模式；支持行内 `fogre-lint: allow <rule>` 显式例外；同时执行 `clang-format --dry-run --Werror`。测试中读取环境变量已抽象到 `tests/test_env.hpp`（Windows `_dupenv_s` + RAII 释放，POSIX 回退带显式例外标记）。
+- **`tools/lint_cpp.py`**：不禁止底层/激进写法（原始 `new`/`delete`、`malloc/calloc/realloc/free`、`strcpy/strcat/sprintf/gets/scanf/sscanf` 等），但扫描到这些写法时要求在同一行或上一行提供带非空理由的处理说明 `// fogre-lint: handled <rule>: <处理方式>`，否则 lint 失败；已注明的写法输出 `REVIEWED` 记录并继续接受 ASan/UBSan/LeakSanitizer 与测试验证。同时执行 `clang-format --dry-run --Werror`。测试中读取环境变量已抽象到 `tests/test_env.hpp`（Windows `_dupenv_s` + RAII 释放，POSIX 回退）。
 - **CMake `FOGRE_WARNINGS_AS_ERRORS=ON`**：Windows `/WX`、GCC/Clang `-Werror`；CI 的 Windows/Linux 构建任务均已启用。
 - **`linux-gcc-sanitize` preset**（`CMakePresets.json`）：GCC Debug + `-fsanitize=address,undefined -fno-omit-frame-pointer -g`，同时开启 warnings-as-errors；`tools/build-wsl.ps1 -Preset linux-gcc-sanitize` 可在 Windows 本地复现。
 - **CI 新任务**（`.github/workflows/ci.yml`）：
