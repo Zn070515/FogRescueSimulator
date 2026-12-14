@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Verify fogrescue_workbench_gui offscreen auto-mode outputs.
+
+Usage:
+    uv run --extra poc python tools/poc/verify_workbench_gui.py <out_dir> \
+        --screenshot <png> [--width 1600] [--height 900] \
+        [--expect-param-name NAME]... [--expect-speed VALUE]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out_dir")
+    parser.add_argument("--screenshot", required=True)
+    parser.add_argument("--width", type=int, default=1600)
+    parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--expect-param-name", action="append", default=[])
+    parser.add_argument("--expect-speed", type=float, default=None)
+    parser.add_argument("--expect-reset", action="store_true")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    screenshot_path = Path(args.screenshot)
+    failures: list[str] = []
+
+    def check(cond: bool, message: str) -> None:
+        if cond:
+            print(f"PASS: {message}")
+        else:
+            print(f"FAIL: {message}")
+            failures.append(message)
+
+    image = cv2.imread(str(screenshot_path), cv2.IMREAD_COLOR) if screenshot_path.is_file() else None
+    check(image is not None and image.shape == (args.height, args.width, 3),
+          f"screenshot shape = {None if image is None else image.shape} "
+          f"expected {(args.height, args.width, 3)}")
+    if image is not None:
+        check(float(image.mean()) > 5.0 and float(image.std()) > 10.0,
+              f"screenshot is non-blank (mean={image.mean():.2f}, std={image.std():.2f})")
+        unique_colors = len(np.unique(image.reshape(-1, 3), axis=0))
+        check(unique_colors > 50, f"screenshot has rendered UI content ({unique_colors} colors)")
+
+    state_path = out_dir / "workbench_state.json"
+    check(state_path.is_file(), "workbench_state.json exists")
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    check(state.get("scene_id") == "demo_fog_rescue", "state scene_id matches demo_fog_rescue")
+    check(state.get("algorithm_id") == "DemoVisionAlgorithm", "algorithm_id is DemoVisionAlgorithm")
+    check(state.get("optics_calibrated") is False, "state marks optics as uncalibrated")
+    check(state.get("vehicle_calibrated") is False, "state marks vehicle as uncalibrated")
+    check(bool(state.get("vehicle_model_id")), "state records vehicle model id")
+    check(int(state.get("sim_time_ns", 0)) > 0, "state sim_time_ns advanced")
+    check(state.get("healthy") is True, "state healthy is true")
+
+    telemetry = state.get("telemetry", {})
+    check(int(telemetry.get("delivered_observations", 0)) >= 1,
+          "telemetry delivered_observations >= 1")
+    check(int(telemetry.get("effective_commands", 0)) >= 1,
+          "telemetry effective_commands >= 1")
+    check(int(telemetry.get("algorithm_errors", -1)) == 0, "telemetry algorithm_errors == 0")
+    check(telemetry.get("recorded_events", 0) == state.get("event_count", -1),
+          "telemetry recorded_events matches event_count")
+
+    observation = state.get("latest_observation") or {}
+    check(observation.get("source") == "screen_capture",
+          "latest observation source is screen_capture")
+    check(observation.get("width") == 720 and observation.get("height") == 540,
+          "latest observation is fixed 720x540")
+    check(int(observation.get("byte_size", 0)) == 720 * 540 * 3,
+          "latest observation pixel buffer size matches 720x540 RGB8")
+    check(int(observation.get("generation", -1)) == int(state.get("generation", -2)),
+          "latest observation generation matches session generation")
+    check(float(observation.get("age_ms", -1.0)) >= 0.0 and
+          float(observation.get("latency_ms", -1.0)) >= 0.0,
+          "latest observation age/latency are non-negative")
+
+    debug = state.get("latest_debug_output") or {}
+    check(debug.get("matched") is True, "debug output matched latest observation frame")
+    check(int(debug.get("source_frame_id", -1)) == int(observation.get("frame_id", -2)),
+          "debug output source_frame_id matches observation frame_id")
+    check(len(debug.get("detections", [])) >= 1,
+          "algorithm produced at least one detection for overlay")
+    check(any("road_center_x=" in text for text in debug.get("texts", [])),
+          "algorithm debug texts contain road_center_x")
+
+    captured = state.get("latest_captured_frame") or {}
+    check(captured.get("source") == "screen_capture", "latest captured frame source is screen_capture")
+    check(int(captured.get("frame_id", 0)) >= 1, "latest captured frame id exists")
+
+    command = state.get("latest_command") or {}
+    check(bool(command), "latest_command exists")
+    if command:
+        expected_speed = float(command.get("original_speed_mps", 0.0)) + float(
+            command.get("speed_noise_delta_mps", 0.0)
+        )
+        check(abs(float(command.get("effective_speed_mps", 0.0)) - expected_speed) < 1e-6,
+              "effective speed equals original + noise delta")
+        expected_steer = float(command.get("original_steering_value", 0.0)) + float(
+            command.get("steering_noise_delta", 0.0)
+        )
+        check(abs(float(command.get("effective_steering_value", 0.0)) - expected_steer) < 1e-6,
+              "effective steering equals original + delta")
+        check(int(command.get("issued_time_ns", 1)) <= int(command.get("target_effective_time_ns", 0))
+              <= int(command.get("actual_effective_time_ns", -1)),
+              "command timing order issued <= target <= actual")
+
+    for name in args.expect_param_name:
+        check(name in state.get("applied_parameters", []),
+              f"applied_parameters contains {name}")
+    if args.expect_speed is not None and command:
+        check(abs(float(command.get("original_speed_mps", -1.0)) - args.expect_speed) < 1e-6,
+              f"latest command original speed = {args.expect_speed}")
+
+    experiment_path = out_dir / "experiment.json"
+    check(experiment_path.is_file(), "experiment.json exists")
+    experiment = json.loads(experiment_path.read_text(encoding="utf-8")) if experiment_path.is_file() else {}
+    check(experiment.get("schema_version") == 1, "experiment schema_version == 1")
+    events = experiment.get("events", [])
+    kinds = {event.get("kind") for event in events}
+    for required_kind in ("session_start", "frame_submit", "observation", "debug_output",
+                          "algorithm_timing", "effective_command"):
+        check(required_kind in kinds, f"experiment contains {required_kind} events")
+    if args.expect_param_name:
+        check("parameter_change" in kinds, "experiment contains parameter_change events")
+        param_events = [e for e in events if e.get("kind") == "parameter_change"]
+        names = [e.get("payload", {}).get("name") for e in param_events]
+        for name in args.expect_param_name:
+            check(name in names, f"parameter_change event recorded for {name}")
+        check(all(e.get("payload", {}).get("applied") is True for e in param_events),
+              "all parameter_change events applied=true")
+    if args.expect_reset:
+        check("session_reset" in kinds, "experiment contains session_reset events")
+        reset_events = [e for e in events if e.get("kind") == "session_reset"]
+        check(len(reset_events) >= 1, "at least one session_reset recorded")
+        if reset_events:
+            payload = reset_events[-1].get("payload", {})
+            check(payload.get("new_generation") == state.get("generation"),
+                  "last session_reset new_generation matches state generation")
+        check(int(state.get("generation", 0)) >= 2, "state generation incremented after reset")
+        check(int(observation.get("generation", -1)) == int(state.get("generation", -2)),
+              "latest observation belongs to post-reset generation")
+        check(int(debug.get("generation", -1)) == int(state.get("generation", -2)),
+              "latest debug output belongs to post-reset generation")
+        check(int(command.get("generation", -1)) == int(state.get("generation", -2)),
+              "latest command belongs to post-reset generation")
+
+    metadata = experiment.get("metadata", {})
+    check(metadata.get("algorithm_id") == "DemoVisionAlgorithm",
+          "experiment metadata algorithm_id matches")
+    check(metadata.get("scenario_id") == "demo_fog_rescue",
+          "experiment metadata scenario_id matches")
+    check(metadata.get("vehicle", {}).get("calibrated") is False,
+          "experiment metadata marks vehicle uncalibrated")
+    run_config = metadata.get("run_config", {})
+    check("observation" in run_config and "command" in run_config,
+          "experiment metadata records observation/command config")
+
+    if args.expect_speed is not None:
+        speed_events = [
+            e for e in events
+            if e.get("kind") == "effective_command"
+            and abs(float(e.get("payload", {}).get("original_speed_mps", -1.0)) - args.expect_speed)
+            < 1e-6
+        ]
+        check(len(speed_events) >= 1,
+              f"experiment contains effective_command with original speed {args.expect_speed}")
+
+    csv_path = out_dir / "experiment.csv"
+    check(csv_path.is_file() and csv_path.stat().st_size > 0, "experiment.csv exists and non-empty")
+
+    print("RESULT:", "PASS" if not failures else f"FAIL ({len(failures)} checks)")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

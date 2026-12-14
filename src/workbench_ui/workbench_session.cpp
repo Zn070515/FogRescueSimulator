@@ -1,0 +1,593 @@
+#include "workbench_session.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "fogrescue/core/vehicle.hpp"
+
+namespace fogrescue::workbench_ui {
+namespace {
+
+using Json = nlohmann::json;
+
+auto finite(double value) noexcept -> bool
+{
+    return std::isfinite(value);
+}
+
+auto pixel_format_name(core::PixelFormat format) -> char const*
+{
+    switch (format) {
+        case core::PixelFormat::kRgb8:
+            return "rgb8";
+        case core::PixelFormat::kBgr8:
+            return "bgr8";
+        case core::PixelFormat::kGray8:
+            return "gray8";
+    }
+    return "unknown";
+}
+
+auto observation_source_name(core::ObservationSource source) -> char const*
+{
+    switch (source) {
+        case core::ObservationSource::kVirtualCamera:
+            return "virtual_camera";
+        case core::ObservationSource::kScreenCapture:
+            return "screen_capture";
+    }
+    return "unknown";
+}
+
+auto steering_kind_name(core::SteeringKind kind) -> char const*
+{
+    switch (kind) {
+        case core::SteeringKind::kFrontWheelRad:
+            return "front_wheel_rad";
+        case core::SteeringKind::kYawRateRadPerS:
+            return "yaw_rate_rad_s";
+        case core::SteeringKind::kServoShafRad:
+            return "servo_shaft_rad";
+    }
+    return "unknown";
+}
+
+void validate_config(WorkbenchSessionConfig const& config)
+{
+    if (!config.scene) {
+        throw std::invalid_argument("workbench scene must not be null");
+    }
+    if (config.physics_step_ns <= 0) {
+        throw std::invalid_argument("physics_step_ns must be positive");
+    }
+    if (config.observation_delay_ns < 0 || config.observation_jitter_ns < 0 ||
+        config.command_delay_ns < 0 || config.command_jitter_ns < 0) {
+        throw std::invalid_argument("delays and jitter must be non-negative");
+    }
+    if (!finite(config.speed_noise_sigma_mps) || config.speed_noise_sigma_mps < 0.0 ||
+        !finite(config.steering_noise_sigma_rad) || config.steering_noise_sigma_rad < 0.0) {
+        throw std::invalid_argument("command noise sigmas must be finite and non-negative");
+    }
+    if (config.view_width <= 0 || config.view_height <= 0 || config.display_width <= 0 ||
+        config.display_height <= 0 || config.capture_width <= 0 || config.capture_height <= 0) {
+        throw std::invalid_argument("workbench view/display/capture dimensions must be positive");
+    }
+    if (config.display_refresh_interval_ns <= 0 || config.capture_period_ns <= 0) {
+        throw std::invalid_argument("display refresh interval and capture period must be positive");
+    }
+    if (config.capture_exposure_ns <= 0 || config.capture_line_time_ns < 0 ||
+        !finite(config.capture_k1) || !finite(config.capture_k2)) {
+        throw std::invalid_argument("capture optic parameters are invalid");
+    }
+}
+
+}  // namespace
+
+WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
+    : config_(std::move(config)),
+      algorithm_(config_.algorithm),
+      vehicle_(core::TestVehicleStubConfig{1.0}, config_.initial_vehicle_pose)
+{
+    validate_config(config_);
+    validate_scene_assets();
+
+    const core::SceneDefinition& scene = *config_.scene;
+    const double arena_w = scene.arena_width_m > 0.0 ? scene.arena_width_m : 3.2;
+    const double arena_h = scene.arena_height_m > 0.0 ? scene.arena_height_m : 2.4;
+    const double span = std::max(arena_w, arena_h);
+
+    render::RendererConfig renderer_config;
+    renderer_config.use_existing_window = true;
+    renderer_config.view_width = config_.view_width;
+    renderer_config.view_height = config_.view_height;
+    renderer_config.vertical_fov_deg = 60.0;
+    renderer_config.developer_camera = core::CameraPose::look_at(
+        core::Vec3{arena_w * 0.0625, arena_h * 0.5, span * 0.85},
+        core::Vec3{arena_w * 0.6, arena_h * 0.5, 0.2}, core::Vec3{0.0, 0.0, 1.0});
+    renderer_config.referee_camera = core::CameraPose::look_at(
+        core::Vec3{arena_w * 0.5, arena_h + span * 0.4, span * 1.1},
+        core::Vec3{arena_w * 0.5, arena_h * 0.5, 0.0}, core::Vec3{0.0, 0.0, 1.0});
+    renderer_config.vehicle_camera = core::VehicleCameraMount{};
+    renderer_config.display.width = config_.display_width;
+    renderer_config.display.height = config_.display_height;
+    renderer_config.display.refresh_interval_ns = config_.display_refresh_interval_ns;
+    renderer_config.display.refresh_phase_ns = 0;
+    renderer_config.display.fit = core::DisplayFitMode::kContain;
+    renderer_config.capture.width = config_.capture_width;
+    renderer_config.capture.height = config_.capture_height;
+    renderer_config.capture.exposure_ns = config_.capture_exposure_ns;
+    renderer_config.capture.reference_exposure_ns = config_.capture_exposure_ns;
+    renderer_config.capture.line_time_ns = config_.capture_line_time_ns;
+    renderer_config.capture.k1 = config_.capture_k1;
+    renderer_config.capture.k2 = config_.capture_k2;
+    renderer_config.qr_assets = config_.qr_assets;
+    renderer_ = std::make_unique<render::WorldRenderer>(renderer_config);
+
+    core::WorkbenchConfig workbench_config;
+    workbench_config.runtime.session.scene = config_.scene;
+    workbench_config.runtime.session.master_seed = config_.seed;
+    workbench_config.runtime.session.physics_step_ns = config_.physics_step_ns;
+    workbench_config.runtime.observation.base_delay_ns = config_.observation_delay_ns;
+    workbench_config.runtime.observation.max_jitter_ns = config_.observation_jitter_ns;
+    workbench_config.runtime.observation.capacity = 32;
+    workbench_config.runtime.command.base_delay_ns = config_.command_delay_ns;
+    workbench_config.runtime.command.max_jitter_ns = config_.command_jitter_ns;
+    workbench_config.runtime.command.capacity = 64;
+    workbench_config.runtime.command.noise =
+        core::CommandNoiseConfig{config_.speed_noise_sigma_mps, config_.steering_noise_sigma_rad};
+    workbench_config.runtime.vehicle = &vehicle_;
+    workbench_config.log.max_events = 2048;
+    workbench_config.record_frame_pixels = false;
+    workbench_config.metadata.scenario_id = scene.id;
+    workbench_config.metadata.scenario_json = config_.scene_json;
+    workbench_config.metadata.algorithm_id = "DemoVisionAlgorithm";
+    workbench_config.metadata.algorithm_version = "demo-vision-v1";
+    workbench_config.metadata.model_id = "none";
+    controller_ = std::make_unique<core::WorkbenchController>(workbench_config, algorithm_);
+
+    render::RenderObservationSourceConfig source_config;
+    source_config.mode = render::ObservationChainMode::kScreenCapture;
+    source_config.capture_period_ns = config_.capture_period_ns;
+    source_config.capture_phase_ns = 0;
+    source_config.start_time_ns = 0;
+    source_ = std::make_unique<render::RenderObservationSource>(*renderer_, source_config);
+
+    // Initial display refresh + capture at t = 0.
+    submit_due_frames();
+}
+
+WorkbenchSession::~WorkbenchSession() = default;
+
+void WorkbenchSession::validate_scene_assets() const
+{
+    for (auto const& entity : config_.scene->entities) {
+        if (entity.kind == core::EntityKind::kQrMarker &&
+            config_.qr_assets.find(entity.label) == config_.qr_assets.end()) {
+            throw std::invalid_argument("missing QR asset for entity '" + entity.id + "' label '" +
+                                        entity.label + "'");
+        }
+    }
+}
+
+auto WorkbenchSession::config() const noexcept -> WorkbenchSessionConfig const&
+{
+    return config_;
+}
+
+auto WorkbenchSession::scene() const noexcept -> core::SceneDefinition const&
+{
+    return *config_.scene;
+}
+
+auto WorkbenchSession::controller() noexcept -> core::WorkbenchController&
+{
+    return *controller_;
+}
+
+auto WorkbenchSession::controller() const noexcept -> core::WorkbenchController const&
+{
+    return *controller_;
+}
+
+auto WorkbenchSession::runtime() noexcept -> core::SimulationRuntime&
+{
+    return controller_->runtime();
+}
+
+auto WorkbenchSession::runtime() const noexcept -> core::SimulationRuntime const&
+{
+    return controller_->runtime();
+}
+
+auto WorkbenchSession::renderer() noexcept -> render::WorldRenderer&
+{
+    return *renderer_;
+}
+
+auto WorkbenchSession::renderer() const noexcept -> render::WorldRenderer const&
+{
+    return *renderer_;
+}
+
+auto WorkbenchSession::algorithm_config() const noexcept -> algorithms::DemoVisionConfig const&
+{
+    return algorithm_.config();
+}
+
+auto WorkbenchSession::algorithm_frames_processed() const noexcept -> std::uint64_t
+{
+    return algorithm_.frames_processed();
+}
+
+auto WorkbenchSession::applied_parameter_names() const noexcept -> std::vector<std::string> const&
+{
+    return applied_parameter_names_;
+}
+
+auto WorkbenchSession::is_paused() const noexcept -> bool
+{
+    return runtime().is_paused();
+}
+
+void WorkbenchSession::set_paused(bool paused)
+{
+    if (paused) {
+        controller_->pause();
+    } else {
+        controller_->resume();
+    }
+}
+
+void WorkbenchSession::submit_due_frames()
+{
+    const core::WorldSnapshot snapshot = runtime().current_snapshot();
+    auto frames = source_->advance(snapshot, runtime().now_ns(), runtime().generation());
+    for (auto const& frame : frames) {
+        latest_captured_frame_ = frame;
+        (void)controller_->submit_frame(frame);
+    }
+}
+
+auto WorkbenchSession::advance_one_physics_step() -> bool
+{
+    if (runtime().is_paused()) {
+        return false;
+    }
+    if (!controller_->run_step()) {
+        return false;
+    }
+    submit_due_frames();
+    return true;
+}
+
+auto WorkbenchSession::step_once() -> bool
+{
+    const bool was_paused = runtime().is_paused();
+    if (!was_paused) {
+        controller_->pause();
+    }
+    const bool stepped = controller_->step_once();
+    submit_due_frames();
+    return stepped;
+}
+
+void WorkbenchSession::reset_session()
+{
+    const bool was_paused = runtime().is_paused();
+    controller_->reset(0);
+    source_->reset();
+    for (auto& slot : view_cache_) {
+        slot.reset();
+    }
+    latest_captured_frame_.reset();
+    view_frame_counter_ = 1;
+    if (was_paused) {
+        controller_->pause();
+    } else {
+        controller_->resume();
+    }
+    submit_due_frames();
+}
+
+auto WorkbenchSession::apply_algorithm_parameter(std::string const& name, double value)
+    -> std::string
+{
+    if (!finite(value)) {
+        return "parameter value must be finite";
+    }
+    algorithms::DemoVisionConfig updated = algorithm_.config();
+    if (name == "demo_vision.cruise_speed_mps") {
+        updated.cruise_speed_mps = value;
+    } else if (name == "demo_vision.slowed_speed_mps") {
+        updated.slowed_speed_mps = value;
+    } else if (name == "demo_vision.steering_gain_rad") {
+        updated.steering_gain_rad = value;
+    } else if (name == "demo_vision.red_area_threshold") {
+        updated.red_area_threshold = value;
+    } else if (name == "demo_vision.min_road_brightness") {
+        updated.min_road_brightness = value;
+    } else {
+        return "unknown parameter: " + name;
+    }
+    try {
+        const std::string value_json = Json(value).dump();
+        controller_->apply_parameter_change(name, value_json,
+                                            [&] { algorithm_.set_config(updated); });
+    } catch (std::exception const& error) {
+        return error.what();
+    } catch (...) {
+        return "algorithm parameter change failed";
+    }
+    if (std::find(applied_parameter_names_.begin(), applied_parameter_names_.end(), name) ==
+        applied_parameter_names_.end()) {
+        applied_parameter_names_.push_back(name);
+    }
+    return {};
+}
+
+auto WorkbenchSession::render_direct_view(core::ViewKind view) -> render::RenderedImage const&
+{
+    const std::size_t index = static_cast<std::size_t>(view) - 1U;
+    if (index >= view_cache_.size()) {
+        throw std::invalid_argument("unknown direct render view");
+    }
+    const core::WorldSnapshot snapshot = runtime().current_snapshot();
+    view_cache_[index] =
+        renderer_->render_view(snapshot, view, runtime().now_ns(), view_frame_counter_++);
+    return *view_cache_[index];
+}
+
+auto WorkbenchSession::latest_display_image() const noexcept -> render::RenderedImage const*
+{
+    return renderer_->latest_display_image();
+}
+
+auto WorkbenchSession::latest_captured_frame() const noexcept -> core::Frame const*
+{
+    if (!latest_captured_frame_.has_value()) {
+        return nullptr;
+    }
+    return &(*latest_captured_frame_);
+}
+
+auto WorkbenchSession::latest_delivered_observation() const noexcept
+    -> std::optional<core::DeliveredObservation>
+{
+    auto const& observations = runtime().delivered_observations();
+    if (observations.empty()) {
+        return std::nullopt;
+    }
+    const core::DeliveredObservation& latest = observations.back();
+    if (!latest.frame.is_current_for(runtime().generation())) {
+        return std::nullopt;
+    }
+    return latest;
+}
+
+auto WorkbenchSession::debug_output_for(core::Frame const& frame) const noexcept
+    -> core::DebugOutput const*
+{
+    auto const& outputs = runtime().debug_outputs();
+    for (auto it = outputs.rbegin(); it != outputs.rend(); ++it) {
+        if (it->matches_frame(frame)) {
+            return &(*it);
+        }
+    }
+    return nullptr;
+}
+
+auto WorkbenchSession::latest_effective_command() const noexcept
+    -> std::optional<core::AppliedCommand>
+{
+    auto const& commands = runtime().effective_commands();
+    if (commands.empty()) {
+        return std::nullopt;
+    }
+    return commands.back();
+}
+
+auto WorkbenchSession::telemetry() const -> core::WorkbenchTelemetry
+{
+    return controller_->telemetry();
+}
+
+auto WorkbenchSession::events() const noexcept -> std::vector<core::ExperimentEvent> const&
+{
+    return controller_->recorder().events();
+}
+
+void WorkbenchSession::save_experiment_json(std::filesystem::path const& path) const
+{
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path());
+    }
+    controller_->save_experiment_json(path);
+}
+
+void WorkbenchSession::save_experiment_csv(std::filesystem::path const& path) const
+{
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path());
+    }
+    controller_->save_experiment_csv(path);
+}
+
+auto WorkbenchSession::export_state_json() const -> std::string
+{
+    const core::WorkbenchTelemetry t = telemetry();
+    Json root = Json::object();
+    root["scene_id"] = scene().id;
+    root["scene_status"] = scene().status;
+    root["algorithm_id"] = "DemoVisionAlgorithm";
+    root["model_id"] = "none";
+    root["optics_calibrated"] = false;
+    root["vehicle_model_id"] = t.vehicle_model_id;
+    root["vehicle_calibration_status"] = t.vehicle_calibration_status;
+    root["vehicle_calibrated"] = t.vehicle_calibrated;
+    root["generation"] = t.generation;
+    root["paused"] = t.paused;
+    root["healthy"] = t.healthy;
+    root["sim_time_ns"] = t.sim_time_ns;
+    root["algorithm_frames_processed"] = algorithm_frames_processed();
+    root["event_count"] = events().size();
+    root["applied_parameters"] = applied_parameter_names_;
+
+    Json telemetry_json = Json::object();
+    telemetry_json["sim_time_ns"] = t.sim_time_ns;
+    telemetry_json["generation"] = t.generation;
+    telemetry_json["paused"] = t.paused;
+    telemetry_json["healthy"] = t.healthy;
+    telemetry_json["observation_pending"] = t.observation_pending;
+    telemetry_json["observation_rejected_full"] = t.observation_rejected_full;
+    telemetry_json["observation_dropped"] = t.observation_dropped;
+    telemetry_json["observation_stale_rejected"] = t.observation_stale_rejected;
+    telemetry_json["observation_stale_discarded"] = t.observation_stale_discarded;
+    telemetry_json["command_pending"] = t.command_pending;
+    telemetry_json["command_rejected_full"] = t.command_rejected_full;
+    telemetry_json["command_dropped"] = t.command_dropped;
+    telemetry_json["command_stale_rejected"] = t.command_stale_rejected;
+    telemetry_json["command_out_of_order_rejected"] = t.command_out_of_order_rejected;
+    telemetry_json["command_invalid_rejected"] = t.command_invalid_rejected;
+    telemetry_json["history_dropped"] = t.history_dropped;
+    telemetry_json["submitted_commands"] = t.submitted_commands;
+    telemetry_json["delivered_observations"] = t.delivered_observations;
+    telemetry_json["effective_commands"] = t.effective_commands;
+    telemetry_json["algorithm_errors"] = t.algorithm_errors;
+    telemetry_json["dropped_algorithm_jobs"] = t.dropped_algorithm_jobs;
+    telemetry_json["stale_algorithm_results"] = t.stale_algorithm_results;
+    telemetry_json["recorded_events"] = t.recorded_events;
+    telemetry_json["dropped_events"] = t.dropped_events;
+    telemetry_json["frame_pixels_truncated"] = t.frame_pixels_truncated;
+    if (t.latest_frame_age_ns.has_value()) {
+        telemetry_json["latest_frame_age_ms"] = static_cast<double>(*t.latest_frame_age_ns) / 1.0e6;
+    }
+    if (t.latest_observation_latency_ns.has_value()) {
+        telemetry_json["latest_observation_latency_ms"] =
+            static_cast<double>(*t.latest_observation_latency_ns) / 1.0e6;
+    }
+    if (t.latest_observation_lag_ns.has_value()) {
+        telemetry_json["latest_observation_lag_ms"] =
+            static_cast<double>(*t.latest_observation_lag_ns) / 1.0e6;
+    }
+    if (t.last_algorithm_wall_duration_ns.has_value()) {
+        telemetry_json["last_algorithm_wall_duration_ms"] =
+            static_cast<double>(*t.last_algorithm_wall_duration_ns) / 1.0e6;
+    }
+    if (t.last_algorithm_application_time_ns.has_value()) {
+        telemetry_json["last_algorithm_application_time_ns"] =
+            *t.last_algorithm_application_time_ns;
+    }
+    telemetry_json["mission_id"] = t.mission_id;
+    telemetry_json["mission_status"] = t.mission_status;
+    telemetry_json["mission_events_recorded"] = t.mission_events_recorded;
+    root["telemetry"] = std::move(telemetry_json);
+
+    if (latest_captured_frame_.has_value()) {
+        const core::Frame& frame = *latest_captured_frame_;
+        Json captured = Json::object();
+        captured["frame_id"] = frame.frame_id();
+        captured["generation"] = frame.session_generation();
+        captured["source"] = observation_source_name(frame.source());
+        captured["capture_time_ns"] = frame.capture_time_ns();
+        captured["width"] = frame.width();
+        captured["height"] = frame.height();
+        captured["pixel_format"] = pixel_format_name(frame.pixel_format());
+        root["latest_captured_frame"] = std::move(captured);
+    } else {
+        root["latest_captured_frame"] = nullptr;
+    }
+
+    const auto observation = latest_delivered_observation();
+    if (observation.has_value()) {
+        const core::Frame& frame = observation->frame;
+        Json obs = Json::object();
+        obs["frame_id"] = observation->frame_id;
+        obs["generation"] = observation->session_generation;
+        obs["source"] = observation_source_name(frame.source());
+        obs["capture_time_ns"] = observation->capture_time_ns;
+        obs["target_delivery_time_ns"] = observation->target_delivery_time_ns;
+        obs["actual_delivery_time_ns"] = observation->actual_delivery_time_ns;
+        obs["width"] = frame.width();
+        obs["height"] = frame.height();
+        obs["pixel_format"] = pixel_format_name(frame.pixel_format());
+        obs["byte_size"] = frame.byte_size();
+        obs["age_ms"] = static_cast<double>(runtime().now_ns() - frame.capture_time_ns()) / 1.0e6;
+        obs["latency_ms"] =
+            static_cast<double>(observation->actual_delivery_time_ns - frame.capture_time_ns()) /
+            1.0e6;
+        obs["lag_ms"] = static_cast<double>(observation->actual_delivery_time_ns -
+                                            observation->target_delivery_time_ns) /
+                        1.0e6;
+        root["latest_observation"] = std::move(obs);
+
+        const core::DebugOutput* debug = debug_output_for(frame);
+        if (debug != nullptr) {
+            Json dbg = Json::object();
+            dbg["matched"] = true;
+            dbg["source_frame_id"] = debug->source_frame_id;
+            dbg["generation"] = debug->session_generation;
+            dbg["texts"] = debug->texts;
+            Json detections = Json::array();
+            for (auto const& detection : debug->detections) {
+                Json item = Json::object();
+                item["label"] = detection.label;
+                item["confidence"] = detection.confidence;
+                item["x_px"] = detection.x_px;
+                item["y_px"] = detection.y_px;
+                item["width_px"] = detection.width_px;
+                item["height_px"] = detection.height_px;
+                detections.push_back(std::move(item));
+            }
+            dbg["detections"] = std::move(detections);
+            root["latest_debug_output"] = std::move(dbg);
+        } else {
+            Json dbg = Json::object();
+            dbg["matched"] = false;
+            dbg["expected_frame_id"] = frame.frame_id();
+            dbg["generation"] = frame.session_generation();
+            root["latest_debug_output"] = std::move(dbg);
+        }
+    } else {
+        root["latest_observation"] = nullptr;
+        root["latest_debug_output"] = nullptr;
+    }
+
+    const auto command = latest_effective_command();
+    if (command.has_value()) {
+        Json cmd = Json::object();
+        cmd["command_sequence"] = command->command_sequence;
+        cmd["generation"] = command->session_generation;
+        cmd["steering_kind"] = steering_kind_name(command->steering_kind);
+        cmd["issued_time_ns"] = command->issued_time_ns;
+        cmd["target_effective_time_ns"] = command->target_effective_time_ns;
+        cmd["actual_effective_time_ns"] = command->actual_effective_time_ns;
+        cmd["original_speed_mps"] = command->original_speed_mps;
+        cmd["speed_noise_delta_mps"] = command->speed_noise_delta_mps;
+        cmd["effective_speed_mps"] = command->effective_speed_mps;
+        cmd["original_steering_value"] = command->original_steering_value;
+        cmd["steering_noise_delta"] = command->steering_noise_delta;
+        cmd["effective_steering_value"] = command->effective_steering_value;
+        root["latest_command"] = std::move(cmd);
+    } else {
+        root["latest_command"] = nullptr;
+    }
+
+    const render::RenderedImage* display = latest_display_image();
+    if (display != nullptr) {
+        Json d = Json::object();
+        d["width"] = display->width;
+        d["height"] = display->height;
+        d["world_time_ns"] = display->world_time_ns;
+        d["frame_id"] = display->frame_id;
+        root["latest_display"] = std::move(d);
+    } else {
+        root["latest_display"] = nullptr;
+    }
+    return root.dump(2);
+}
+
+}  // namespace fogrescue::workbench_ui

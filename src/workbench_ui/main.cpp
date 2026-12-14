@@ -1,0 +1,1425 @@
+// Graphical workbench main workspace.
+// SYNTHETIC / experimental simulation with explicitly uncalibrated vehicle and
+// optics assumptions. raylib window/UI only; world state is owned by the
+// simulation session and the renderer consumes immutable snapshots.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "fogrescue/core/render_model.hpp"
+#include "fogrescue/render/renderer.hpp"
+#include "raylib.h"
+#include "ui_canvas.hpp"
+#include "workbench_session.hpp"
+
+namespace {
+
+using fogrescue::core::EntityKind;
+using fogrescue::core::Frame;
+using fogrescue::core::ObservationSource;
+using fogrescue::core::TimeNs;
+using fogrescue::core::ViewKind;
+using fogrescue::render::RenderedImage;
+using fogrescue::workbench_ui::draw_button;
+using fogrescue::workbench_ui::draw_detections;
+using fogrescue::workbench_ui::draw_image_fit;
+using fogrescue::workbench_ui::draw_panel;
+using fogrescue::workbench_ui::draw_plot;
+using fogrescue::workbench_ui::draw_text;
+using fogrescue::workbench_ui::draw_text_centered;
+using fogrescue::workbench_ui::FontHandle;
+using fogrescue::workbench_ui::ImagePlacement;
+using fogrescue::workbench_ui::kColorAccent;
+using fogrescue::workbench_ui::kColorBackground;
+using fogrescue::workbench_ui::kColorBorder;
+using fogrescue::workbench_ui::kColorGreen;
+using fogrescue::workbench_ui::kColorMuted;
+using fogrescue::workbench_ui::kColorOrange;
+using fogrescue::workbench_ui::kColorPanel;
+using fogrescue::workbench_ui::kColorPanelAlt;
+using fogrescue::workbench_ui::kColorPurple;
+using fogrescue::workbench_ui::kColorRed;
+using fogrescue::workbench_ui::kColorText;
+using fogrescue::workbench_ui::kColorYellow;
+using fogrescue::workbench_ui::PlotPoint;
+using fogrescue::workbench_ui::PlotSeries;
+using fogrescue::workbench_ui::RectF;
+using fogrescue::workbench_ui::text_width;
+using fogrescue::workbench_ui::TextureSlot;
+using fogrescue::workbench_ui::WorkbenchSession;
+using fogrescue::workbench_ui::WorkbenchSessionConfig;
+
+constexpr int kTabCount = 5;
+constexpr char const* kTabNames[kTabCount] = {"Developer", "Referee", "Competition", "Vehicle",
+                                              "Capture"};
+constexpr double kSpeedMultipliers[3] = {1.0, 2.0, 5.0};
+constexpr char const* kSpeedLabels[3] = {"x1", "x2", "x5"};
+constexpr double kDirectViewIntervalSeconds = 0.08;
+constexpr double kMaxWallDeltaSeconds = 0.10;
+constexpr int kMaxStepsPerUiFrame = 100;
+
+struct CliOptions
+{
+    std::filesystem::path scene_path;
+    std::filesystem::path out_dir;
+    std::map<std::string, std::string, std::less<>> qr_assets;
+    std::uint64_t seed = 20261214;
+    double obs_delay_ms = 40.0;
+    double obs_jitter_ms = 5.0;
+    double cmd_delay_ms = 20.0;
+    double cmd_jitter_ms = 5.0;
+    double speed_sigma = 0.05;
+    double steer_sigma = 0.008726646;
+    int window_width = 1600;
+    int window_height = 900;
+    std::string font_path;
+    int auto_steps = -1;
+    std::vector<std::pair<std::string, double>> auto_params;
+    bool auto_reset = false;
+    int initial_tab = 0;
+    std::string screenshot_path;
+    bool hidden = false;
+};
+
+struct TimelineEntry
+{
+    std::uint64_t sequence = 0;
+    TimeNs sim_time_ns = 0;
+    std::uint64_t generation = 0;
+    std::string kind;
+    std::string summary;
+};
+
+struct ViewKey
+{
+    int slot = -1;
+    std::uint64_t generation = 0;
+    std::uint64_t stamp = 0;
+
+    auto operator==(ViewKey const& other) const noexcept -> bool
+    {
+        return slot == other.slot && generation == other.generation && stamp == other.stamp;
+    }
+};
+
+struct UiState
+{
+    int active_tab = 0;
+    bool running = false;
+    int speed_index = 0;
+    double step_accumulator_seconds = 0.0;
+    std::string status_message = "Ready on frame view";
+    bool status_error = false;
+
+    double timeline_scroll_lines = 0.0;
+    std::uint64_t last_event_sequence = 0;
+    std::deque<TimelineEntry> timeline;
+
+    double last_direct_render_seconds = -1000.0;
+    bool direct_rendered = false;
+    bool force_direct_render = true;
+
+    bool have_aux_key = false;
+    ViewKey aux_key{};
+    bool have_obs_key = false;
+    ViewKey obs_key{};
+};
+
+struct UiActions
+{
+    bool toggle_run = false;
+    bool step = false;
+    bool reset = false;
+    bool cycle_speed = false;
+    bool save_json = false;
+    bool save_csv = false;
+    int select_tab = -1;
+    bool has_param = false;
+    std::string param_name;
+    double param_value = 0.0;
+};
+
+auto fmt(char const* format, ...) -> std::string
+{
+    char buffer[512] = {};
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    return buffer;
+}
+
+auto parse_double(std::string const& text, char const* what) -> double
+{
+    std::size_t used = 0;
+    double value = 0.0;
+    try {
+        value = std::stod(text, &used);
+    } catch (std::exception const&) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    if (used != text.size() || !std::isfinite(value)) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    return value;
+}
+
+auto parse_uint64(std::string const& text, char const* what) -> std::uint64_t
+{
+    std::size_t used = 0;
+    unsigned long long value = 0;
+    try {
+        value = std::stoull(text, &used, 10);
+    } catch (std::exception const&) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    if (used != text.size()) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    return static_cast<std::uint64_t>(value);
+}
+
+auto parse_int(std::string const& text, char const* what) -> int
+{
+    std::size_t used = 0;
+    int value = 0;
+    try {
+        value = std::stoi(text, &used, 10);
+    } catch (std::exception const&) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    if (used != text.size()) {
+        throw std::invalid_argument(fmt("invalid %s: %s", what, text.c_str()));
+    }
+    return value;
+}
+
+void parse_window(std::string const& value, CliOptions& options)
+{
+    const auto split = value.find('x');
+    if (split == std::string::npos) {
+        throw std::invalid_argument("expected --window=WxH, got: " + value);
+    }
+    options.window_width = parse_int(value.substr(0, split), "window width");
+    options.window_height = parse_int(value.substr(split + 1U), "window height");
+    if (options.window_width <= 0 || options.window_height <= 0) {
+        throw std::invalid_argument("window dimensions must be positive");
+    }
+}
+
+void parse_auto_param(std::string const& value, CliOptions& options)
+{
+    const auto equals = value.find('=');
+    if (equals == std::string::npos || equals == 0U || equals + 1U >= value.size()) {
+        throw std::invalid_argument("expected --auto-param=name=value, got: " + value);
+    }
+    options.auto_params.emplace_back(value.substr(0, equals),
+                                     parse_double(value.substr(equals + 1U), "auto param value"));
+}
+
+CliOptions parse_args(int argc, char** argv)
+{
+    if (argc < 3) {
+        throw std::invalid_argument(
+            "usage: fogrescue_workbench_gui <scene_json> <out_dir> [label=qr.png ...] "
+            "[--seed=N] [--obs-delay-ms=F] [--obs-jitter-ms=F] [--cmd-delay-ms=F] "
+            "[--cmd-jitter-ms=F] [--speed-sigma=F] [--steer-sigma=F] [--window=WxH] "
+            "[--font=path] [--auto-steps=N] [--auto-param=name=value]... "
+            "[--screenshot=path] [--hidden]");
+    }
+    CliOptions options;
+    options.scene_path = argv[1];
+    options.out_dir = argv[2];
+    for (int i = 3; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--hidden") {
+            options.hidden = true;
+            continue;
+        }
+        if (arg == "--auto-reset") {
+            options.auto_reset = true;
+            continue;
+        }
+        if (arg.rfind("--window=", 0) == 0) {
+            parse_window(arg.substr(9U), options);
+        } else if (arg.rfind("--font=", 0) == 0) {
+            options.font_path = arg.substr(7U);
+        } else if (arg.rfind("--seed=", 0) == 0) {
+            options.seed = parse_uint64(arg.substr(7U), "seed");
+        } else if (arg.rfind("--obs-delay-ms=", 0) == 0) {
+            options.obs_delay_ms = parse_double(arg.substr(15U), "observation delay");
+        } else if (arg.rfind("--obs-jitter-ms=", 0) == 0) {
+            options.obs_jitter_ms = parse_double(arg.substr(16U), "observation jitter");
+        } else if (arg.rfind("--cmd-delay-ms=", 0) == 0) {
+            options.cmd_delay_ms = parse_double(arg.substr(15U), "command delay");
+        } else if (arg.rfind("--cmd-jitter-ms=", 0) == 0) {
+            options.cmd_jitter_ms = parse_double(arg.substr(16U), "command jitter");
+        } else if (arg.rfind("--speed-sigma=", 0) == 0) {
+            options.speed_sigma = parse_double(arg.substr(14U), "speed sigma");
+        } else if (arg.rfind("--steer-sigma=", 0) == 0) {
+            options.steer_sigma = parse_double(arg.substr(14U), "steering sigma");
+        } else if (arg.rfind("--auto-steps=", 0) == 0) {
+            options.auto_steps = parse_int(arg.substr(13U), "auto steps");
+        } else if (arg.rfind("--auto-param=", 0) == 0) {
+            parse_auto_param(arg.substr(13U), options);
+        } else if (arg.rfind("--tab=", 0) == 0) {
+            options.initial_tab = parse_int(arg.substr(6U), "tab");
+            if (options.initial_tab < 0 || options.initial_tab >= kTabCount) {
+                throw std::invalid_argument("--tab must be in [0, 4]");
+            }
+        } else if (arg.rfind("--screenshot=", 0) == 0) {
+            options.screenshot_path = arg.substr(13U);
+        } else if (arg.rfind("--", 0) == 0) {
+            throw std::invalid_argument("unknown option: " + arg);
+        } else {
+            const auto equals = arg.find('=');
+            if (equals == std::string::npos || equals == 0U || equals + 1U >= arg.size()) {
+                throw std::invalid_argument("expected label=qr.png argument, got: " + arg);
+            }
+            options.qr_assets[arg.substr(0, equals)] = arg.substr(equals + 1U);
+        }
+    }
+    if (options.obs_delay_ms < 0.0 || options.obs_jitter_ms < 0.0 || options.cmd_delay_ms < 0.0 ||
+        options.cmd_jitter_ms < 0.0 || options.speed_sigma < 0.0 || options.steer_sigma < 0.0) {
+        throw std::invalid_argument("delays, jitter and noise sigmas must be non-negative");
+    }
+    if (options.auto_steps < 0 &&
+        (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
+        throw std::invalid_argument(
+            "--auto-param/--auto-reset/--screenshot require --auto-steps=N");
+    }
+    if (options.auto_steps == 0 && (!options.auto_params.empty() || options.auto_reset)) {
+        throw std::invalid_argument("--auto-param/--auto-reset require at least one auto step");
+    }
+    return options;
+}
+
+auto source_name(ObservationSource source) -> char const*
+{
+    return source == ObservationSource::kScreenCapture ? "screen_capture" : "virtual_camera";
+}
+
+auto pixel_format_name(fogrescue::core::PixelFormat format) -> char const*
+{
+    switch (format) {
+        case fogrescue::core::PixelFormat::kRgb8:
+            return "rgb8";
+        case fogrescue::core::PixelFormat::kBgr8:
+            return "bgr8";
+        case fogrescue::core::PixelFormat::kGray8:
+            return "gray8";
+    }
+    return "unknown";
+}
+
+auto steering_kind_name(fogrescue::core::SteeringKind kind) -> char const*
+{
+    switch (kind) {
+        case fogrescue::core::SteeringKind::kFrontWheelRad:
+            return "front_wheel_rad";
+        case fogrescue::core::SteeringKind::kYawRateRadPerS:
+            return "yaw_rate_rad_per_s";
+        case fogrescue::core::SteeringKind::kServoShafRad:
+            return "servo_shaft_rad";
+    }
+    return "unknown";
+}
+
+auto trim_to_width(Font font, std::string text, float size, float max_width) -> std::string
+{
+    if (text_width(font, text, size) <= max_width) {
+        return text;
+    }
+    while (!text.empty() && text_width(font, text + "...", size) > max_width) {
+        text.pop_back();
+    }
+    return text + "...";
+}
+
+auto summarize_event(std::string const& kind, std::string const& payload_json) -> std::string
+{
+    using Json = nlohmann::json;
+    Json payload = Json::parse(payload_json, nullptr, false);
+    if (payload.is_discarded() || !payload.is_object()) {
+        return trim_to_width(GetFontDefault(), payload_json, 12.0f, 240.0f);
+    }
+    auto string_field = [&](char const* key, char const* fallback = "") -> std::string {
+        auto it = payload.find(key);
+        if (it == payload.end()) {
+            return fallback;
+        }
+        if (it->is_string()) {
+            return it->get<std::string>();
+        }
+        return it->dump();
+    };
+    auto number_field = [&](char const* key, double fallback = 0.0) -> double {
+        auto it = payload.find(key);
+        if (it == payload.end() || !it->is_number()) {
+            return fallback;
+        }
+        return it->get<double>();
+    };
+    if (kind == "session_start") {
+        return fmt("start generation=%llu",
+                   static_cast<unsigned long long>(payload.value("generation", 0ULL)));
+    }
+    if (kind == "session_reset") {
+        return fmt("reset gen %llu -> %llu",
+                   static_cast<unsigned long long>(payload.value("old_generation", 0ULL)),
+                   static_cast<unsigned long long>(payload.value("new_generation", 0ULL)));
+    }
+    if (kind == "frame_submit") {
+        return fmt("frame #%llu gen=%llu %dx%d %s %s",
+                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
+                   static_cast<unsigned long long>(payload.value("session_generation", 0ULL)),
+                   payload.value("width", 0), payload.value("height", 0),
+                   string_field("pixel_format").c_str(), string_field("result").c_str());
+    }
+    if (kind == "observation") {
+        const double capture = number_field("capture_time_ns");
+        const double delivery = number_field("actual_delivery_time_ns");
+        return fmt("frame #%llu delivered %.1fms %s %dx%d%s",
+                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
+                   (delivery - capture) / 1.0e6, string_field("source").c_str(),
+                   payload.value("width", 0), payload.value("height", 0),
+                   payload.value("frame_pixels_recorded", false) ? " pixels" : "");
+    }
+    if (kind == "debug_output") {
+        const std::size_t texts =
+            payload.contains("texts") && payload["texts"].is_array() ? payload["texts"].size() : 0U;
+        const std::size_t detections =
+            payload.contains("detections") && payload["detections"].is_array()
+                ? payload["detections"].size()
+                : 0U;
+        return fmt("frame #%llu texts=%zu detections=%zu",
+                   static_cast<unsigned long long>(payload.value("source_frame_id", 0ULL)), texts,
+                   detections);
+    }
+    if (kind == "algorithm_timing") {
+        return fmt("frame #%llu wall=%.2fms applied=%s",
+                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
+                   number_field("wall_duration_ns") / 1.0e6,
+                   payload.value("applied", false) ? "yes" : "no");
+    }
+    if (kind == "effective_command") {
+        return fmt("cmd #%llu v=%.3f%+.3f->%.3f steer=%.4f%+.4f->%.4f",
+                   static_cast<unsigned long long>(payload.value("command_sequence", 0ULL)),
+                   number_field("original_speed_mps"), number_field("speed_noise_delta_mps"),
+                   number_field("effective_speed_mps"), number_field("original_steering_value"),
+                   number_field("steering_noise_delta"), number_field("effective_steering_value"));
+    }
+    if (kind == "parameter_change") {
+        return fmt("%s=%s applied=%s", string_field("name").c_str(), string_field("value").c_str(),
+                   payload.value("applied", false) ? "yes" : "no");
+    }
+    if (kind == "mission_event") {
+        return fmt("rule=%s type=%s label=%s", string_field("rule_id").c_str(),
+                   string_field("type").c_str(), string_field("event_label").c_str());
+    }
+    if (kind == "error") {
+        return string_field("message");
+    }
+    return payload.dump();
+}
+
+void update_timeline(WorkbenchSession& session, UiState& state)
+{
+    auto const& events = session.events();
+    std::vector<fogrescue::core::ExperimentEvent const*> fresh;
+    for (auto it = events.rbegin(); it != events.rend(); ++it) {
+        if (it->sequence <= state.last_event_sequence) {
+            break;
+        }
+        fresh.push_back(&(*it));
+    }
+    for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) {
+        TimelineEntry entry;
+        entry.sequence = (*it)->sequence;
+        entry.sim_time_ns = (*it)->sim_time_ns;
+        entry.generation = (*it)->session_generation;
+        entry.kind = (*it)->kind;
+        entry.summary = summarize_event((*it)->kind, (*it)->payload_json);
+        state.timeline.push_back(std::move(entry));
+        state.last_event_sequence = (*it)->sequence;
+    }
+    while (state.timeline.size() > 400U) {
+        state.timeline.pop_front();
+    }
+}
+
+auto tab_to_direct_view(int tab) -> std::optional<ViewKind>
+{
+    switch (tab) {
+        case 0:
+            return ViewKind::kDeveloper;
+        case 1:
+            return ViewKind::kReferee;
+        case 3:
+            return ViewKind::kVehicleCamera;
+        default:
+            return std::nullopt;
+    }
+}
+
+void update_visuals(WorkbenchSession& session, UiState& state, TextureSlot& view_tex,
+                    TextureSlot& obs_tex, double now_seconds, bool force_direct)
+{
+    if (auto kind = tab_to_direct_view(state.active_tab); kind.has_value()) {
+        const bool due =
+            force_direct || state.force_direct_render || !state.direct_rendered ||
+            (now_seconds - state.last_direct_render_seconds) >= kDirectViewIntervalSeconds;
+        if (due) {
+            RenderedImage const& image = session.render_direct_view(*kind);
+            view_tex.update(image.width, image.height, image.pixels.data());
+            state.last_direct_render_seconds = now_seconds;
+            state.direct_rendered = true;
+            state.force_direct_render = false;
+        }
+    } else if (state.active_tab == 2) {
+        if (RenderedImage const* display = session.latest_display_image(); display != nullptr) {
+            const ViewKey key{2, session.runtime().generation(),
+                              static_cast<std::uint64_t>(display->world_time_ns)};
+            if (!state.have_aux_key || !(key == state.aux_key)) {
+                view_tex.update(display->width, display->height, display->pixels.data());
+                state.aux_key = key;
+                state.have_aux_key = true;
+            }
+        }
+    } else if (state.active_tab == 4) {
+        if (Frame const* captured = session.latest_captured_frame(); captured != nullptr) {
+            const ViewKey key{4, captured->session_generation(), captured->frame_id()};
+            if (!state.have_aux_key || !(key == state.aux_key)) {
+                view_tex.update(captured->width(), captured->height(), captured->data());
+                state.aux_key = key;
+                state.have_aux_key = true;
+            }
+        }
+    }
+
+    const auto observation = session.latest_delivered_observation();
+    if (observation.has_value()) {
+        const ViewKey key{9, observation->session_generation, observation->frame_id};
+        if (!state.have_obs_key || !(key == state.obs_key)) {
+            const Frame& frame = observation->frame;
+            obs_tex.update(frame.width(), frame.height(), frame.data());
+            state.obs_key = key;
+            state.have_obs_key = true;
+        }
+    } else if (state.have_obs_key || obs_tex.valid()) {
+        obs_tex.clear();
+        state.have_obs_key = false;
+    }
+}
+
+void draw_badge(Font font, float& x, float y, std::string const& text, Color color)
+{
+    const float width = text_width(font, text, 13.0f) + 14.0f;
+    const Rectangle rect{x, y, width, 26.0f};
+    DrawRectangleRounded(rect, 0.25f, 6, Color{26, 30, 38, 255});
+    DrawRectangleRoundedLinesEx(rect, 0.25f, 6, 1.0f, color);
+    draw_text_centered(font, text, RectF{x, y, width, 26.0f}, 13.0f, color);
+    x += width + 8.0f;
+}
+
+void draw_view_panel(Font font, WorkbenchSession& session, UiState& state,
+                     TextureSlot const& view_tex, RectF rect, bool interactive, UiActions& actions)
+{
+    RectF const content = draw_panel(font, rect, "WORLD VIEW");
+    const float gap = 4.0f;
+    const float tab_width =
+        (content.w - gap * static_cast<float>(kTabCount - 1)) / static_cast<float>(kTabCount);
+    for (int i = 0; i < kTabCount; ++i) {
+        const RectF tab_rect{content.x + static_cast<float>(i) * (tab_width + gap), content.y,
+                             tab_width, 26.0f};
+        if (draw_button(font, tab_rect, kTabNames[i], state.active_tab == i, true, interactive,
+                        kColorAccent)) {
+            actions.select_tab = i;
+        }
+    }
+    const RectF image_area{content.x, content.y + 32.0f, content.w, content.h - 32.0f};
+    const ImagePlacement placement = draw_image_fit(
+        view_tex.texture(), view_tex.width(), view_tex.height(), image_area, Color{8, 10, 14, 255});
+    if (!placement.valid) {
+        draw_text(font, "view not rendered yet", image_area.x + 8.0f, image_area.y + 8.0f, 14.0f,
+                  kColorMuted);
+        return;
+    }
+    std::string label;
+    Color label_color = kColorAccent;
+    if (state.active_tab == 0) {
+        label = fmt("DEVELOPER  %dx%d  debug_overlay=ON  algorithm_input=NO", view_tex.width(),
+                    view_tex.height());
+        label_color = kColorYellow;
+    } else if (state.active_tab == 1) {
+        label = fmt("REFEREE  %dx%d  debug_overlay=OFF  algorithm_input=NO", view_tex.width(),
+                    view_tex.height());
+    } else if (state.active_tab == 2) {
+        label =
+            fmt("COMPETITION DISPLAY  %dx%d  screen source", view_tex.width(), view_tex.height());
+    } else if (state.active_tab == 3) {
+        label = fmt("VEHICLE CAMERA  %dx%d  direct virtual camera  algorithm_input=YES",
+                    view_tex.width(), view_tex.height());
+        label_color = kColorGreen;
+    } else {
+        label = fmt("CAPTURE CAMERA  %dx%d  latest kScreenCapture frame", view_tex.width(),
+                    view_tex.height());
+        label_color = kColorGreen;
+    }
+    const float strip_h = 24.0f;
+    DrawRectangleRec(Rectangle{placement.image_rect.x, placement.image_rect.bottom() - strip_h,
+                               placement.image_rect.w, strip_h},
+                     Color{10, 13, 18, 210});
+    draw_text(font, trim_to_width(font, label, 13.0f, placement.image_rect.w - 12.0f),
+              placement.image_rect.x + 6.0f, placement.image_rect.bottom() - strip_h + 5.0f, 13.0f,
+              label_color);
+    (void)session;
+}
+
+void draw_observation_panel(Font font, WorkbenchSession& session, TextureSlot const& obs_tex,
+                            RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "ALGORITHM OBSERVATION (DELIVERED)");
+    const auto observation = session.latest_delivered_observation();
+    if (!observation.has_value()) {
+        draw_text(font, "waiting for delivered observation...", content.x + 6.0f, content.y + 6.0f,
+                  14.0f, kColorMuted);
+        draw_text(font,
+                  fmt("image delay = %.1f ms",
+                      static_cast<double>(session.config().observation_delay_ns) / 1.0e6),
+                  content.x + 6.0f, content.y + 26.0f, 13.0f, kColorMuted);
+        return;
+    }
+    const Frame& frame = observation->frame;
+    const float info_h = 18.0f;
+    const float image_h = std::max(40.0f, content.h * 0.66f);
+    const RectF image_area{content.x, content.y, content.w, image_h};
+    const ImagePlacement placement = draw_image_fit(
+        obs_tex.texture(), obs_tex.width(), obs_tex.height(), image_area, Color{8, 10, 14, 255});
+    const fogrescue::core::DebugOutput* debug = session.debug_output_for(frame);
+    if (debug != nullptr) {
+        draw_detections(font, placement, frame.width(), frame.height(), debug->detections, 12.0f);
+    }
+
+    const double age_ms =
+        static_cast<double>(session.runtime().now_ns() - frame.capture_time_ns()) / 1.0e6;
+    const double latency_ms =
+        static_cast<double>(observation->actual_delivery_time_ns - frame.capture_time_ns()) / 1.0e6;
+    const std::string info =
+        fmt("frame #%llu gen %llu | %s | %dx%d | age %.1f ms latency %.1f ms",
+            static_cast<unsigned long long>(frame.frame_id()),
+            static_cast<unsigned long long>(frame.session_generation()),
+            source_name(frame.source()), frame.width(), frame.height(), age_ms, latency_ms);
+    draw_text(font, trim_to_width(font, info, 12.0f, content.w), content.x,
+              image_area.bottom() + 2.0f, 12.0f, kColorAccent);
+
+    float y = image_area.bottom() + info_h + 2.0f;
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    if (debug == nullptr) {
+        draw_text(font,
+                  fmt("debug output: no matching result for frame #%llu (pending/stale)",
+                      static_cast<unsigned long long>(frame.frame_id())),
+                  content.x, y, 12.0f, kColorYellow);
+    } else {
+        draw_text(font,
+                  fmt("debug output matched frame #%llu (texts=%zu detections=%zu)",
+                      static_cast<unsigned long long>(debug->source_frame_id), debug->texts.size(),
+                      debug->detections.size()),
+                  content.x, y, 12.0f, kColorGreen);
+        y += 17.0f;
+        for (auto const& text : debug->texts) {
+            if (y + 14.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, trim_to_width(font, "- " + text, 12.0f, content.w), content.x, y, 12.0f,
+                      kColorText);
+            y += 15.0f;
+        }
+        for (auto const& detection : debug->detections) {
+            if (y + 14.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font,
+                      fmt("box %s conf=%.2f (%.0f,%.0f %.0fx%.0f)", detection.label.c_str(),
+                          detection.confidence, detection.x_px, detection.y_px, detection.width_px,
+                          detection.height_px),
+                      content.x, y, 12.0f, kColorGreen);
+            y += 15.0f;
+        }
+    }
+    EndScissorMode();
+}
+
+void draw_timeline_panel(Font font, UiState& state, RectF rect, bool interactive)
+{
+    RectF const content = draw_panel(font, rect, "EVENT TIMELINE");
+    const std::string count_text = fmt("%zu events", state.timeline.size());
+    draw_text(font, count_text, rect.x + rect.w - text_width(font, count_text, 12.0f) - 12.0f,
+              rect.y + 6.0f, 12.0f, kColorMuted);
+    if (interactive && content.contains(GetMousePosition())) {
+        const float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f) {
+            state.timeline_scroll_lines += static_cast<double>(wheel) * 3.0;
+        }
+    }
+    const float line_h = 15.0f;
+    const int max_rows = std::max(1, static_cast<int>(content.h / line_h));
+    const int total = static_cast<int>(state.timeline.size());
+    const double max_scroll = static_cast<double>(std::max(0, total - max_rows));
+    state.timeline_scroll_lines = std::clamp(state.timeline_scroll_lines, 0.0, max_scroll);
+    int end_row = total - static_cast<int>(state.timeline_scroll_lines);
+    end_row = std::clamp(end_row, 0, total);
+    const int start_row = std::max(0, end_row - max_rows);
+
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    float y = content.y;
+    for (int i = start_row; i < end_row; ++i) {
+        auto const& entry = state.timeline[static_cast<std::size_t>(i)];
+        const bool is_last = (i == total - 1);
+        const Color base = is_last ? kColorText : kColorMuted;
+        const std::string prefix =
+            fmt("%7.1fms g%llu ", static_cast<double>(entry.sim_time_ns) / 1.0e6,
+                static_cast<unsigned long long>(entry.generation));
+        const std::string kind = trim_to_width(font, entry.kind, 12.0f, 104.0f);
+        draw_text(font, prefix + kind, content.x, y, 12.0f,
+                  entry.kind == "error" ? kColorRed : base);
+        const float kind_w = text_width(font, prefix + kind + " ", 12.0f);
+        const std::string summary =
+            trim_to_width(font, entry.summary, 12.0f, std::max(20.0f, content.w - kind_w));
+        draw_text(font, summary, content.x + kind_w, y, 12.0f,
+                  entry.kind == "error" ? kColorRed : base);
+        y += line_h;
+    }
+    EndScissorMode();
+}
+
+void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "TELEMETRY / INSPECTOR");
+    const auto telemetry = session.telemetry();
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    float y = content.y;
+    const float line_h = 17.0f;
+    auto line = [&](std::string const& text, Color color = kColorText) {
+        if (y + 13.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, 13.0f, content.w), content.x, y, 13.0f, color);
+        y += line_h;
+    };
+    line(fmt("sim_time %.1f ms | gen %llu | %s", static_cast<double>(telemetry.sim_time_ns) / 1.0e6,
+             static_cast<unsigned long long>(telemetry.generation),
+             telemetry.paused ? "PAUSED" : "RUNNING"),
+         telemetry.paused ? kColorYellow : kColorGreen);
+    line(fmt("healthy=%d errors=%llu history_drop=%llu", telemetry.healthy ? 1 : 0,
+             static_cast<unsigned long long>(telemetry.algorithm_errors),
+             static_cast<unsigned long long>(telemetry.history_dropped)));
+    line(fmt("obs delivered=%llu pending=%zu drop=%llu stale=%llu",
+             static_cast<unsigned long long>(telemetry.delivered_observations),
+             telemetry.observation_pending,
+             static_cast<unsigned long long>(telemetry.observation_dropped +
+                                             telemetry.observation_rejected_full),
+             static_cast<unsigned long long>(telemetry.observation_stale_rejected +
+                                             telemetry.observation_stale_discarded)));
+    line(fmt("cmd submitted=%llu effective=%llu pending=%zu drop=%llu invalid=%llu",
+             static_cast<unsigned long long>(telemetry.submitted_commands),
+             static_cast<unsigned long long>(telemetry.effective_commands),
+             telemetry.command_pending,
+             static_cast<unsigned long long>(telemetry.command_dropped +
+                                             telemetry.command_rejected_full),
+             static_cast<unsigned long long>(telemetry.command_invalid_rejected)));
+    if (telemetry.latest_frame_age_ns.has_value() &&
+        telemetry.latest_observation_latency_ns.has_value()) {
+        line(fmt("frame_age %.1f ms | latency %.1f ms | lag %.1f ms",
+                 static_cast<double>(*telemetry.latest_frame_age_ns) / 1.0e6,
+                 static_cast<double>(*telemetry.latest_observation_latency_ns) / 1.0e6,
+                 telemetry.latest_observation_lag_ns.has_value()
+                     ? static_cast<double>(*telemetry.latest_observation_lag_ns) / 1.0e6
+                     : 0.0));
+    } else {
+        line("frame_age - | latency - | lag -", kColorMuted);
+    }
+    line(fmt("algo wall=%.2f ms apply=%.1f ms frames=%llu",
+             telemetry.last_algorithm_wall_duration_ns.has_value()
+                 ? static_cast<double>(*telemetry.last_algorithm_wall_duration_ns) / 1.0e6
+                 : 0.0,
+             telemetry.last_algorithm_application_time_ns.has_value()
+                 ? static_cast<double>(*telemetry.last_algorithm_application_time_ns) / 1.0e6
+                 : 0.0,
+             static_cast<unsigned long long>(session.algorithm_frames_processed())));
+    line(fmt("events=%zu/%llu dropped=%d", session.events().size(),
+             static_cast<unsigned long long>(telemetry.recorded_events),
+             telemetry.dropped_events > 0 ? 1 : 0));
+    line(fmt("vehicle %s [%s] calibrated=%d",
+             telemetry.vehicle_model_id.empty() ? "none" : telemetry.vehicle_model_id.c_str(),
+             telemetry.vehicle_calibration_status.c_str(), telemetry.vehicle_calibrated ? 1 : 0),
+         telemetry.vehicle_calibrated ? kColorText : kColorYellow);
+    if (!telemetry.mission_id.empty()) {
+        line(fmt("mission %s [%s] events=%llu", telemetry.mission_id.c_str(),
+                 telemetry.mission_status.c_str(),
+                 static_cast<unsigned long long>(telemetry.mission_events_recorded)));
+    }
+    const auto pose = session.runtime().current_snapshot()->physical.vehicle_pose;
+    line(fmt("pose x=%.3f y=%.3f yaw=%.3f rad", pose.x_m, pose.y_m, pose.yaw_rad));
+    EndScissorMode();
+}
+
+void draw_command_panel(Font font, WorkbenchSession& session, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "COMMAND PROVENANCE");
+    const auto command = session.latest_effective_command();
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    if (!command.has_value()) {
+        draw_text(font, "no effective command yet", content.x, content.y, 13.0f, kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    float y = content.y;
+    auto line = [&](std::string const& text, Color color = kColorText) {
+        if (y + 13.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, 13.0f, content.w), content.x, y, 13.0f, color);
+        y += 18.0f;
+    };
+    line(fmt("seq #%llu gen %llu kind %s",
+             static_cast<unsigned long long>(command->command_sequence),
+             static_cast<unsigned long long>(command->session_generation),
+             steering_kind_name(command->steering_kind)));
+    line(fmt("speed orig=%.3f delta=%+.3f effective=%.3f m/s", command->original_speed_mps,
+             command->speed_noise_delta_mps, command->effective_speed_mps),
+         kColorGreen);
+    line(fmt("steer orig=%.4f delta=%+.4f effective=%.4f", command->original_steering_value,
+             command->steering_noise_delta, command->effective_steering_value),
+         kColorAccent);
+    line(fmt("issued %.1f ms -> target %.1f ms -> actual %.1f ms",
+             static_cast<double>(command->issued_time_ns) / 1.0e6,
+             static_cast<double>(command->target_effective_time_ns) / 1.0e6,
+             static_cast<double>(command->actual_effective_time_ns) / 1.0e6));
+    line(fmt(
+        "effective delay %.1f ms",
+        static_cast<double>(command->actual_effective_time_ns - command->issued_time_ns) / 1.0e6));
+    EndScissorMode();
+}
+
+void draw_plots_panel(Font font, WorkbenchSession& session, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "TIME-SERIES (same simulation time axis)");
+    PlotSeries original{"orig m/s", {}, kColorYellow};
+    PlotSeries effective{"eff m/s", {}, kColorGreen};
+    auto const& commands = session.runtime().effective_commands();
+    const std::size_t cmd_start = commands.size() > 120U ? commands.size() - 120U : 0U;
+    for (std::size_t i = cmd_start; i < commands.size(); ++i) {
+        auto const& command = commands[i];
+        const double x_ms = static_cast<double>(command.actual_effective_time_ns) / 1.0e6;
+        original.points.push_back(PlotPoint{x_ms, command.original_speed_mps});
+        effective.points.push_back(PlotPoint{x_ms, command.effective_speed_mps});
+    }
+    PlotSeries latency{"latency ms", {}, kColorAccent};
+    PlotSeries lag{"lag ms", {}, kColorOrange};
+    auto const& observations = session.runtime().delivered_observations();
+    const std::size_t obs_start = observations.size() > 120U ? observations.size() - 120U : 0U;
+    for (std::size_t i = obs_start; i < observations.size(); ++i) {
+        auto const& observation = observations[i];
+        const double x_ms = static_cast<double>(observation.actual_delivery_time_ns) / 1.0e6;
+        latency.points.push_back(
+            PlotPoint{x_ms, static_cast<double>(observation.actual_delivery_time_ns -
+                                                observation.frame.capture_time_ns()) /
+                                1.0e6});
+        lag.points.push_back(
+            PlotPoint{x_ms, static_cast<double>(observation.actual_delivery_time_ns -
+                                                observation.target_delivery_time_ns) /
+                                1.0e6});
+    }
+    const float half = content.h * 0.5f;
+    const RectF top_plot{content.x, content.y, content.w, half};
+    const RectF bottom_plot{content.x, content.y + half, content.w, half};
+    draw_plot(font, top_plot, "Command speed", "time ms", "m/s", {original, effective}, 11.0f);
+    draw_plot(font, bottom_plot, "Observation timing", "time ms", "ms", {latency, lag}, 11.0f);
+}
+
+void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, RectF rect,
+                         bool interactive, UiActions& actions)
+{
+    RectF const content = draw_panel(font, rect, "CONTROLS");
+    float x = content.x;
+    const float y = content.y;
+    const float h = 26.0f;
+    const float gap = 5.0f;
+    auto next_button = [&](float width) -> RectF {
+        RectF r{x, y, width, h};
+        x += width + gap;
+        return r;
+    };
+    if (draw_button(font, next_button(64.0f), state.running ? "Pause" : "Run", state.running, true,
+                    interactive, kColorGreen)) {
+        actions.toggle_run = true;
+    }
+    if (draw_button(font, next_button(50.0f), "Step", false, true, interactive, kColorAccent)) {
+        actions.step = true;
+    }
+    if (draw_button(font, next_button(54.0f), "Reset", false, true, interactive, kColorRed)) {
+        actions.reset = true;
+    }
+    if (draw_button(font, next_button(78.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
+                    false, true, interactive, kColorPurple)) {
+        actions.cycle_speed = true;
+    }
+    if (draw_button(font, next_button(78.0f), "Save JSON", false, true, interactive)) {
+        actions.save_json = true;
+    }
+    if (draw_button(font, next_button(74.0f), "Save CSV", false, true, interactive)) {
+        actions.save_csv = true;
+    }
+
+    const auto config = session.algorithm_config();
+    const float row2_y = content.y + 29.0f;
+    const float row3_y = content.y + 54.0f;
+    auto param_pair = [&](float row_x, float row_y, std::string const& label,
+                          std::string const& name, double value, double step) {
+        if (row_y + 22.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, label, row_x, row_y + 4.0f, 13.0f, kColorText);
+        const float button_x = row_x + 138.0f;
+        if (draw_button(font, RectF{button_x, row_y, 38.0f, 22.0f}, "-", false, true,
+                        interactive)) {
+            actions.has_param = true;
+            actions.param_name = name;
+            actions.param_value = value - step;
+        }
+        if (draw_button(font, RectF{button_x + 42.0f, row_y, 38.0f, 22.0f}, "+", false, true,
+                        interactive)) {
+            actions.has_param = true;
+            actions.param_name = name;
+            actions.param_value = value + step;
+        }
+    };
+    param_pair(content.x, row2_y, fmt("Cruise %.2f m/s", config.cruise_speed_mps),
+               "demo_vision.cruise_speed_mps", config.cruise_speed_mps, 0.1);
+    param_pair(content.x + content.w * 0.5f, row2_y,
+               fmt("Slowed %.2f m/s", config.slowed_speed_mps), "demo_vision.slowed_speed_mps",
+               config.slowed_speed_mps, 0.1);
+    param_pair(content.x, row3_y, fmt("SteerGain %.2f rad", config.steering_gain_rad),
+               "demo_vision.steering_gain_rad", config.steering_gain_rad, 0.05);
+}
+
+void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, UiState& state,
+                    TextureSlot const& view_tex, TextureSlot const& obs_tex, int width, int height,
+                    bool interactive, UiActions& actions)
+{
+    const Font font = font_handle.get();
+    const float top_h = 46.0f;
+    const float bottom_h = 28.0f;
+    const float margin = 8.0f;
+
+    DrawRectangleRec(Rectangle{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)},
+                     kColorBackground);
+    DrawRectangleRec(Rectangle{0.0f, 0.0f, static_cast<float>(width), top_h}, kColorPanelAlt);
+    DrawLineEx(Vector2{0.0f, top_h}, Vector2{static_cast<float>(width), top_h}, 1.0f, kColorBorder);
+
+    const auto telemetry = session.telemetry();
+    float bx = margin;
+    const float badge_y = 10.0f;
+    draw_badge(font, bx, badge_y, "SYNTHETIC", kColorAccent);
+    const auto& scene = session.scene();
+    const bool compact_top = width < 1500;
+    draw_badge(font, bx, badge_y,
+               compact_top ? fmt("SCENE %s", scene.id.c_str())
+                           : fmt("SCENE %s [%s]", scene.id.c_str(), scene.status.c_str()),
+               kColorYellow);
+    draw_badge(font, bx, badge_y,
+               fmt("VEHICLE %s %s",
+                   telemetry.vehicle_model_id.empty() ? "none" : telemetry.vehicle_model_id.c_str(),
+                   telemetry.vehicle_calibrated ? "CALIBRATED" : "UNCALIBRATED"),
+               telemetry.vehicle_calibrated ? kColorGreen : kColorRed);
+    draw_badge(font, bx, badge_y, "OPTICS UNCALIBRATED", kColorYellow);
+    draw_badge(font, bx, badge_y,
+               fmt("ALGO DemoVisionAlgorithm %s", state.running ? "RUNNING" : "PAUSED"),
+               state.running ? kColorGreen : kColorYellow);
+    const std::string right_status =
+        compact_top
+            ? fmt("sim %.1fms g%llu %s", static_cast<double>(telemetry.sim_time_ns) / 1.0e6,
+                  static_cast<unsigned long long>(telemetry.generation),
+                  telemetry.healthy ? "ok" : "ERR")
+            : fmt("sim %.1f ms | gen %llu | healthy=%d",
+                  static_cast<double>(telemetry.sim_time_ns) / 1.0e6,
+                  static_cast<unsigned long long>(telemetry.generation), telemetry.healthy ? 1 : 0);
+    const float right_w = text_width(font, right_status, 13.0f);
+    draw_text(font, right_status, static_cast<float>(width) - right_w - margin, 14.0f, 13.0f,
+              telemetry.healthy ? kColorText : kColorRed);
+
+    const float content_y = top_h + margin;
+    const float content_h = static_cast<float>(height) - top_h - bottom_h - margin * 2.0f;
+    const float usable_w = static_cast<float>(width) - margin * 3.0f;
+    const float left_w = usable_w * 0.62f;
+    const float right_w_col = usable_w - left_w;
+    const float left_x = margin;
+    const float right_x = margin * 2.0f + left_w;
+    if (content_h < 120.0f || usable_w < 320.0f) {
+        draw_text(font, "window too small", margin, content_y, 14.0f, kColorRed);
+        return;
+    }
+
+    const float left_top_h = content_h * 0.58f;
+    const float lower_y = content_y + left_top_h + margin;
+    const float lower_h = content_h - left_top_h - margin;
+    const float obs_w = left_w * 0.57f;
+    const float timeline_w = left_w - obs_w - margin;
+
+    draw_view_panel(font, session, state, view_tex, RectF{left_x, content_y, left_w, left_top_h},
+                    interactive, actions);
+    draw_observation_panel(font, session, obs_tex, RectF{left_x, lower_y, obs_w, lower_h});
+    draw_timeline_panel(font, state, RectF{left_x + obs_w + margin, lower_y, timeline_w, lower_h},
+                        interactive);
+
+    const float controls_h = std::min(118.0f, content_h * 0.20f);
+    const float telemetry_h = content_h * 0.26f;
+    const float command_h = content_h * 0.18f;
+    const float plots_h =
+        std::max(60.0f, content_h - controls_h - telemetry_h - command_h - margin * 3.0f);
+    float ry = content_y;
+    draw_controls_panel(font, session, state, RectF{right_x, ry, right_w_col, controls_h},
+                        interactive, actions);
+    ry += controls_h + margin;
+    draw_telemetry_panel(font, session, RectF{right_x, ry, right_w_col, telemetry_h});
+    ry += telemetry_h + margin;
+    draw_command_panel(font, session, RectF{right_x, ry, right_w_col, command_h});
+    ry += command_h + margin;
+    draw_plots_panel(font, session, RectF{right_x, ry, right_w_col, plots_h});
+
+    DrawRectangleRec(
+        Rectangle{0.0f, static_cast<float>(height) - bottom_h, static_cast<float>(width), bottom_h},
+        kColorPanelAlt);
+    DrawLineEx(Vector2{0.0f, static_cast<float>(height) - bottom_h},
+               Vector2{static_cast<float>(width), static_cast<float>(height) - bottom_h}, 1.0f,
+               kColorBorder);
+    draw_text(font, state.status_message, margin, static_cast<float>(height) - bottom_h + 7.0f,
+              13.0f, state.status_error ? kColorRed : kColorText);
+    const std::string hint = "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  Esc Quit";
+    const float hint_w = text_width(font, hint, 12.0f);
+    draw_text(font, hint, static_cast<float>(width) - hint_w - margin,
+              static_cast<float>(height) - bottom_h + 8.0f, 12.0f, kColorMuted);
+}
+
+auto save_experiments(WorkbenchSession& session, CliOptions const& options, bool json, bool csv)
+    -> std::string
+{
+    try {
+        std::filesystem::create_directories(options.out_dir);
+        if (json) {
+            session.save_experiment_json(options.out_dir / "experiment.json");
+        }
+        if (csv) {
+            session.save_experiment_csv(options.out_dir / "experiment.csv");
+        }
+    } catch (std::exception const& error) {
+        return error.what();
+    }
+    return {};
+}
+
+void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& actions,
+                   CliOptions const& options)
+{
+    if (actions.select_tab >= 0 && actions.select_tab < kTabCount &&
+        actions.select_tab != state.active_tab) {
+        state.active_tab = actions.select_tab;
+        state.direct_rendered = false;
+        state.have_aux_key = false;
+        state.force_direct_render = true;
+        state.status_message = fmt("View: %s", kTabNames[state.active_tab]);
+        state.status_error = false;
+    }
+    if (actions.toggle_run) {
+        state.running = !state.running;
+        session.set_paused(!state.running);
+        state.status_message = state.running ? "Running" : "Paused";
+        state.status_error = false;
+    }
+    if (actions.step) {
+        if (state.running) {
+            state.running = false;
+        }
+        session.set_paused(true);
+        const bool stepped = session.step_once();
+        state.force_direct_render = true;
+        state.status_message = stepped ? "Stepped one physics step (paused)" : "Step failed";
+        state.status_error = !stepped;
+    }
+    if (actions.reset) {
+        session.reset_session();
+        state.step_accumulator_seconds = 0.0;
+        state.direct_rendered = false;
+        state.have_aux_key = false;
+        state.have_obs_key = false;
+        state.force_direct_render = true;
+        state.status_message = "Session reset: new generation, timeline retained";
+        state.status_error = false;
+    }
+    if (actions.cycle_speed) {
+        state.speed_index = (state.speed_index + 1) % 3;
+        state.status_message = fmt("Simulation speed %s", kSpeedLabels[state.speed_index]);
+        state.status_error = false;
+    }
+    if (actions.save_json) {
+        const std::string error = save_experiments(session, options, true, false);
+        state.status_message =
+            error.empty() ? fmt("Saved %s", (options.out_dir / "experiment.json").string().c_str())
+                          : "Save JSON failed: " + error;
+        state.status_error = !error.empty();
+    }
+    if (actions.save_csv) {
+        const std::string error = save_experiments(session, options, false, true);
+        state.status_message =
+            error.empty() ? fmt("Saved %s", (options.out_dir / "experiment.csv").string().c_str())
+                          : "Save CSV failed: " + error;
+        state.status_error = !error.empty();
+    }
+    if (actions.has_param) {
+        const std::string error =
+            session.apply_algorithm_parameter(actions.param_name, actions.param_value);
+        if (error.empty()) {
+            state.status_message = fmt("parameter_change %s=%g recorded",
+                                       actions.param_name.c_str(), actions.param_value);
+            state.status_error = false;
+        } else {
+            state.status_message = "Parameter rejected: " + error;
+            state.status_error = true;
+        }
+    }
+}
+
+auto read_file_text(std::filesystem::path const& path) -> std::string
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("cannot open file: " + path.string());
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+}
+
+auto build_session_config(CliOptions const& options,
+                          std::shared_ptr<fogrescue::core::SceneDefinition> scene,
+                          std::string scene_json) -> WorkbenchSessionConfig
+{
+    WorkbenchSessionConfig config;
+    config.scene_path = options.scene_path;
+    config.scene_json = std::move(scene_json);
+    config.scene = std::move(scene);
+    config.output_dir = options.out_dir;
+    config.qr_assets = options.qr_assets;
+    config.seed = options.seed;
+    config.observation_delay_ns =
+        static_cast<fogrescue::core::DurationNs>(std::llround(options.obs_delay_ms * 1.0e6));
+    config.observation_jitter_ns =
+        static_cast<fogrescue::core::DurationNs>(std::llround(options.obs_jitter_ms * 1.0e6));
+    config.command_delay_ns =
+        static_cast<fogrescue::core::DurationNs>(std::llround(options.cmd_delay_ms * 1.0e6));
+    config.command_jitter_ns =
+        static_cast<fogrescue::core::DurationNs>(std::llround(options.cmd_jitter_ms * 1.0e6));
+    config.speed_noise_sigma_mps = options.speed_sigma;
+    config.steering_noise_sigma_rad = options.steer_sigma;
+    config.initial_vehicle_pose =
+        fogrescue::core::Pose2D{scene ? scene->arena_width_m * 0.046875 : 0.15,
+                                scene ? scene->arena_height_m * 0.5 : 1.2, 0.0};
+    return config;
+}
+
+auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& fonts,
+                   TextureSlot& view_tex, TextureSlot& obs_tex, CliOptions const& options) -> int
+{
+    session.set_paused(false);
+    state.running = false;
+    state.active_tab = options.initial_tab;
+    const int param_step = options.auto_steps > 0 ? options.auto_steps / 2 : 0;
+    for (int step = 0; step < options.auto_steps; ++step) {
+        if (step == param_step) {
+            for (auto const& param : options.auto_params) {
+                const std::string error =
+                    session.apply_algorithm_parameter(param.first, param.second);
+                if (!error.empty()) {
+                    std::cerr << "auto parameter error: " << param.first << ": " << error << '\n';
+                    return 1;
+                }
+            }
+            if (options.auto_reset) {
+                session.reset_session();
+            }
+        }
+        if (!session.advance_one_physics_step()) {
+            std::cerr << "auto step failed at step " << step << '\n';
+            return 1;
+        }
+    }
+    session.set_paused(true);
+    state.running = false;
+    update_timeline(session, state);
+    update_visuals(session, state, view_tex, obs_tex, 0.0, true);
+
+    const int width = options.window_width;
+    const int height = options.window_height;
+    RenderTexture2D target = LoadRenderTexture(width, height);
+    if (target.texture.id == 0U) {
+        std::cerr << "failed to create offscreen UI render target\n";
+        return 1;
+    }
+    UiActions actions;
+    BeginTextureMode(target);
+    ClearBackground(kColorBackground);
+    draw_workbench(fonts, session, state, view_tex, obs_tex, width, height, false, actions);
+    EndTextureMode();
+
+    Image image = LoadImageFromTexture(target.texture);
+    if (image.data == nullptr || image.width != width || image.height != height) {
+        if (image.data != nullptr) {
+            UnloadImage(image);
+        }
+        UnloadRenderTexture(target);
+        std::cerr << "failed to read back offscreen UI frame\n";
+        return 1;
+    }
+    ImageFlipVertical(&image);
+    std::vector<std::uint8_t> rgb;
+    rgb.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3U);
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            const Color pixel = GetImageColor(image, x, y);
+            rgb.push_back(pixel.r);
+            rgb.push_back(pixel.g);
+            rgb.push_back(pixel.b);
+        }
+    }
+    UnloadImage(image);
+    UnloadRenderTexture(target);
+
+    const std::filesystem::path screenshot_path =
+        options.screenshot_path.empty() ? (options.out_dir / "workbench_screenshot.png")
+                                        : std::filesystem::path(options.screenshot_path);
+    try {
+        if (!screenshot_path.parent_path().empty()) {
+            std::filesystem::create_directories(screenshot_path.parent_path());
+        }
+        fogrescue::render::WorldRenderer::write_rgb8_png(
+            screenshot_path, width, height, std::span<std::uint8_t const>(rgb.data(), rgb.size()));
+        std::filesystem::create_directories(options.out_dir);
+        {
+            std::ofstream state_file(options.out_dir / "workbench_state.json");
+            state_file << session.export_state_json() << '\n';
+            if (!state_file) {
+                throw std::runtime_error("failed to write workbench_state.json");
+            }
+        }
+        const std::string save_error = save_experiments(session, options, true, true);
+        if (!save_error.empty()) {
+            throw std::runtime_error("failed to save experiment: " + save_error);
+        }
+    } catch (std::exception const& error) {
+        std::cerr << "auto output error: " << error.what() << '\n';
+        return 1;
+    }
+
+    const auto telemetry = session.telemetry();
+    std::cout << "workbench_gui auto scene=" << session.scene().id
+              << " steps=" << options.auto_steps
+              << " sim_time_ms=" << static_cast<double>(telemetry.sim_time_ns) / 1.0e6
+              << " observations=" << telemetry.delivered_observations
+              << " commands=" << telemetry.effective_commands
+              << " events=" << session.events().size() << " screenshot=" << screenshot_path.string()
+              << " state_json=" << (options.out_dir / "workbench_state.json").string()
+              << " calibrated=0 optics_calibrated=0\n";
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    CliOptions options;
+    try {
+        options = parse_args(argc, argv);
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 2;
+    }
+
+    std::shared_ptr<fogrescue::core::SceneDefinition> scene;
+    std::string scene_json;
+    try {
+        scene_json = read_file_text(options.scene_path);
+        scene = std::make_shared<fogrescue::core::SceneDefinition>(
+            fogrescue::core::load_scene_from_json(scene_json));
+        for (auto const& entity : scene->entities) {
+            if (entity.kind == EntityKind::kQrMarker &&
+                options.qr_assets.find(entity.label) == options.qr_assets.end()) {
+                throw std::invalid_argument("missing QR asset for entity '" + entity.id +
+                                            "' label '" + entity.label + "' (pass label=qr.png)");
+            }
+        }
+    } catch (std::exception const& error) {
+        std::cerr << "scene load error: " << error.what() << '\n';
+        return 1;
+    }
+
+    const bool auto_mode = options.auto_steps >= 0;
+    SetTraceLogLevel(LOG_WARNING);
+    if (auto_mode && options.hidden) {
+        SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    } else if (!auto_mode) {
+        SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+    }
+    InitWindow(options.window_width, options.window_height,
+               "FogRescue Workbench - SYNTHETIC / UNCALIBRATED");
+    if (!IsWindowReady()) {
+        std::cerr << "failed to initialize raylib window\n";
+        return 1;
+    }
+    if (!auto_mode) {
+        SetTargetFPS(60);
+    }
+
+    FontHandle fonts;
+    if (!options.font_path.empty() && !fonts.load(options.font_path)) {
+        std::cerr << "warning: failed to load font '" << options.font_path
+                  << "', using default font\n";
+    }
+
+    TextureSlot view_tex;
+    TextureSlot obs_tex;
+    std::unique_ptr<WorkbenchSession> session;
+    try {
+        session =
+            std::make_unique<WorkbenchSession>(build_session_config(options, scene, scene_json));
+    } catch (std::exception const& error) {
+        std::cerr << "workbench session error: " << error.what() << '\n';
+        view_tex.clear();
+        obs_tex.clear();
+        fonts.unload();
+        CloseWindow();
+        return 1;
+    }
+
+    UiState state;
+    state.active_tab = options.initial_tab;
+    state.running = false;
+    session->set_paused(true);
+
+    int exit_code = 0;
+    if (auto_mode) {
+        exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, options);
+    } else {
+        auto last_wall = std::chrono::steady_clock::now();
+        while (!WindowShouldClose()) {
+            const auto now = std::chrono::steady_clock::now();
+            double dt = std::chrono::duration<double>(now - last_wall).count();
+            last_wall = now;
+            if (dt < 0.0) {
+                dt = 0.0;
+            }
+            if (dt > kMaxWallDeltaSeconds) {
+                dt = kMaxWallDeltaSeconds;
+            }
+
+            UiActions actions;
+            if (IsKeyPressed(KEY_SPACE)) {
+                actions.toggle_run = true;
+            }
+            if (IsKeyPressed(KEY_S)) {
+                actions.step = true;
+            }
+            if (IsKeyPressed(KEY_R)) {
+                actions.reset = true;
+            }
+            if (IsKeyPressed(KEY_ONE)) {
+                actions.select_tab = 0;
+            }
+            if (IsKeyPressed(KEY_TWO)) {
+                actions.select_tab = 1;
+            }
+            if (IsKeyPressed(KEY_THREE)) {
+                actions.select_tab = 2;
+            }
+            if (IsKeyPressed(KEY_FOUR)) {
+                actions.select_tab = 3;
+            }
+            if (IsKeyPressed(KEY_FIVE)) {
+                actions.select_tab = 4;
+            }
+            if (IsKeyPressed(KEY_TAB)) {
+                actions.select_tab = (state.active_tab + 1) % kTabCount;
+            }
+            if (IsKeyPressed(KEY_F5)) {
+                actions.save_json = true;
+            }
+            if (IsKeyPressed(KEY_F6)) {
+                actions.save_csv = true;
+            }
+            apply_actions(*session, state, actions, options);
+
+            if (state.running && !session->is_paused()) {
+                const double step_seconds =
+                    static_cast<double>(session->config().physics_step_ns) / 1.0e9;
+                state.step_accumulator_seconds += dt * kSpeedMultipliers[state.speed_index];
+                int steps = 0;
+                while (state.step_accumulator_seconds >= step_seconds &&
+                       steps < kMaxStepsPerUiFrame) {
+                    if (!session->advance_one_physics_step()) {
+                        break;
+                    }
+                    state.step_accumulator_seconds -= step_seconds;
+                    ++steps;
+                }
+                if (steps == kMaxStepsPerUiFrame) {
+                    state.step_accumulator_seconds =
+                        std::min(state.step_accumulator_seconds, step_seconds);
+                }
+            }
+
+            update_timeline(*session, state);
+            const double now_seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+                    .count();
+            update_visuals(*session, state, view_tex, obs_tex, now_seconds, false);
+
+            const int screen_w = GetScreenWidth();
+            const int screen_h = GetScreenHeight();
+            UiActions mouse_actions;
+            BeginDrawing();
+            ClearBackground(kColorBackground);
+            draw_workbench(fonts, *session, state, view_tex, obs_tex, screen_w, screen_h, true,
+                           mouse_actions);
+            EndDrawing();
+            apply_actions(*session, state, mouse_actions, options);
+        }
+    }
+
+    view_tex.clear();
+    obs_tex.clear();
+    fonts.unload();
+    session.reset();
+    CloseWindow();
+    return exit_code;
+}
