@@ -125,7 +125,8 @@ ExperimentRecorder::ExperimentRecorder(ExperimentRecorderConfig config, std::str
     metadata_json_ = metadata.dump();
 }
 
-void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::string payload_json)
+void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
+                                std::uint64_t session_generation)
 {
     if (kind.empty()) {
         throw ExperimentLogError("event kind must not be empty");
@@ -141,6 +142,7 @@ void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::strin
     ExperimentEvent event;
     event.sequence = events_.empty() ? 1U : events_.back().sequence + 1U;
     event.sim_time_ns = sim_time_ns;
+    event.session_generation = session_generation;
     event.kind = std::move(kind);
     event.payload_json = payload.dump();
     events_.push_back(std::move(event));
@@ -177,6 +179,7 @@ auto ExperimentRecorder::export_json(int indent) const -> std::string
         Json item = Json::object();
         item["sequence"] = event.sequence;
         item["sim_time_ns"] = event.sim_time_ns;
+        item["session_generation"] = event.session_generation;
         item["kind"] = event.kind;
         item["payload"] = parse_json_value(event.payload_json, "$.events[].payload");
         events.push_back(std::move(item));
@@ -190,11 +193,13 @@ auto ExperimentRecorder::export_json(int indent) const -> std::string
 
 auto ExperimentRecorder::export_csv() const -> std::string
 {
-    std::string out = "sequence,sim_time_ns,kind,payload_json\n";
+    std::string out = "sequence,sim_time_ns,session_generation,kind,payload_json\n";
     for (auto const& event : events_) {
         out += std::to_string(event.sequence);
         out.push_back(',');
         out += std::to_string(event.sim_time_ns);
+        out.push_back(',');
+        out += std::to_string(event.session_generation);
         out.push_back(',');
         out += csv_escape(event.kind);
         out.push_back(',');
@@ -261,7 +266,8 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
     for (std::size_t i = 0; i < events_value.size(); ++i) {
         const std::string path = "$.events[" + std::to_string(i) + "]";
         const Json& item = require_object(events_value[i], path);
-        require_allowed_keys(item, {"sequence", "sim_time_ns", "kind", "payload"}, path);
+        require_allowed_keys(
+            item, {"sequence", "sim_time_ns", "session_generation", "kind", "payload"}, path);
         ExperimentEvent event;
         event.sequence = require_uint64(require_field(item, "sequence", path), path + ".sequence");
         if (event.sequence <= previous_sequence) {
@@ -274,6 +280,10 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
             throw error_at(path + ".sim_time_ns", "out of range");
         }
         event.sim_time_ns = static_cast<TimeNs>(sim_time);
+        const auto generation_it = item.find("session_generation");
+        if (generation_it != item.end()) {
+            event.session_generation = require_uint64(*generation_it, path + ".session_generation");
+        }
         const Json& kind = require_field(item, "kind", path);
         if (!kind.is_string() || kind.get<std::string>().empty()) {
             throw error_at(path + ".kind", "expected non-empty string");
@@ -351,6 +361,20 @@ auto ExperimentReplay::pop_until(TimeNs target_ns) -> std::vector<ExperimentEven
 void ExperimentReplay::reset() noexcept
 {
     index_ = 0;
+}
+
+auto ExperimentReplay::for_generation(std::uint64_t generation) const -> ExperimentReplay
+{
+    ExperimentLog filtered;
+    filtered.schema_version = log_.schema_version;
+    filtered.metadata_json = log_.metadata_json;
+    filtered.dropped_events = log_.dropped_events;
+    for (auto const& event : log_.events) {
+        if (event.session_generation == generation) {
+            filtered.events.push_back(event);
+        }
+    }
+    return ExperimentReplay(std::move(filtered));
 }
 
 auto base64_encode(std::span<const std::uint8_t> bytes) -> std::string

@@ -188,7 +188,7 @@ void test_recorder_and_replay()
     FOGRE_CHECK(log.events[2].sim_time_ns == 2000);
 
     const std::string csv = recorder.export_csv();
-    FOGRE_CHECK(csv.rfind("sequence,sim_time_ns,kind,payload_json\n", 0) == 0);
+    FOGRE_CHECK(csv.rfind("sequence,sim_time_ns,session_generation,kind,payload_json\n", 0) == 0);
     FOGRE_CHECK(std::count(csv.begin(), csv.end(), '\n') == 4);
 
     ExperimentReplay replay(log);
@@ -206,6 +206,42 @@ void test_recorder_and_replay()
     FOGRE_CHECK(!replay.pop_next().has_value());
     replay.reset();
     FOGRE_CHECK(replay.remaining() == 3);
+
+    // Session-generation aware replay: per-session simulation time is distinct
+    // from global record order, so reset/rewind does not block session selection.
+    {
+        ExperimentRecorderConfig session_config;
+        session_config.max_events = 16;
+        ExperimentRecorder recorder2(session_config, "{}");
+        recorder2.record(0, "start", "{}", 1);
+        recorder2.record(5'000'000'000, "tick", "{}", 1);
+        recorder2.record(10'000'000'000, "tick", "{}", 1);
+        recorder2.record(0, "reset", "{}", 2);
+        recorder2.record(1'000'000'000, "tick", "{}", 2);
+        const auto session_log = load_experiment_log_from_json(recorder2.export_json());
+        FOGRE_CHECK(session_log.events.size() == 5);
+        FOGRE_CHECK(session_log.events[0].session_generation == 1);
+        FOGRE_CHECK(session_log.events[3].session_generation == 2);
+        ExperimentReplay global_replay(session_log);
+        const auto global_early = global_replay.pop_until(1'000'000'000);
+        FOGRE_CHECK(global_early.size() == 1);
+        FOGRE_CHECK(global_early[0].sequence == 1);
+        ExperimentReplay session2 = global_replay.for_generation(2);
+        const auto session2_early = session2.pop_until(1'000'000'000);
+        FOGRE_CHECK(session2_early.size() == 2);
+        if (session2_early.size() == 2) {
+            FOGRE_CHECK(session2_early[0].session_generation == 2);
+            FOGRE_CHECK(session2_early[0].sim_time_ns == 0);
+            FOGRE_CHECK(session2_early[1].sim_time_ns == 1'000'000'000);
+        }
+        FOGRE_CHECK(!session2.next_time_ns().has_value());
+        ExperimentReplay order_replay(session_log);
+        std::uint64_t expected_sequence = 1;
+        while (auto event = order_replay.pop_next()) {
+            FOGRE_CHECK(event->sequence == expected_sequence);
+            ++expected_sequence;
+        }
+    }
 
     // Base64 roundtrip and invalid encodings.
     FOGRE_CHECK(fogrescue::core::base64_encode(std::vector<std::uint8_t>{}) == "");
@@ -387,7 +423,8 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     std::ifstream csv_input(csv_path, std::ios::binary);
     std::string csv_text((std::istreambuf_iterator<char>(csv_input)),
                          std::istreambuf_iterator<char>());
-    FOGRE_CHECK(csv_text.rfind("sequence,sim_time_ns,kind,payload_json\n", 0) == 0);
+    FOGRE_CHECK(csv_text.rfind("sequence,sim_time_ns,session_generation,kind,payload_json\n", 0) ==
+                0);
     std::error_code ignored;
     std::filesystem::remove_all(out_dir, ignored);
 
@@ -474,6 +511,47 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     FOGRE_CHECK(new_command.command_sequence == 1);
 }
 
+void test_bounded_runtime_history(SceneDefinition const& scene)
+{
+    WorkbenchConfig config = base_config(scene);
+    config.runtime.history.max_observations = 1;
+    config.runtime.history.max_debug_outputs = 1;
+    config.runtime.history.max_effective_commands = 1;
+    config.runtime.history.max_algorithm_timings = 1;
+    config.runtime.history.max_errors = 1;
+    ScriptedAlgorithm algorithm;
+    WorkbenchController controller(std::move(config), algorithm);
+
+    const Frame frame1 = make_frame(1, controller.runtime().generation(), 0);
+    FOGRE_CHECK(controller.submit_frame(frame1) == FrameSubmissionResult::kAccepted);
+    FOGRE_CHECK(controller.advance_to(50'000'000) == 10);
+    const Frame frame2 =
+        make_frame(2, controller.runtime().generation(), controller.runtime().now_ns());
+    FOGRE_CHECK(controller.submit_frame(frame2) == FrameSubmissionResult::kAccepted);
+    FOGRE_CHECK(controller.advance_to(100'000'000) == 10);
+
+    const auto& runtime = controller.runtime();
+    FOGRE_CHECK(runtime.delivered_observations().size() == 1);
+    FOGRE_CHECK(runtime.debug_outputs().size() == 1);
+    FOGRE_CHECK(runtime.effective_commands().size() == 1);
+    FOGRE_CHECK(runtime.algorithm_timings().size() == 1);
+    FOGRE_CHECK(runtime.delivered_observation_count() == 2);
+    FOGRE_CHECK(runtime.debug_output_count() == 2);
+    FOGRE_CHECK(runtime.effective_command_count() == 2);
+    FOGRE_CHECK(runtime.algorithm_timing_count() == 2);
+    FOGRE_CHECK(runtime.history_dropped_count() == 4);
+
+    // Workbench callbacks still saw every event despite bounded runtime retention.
+    FOGRE_CHECK(count_events(controller, "observation") == 2);
+    FOGRE_CHECK(count_events(controller, "debug_output") == 2);
+    FOGRE_CHECK(count_events(controller, "algorithm_timing") == 2);
+    FOGRE_CHECK(count_events(controller, "effective_command") == 2);
+    const auto telemetry = controller.telemetry();
+    FOGRE_CHECK(telemetry.delivered_observations == 2);
+    FOGRE_CHECK(telemetry.effective_commands == 2);
+    FOGRE_CHECK(telemetry.history_dropped == 4);
+}
+
 }  // namespace
 
 int main()
@@ -482,5 +560,6 @@ int main()
         load_scene_from_file(std::string(FOGRE_SOURCE_DIR) + "/config/scenes/demo_fog_rescue.json");
     test_recorder_and_replay();
     test_workbench_controls_and_export(scene);
+    test_bounded_runtime_history(scene);
     return fogrescue::test::summary("test_workbench");
 }

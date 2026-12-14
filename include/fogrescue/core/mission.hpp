@@ -76,7 +76,8 @@ struct MissionZoneGeometry
 class MissionEngine
 {
    public:
-    MissionEngine(SceneDefinition const& scene, MissionDefinition definition);
+    explicit MissionEngine(SceneDefinition const& scene, MissionDefinition definition,
+                           std::size_t max_retained_events = 4096);
 
     void reset(TimeNs start_ns = 0);
 
@@ -84,6 +85,8 @@ class MissionEngine
     auto update(TimeNs now_ns, Pose2D const& pose) -> std::vector<MissionEvent>;
 
     auto events() const noexcept -> std::vector<MissionEvent> const&;
+    auto total_events() const noexcept -> std::uint64_t;
+    auto dropped_events() const noexcept -> std::uint64_t;
     auto definition() const noexcept -> MissionDefinition const&;
 
    private:
@@ -105,6 +108,9 @@ class MissionEngine
     std::vector<CompiledRule> rules_;
     std::vector<MissionEvent> events_;
     MissionDefinition definition_;
+    std::size_t max_retained_events_ = 4096;
+    std::uint64_t total_events_ = 0;
+    std::uint64_t dropped_events_ = 0;
     TimeNs start_ns_ = 0;
 };
 

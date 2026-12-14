@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +72,29 @@ class IAlgorithm
     virtual auto on_shutdown() -> void = 0;
 };
 
+/// Bounded runtime history capacities (0 disables retaining that history).
+/// Total counters and optional event callbacks still observe every event, so
+/// streaming workbench/logging consumers do not depend on unbounded retention.
+struct RuntimeHistoryConfig
+{
+    std::size_t max_observations = 4096;
+    std::size_t max_debug_outputs = 4096;
+    std::size_t max_algorithm_timings = 4096;
+    std::size_t max_effective_commands = 4096;
+    std::size_t max_errors = 256;
+};
+
+/// Optional synchronous event callbacks for streaming consumers (e.g. workbench).
+/// Callbacks are invoked as events are committed and must not throw.
+struct RuntimeEventCallbacks
+{
+    std::function<void(DeliveredObservation const&)> on_observation;
+    std::function<void(DebugOutput const&)> on_debug_output;
+    std::function<void(AlgorithmTimingRecord const&)> on_algorithm_timing;
+    std::function<void(AppliedCommand const&)> on_effective_command;
+    std::function<void(std::string const&)> on_error;
+};
+
 struct RuntimeConfig
 {
     SessionConfig session{};
@@ -81,6 +105,7 @@ struct RuntimeConfig
     /// default origin pose unchanged. TestPoseProvider/TestVehicleStub report
     /// is_calibrated() == false and must not be treated as real vehicle dynamics.
     IVehicleModel* vehicle = nullptr;
+    RuntimeHistoryConfig history{};
 };
 
 /// Wires the fixed-step session clock, observation delivery pipeline,
@@ -136,6 +161,16 @@ class SimulationRuntime
     auto delivered_observations() const noexcept -> std::vector<DeliveredObservation> const&;
     auto debug_outputs() const noexcept -> std::vector<DebugOutput> const&;
     auto effective_commands() const noexcept -> std::vector<AppliedCommand> const&;
+
+    /// Monotonic totals (unaffected by bounded history eviction) and history drops.
+    auto delivered_observation_count() const noexcept -> std::uint64_t;
+    auto debug_output_count() const noexcept -> std::uint64_t;
+    auto effective_command_count() const noexcept -> std::uint64_t;
+    auto algorithm_timing_count() const noexcept -> std::uint64_t;
+    auto history_dropped_count() const noexcept -> std::uint64_t;
+
+    /// Registers streaming callbacks (main thread, before stepping).
+    void set_event_callbacks(RuntimeEventCallbacks callbacks);
     auto submitted_command_count() const noexcept -> std::uint64_t;
     auto algorithm_mode() const noexcept -> AlgorithmExecutionMode;
     auto stale_algorithm_results() const noexcept -> std::uint64_t;
@@ -180,6 +215,14 @@ class SimulationRuntime
     std::vector<AppliedCommand> effective_commands_;
     std::vector<AlgorithmTimingRecord> algorithm_timings_;
     std::vector<std::string> errors_;
+    RuntimeEventCallbacks callbacks_;
+    std::uint64_t total_observations_ = 0;
+    std::uint64_t total_debug_outputs_ = 0;
+    std::uint64_t total_effective_commands_ = 0;
+    std::uint64_t total_algorithm_timings_ = 0;
+    std::uint64_t total_errors_ = 0;
+    std::uint64_t history_dropped_count_ = 0;
+    std::string last_error_;
     std::uint64_t submitted_command_count_ = 0;
     std::uint64_t next_command_sequence_ = 1;
     std::uint64_t stale_algorithm_results_ = 0;

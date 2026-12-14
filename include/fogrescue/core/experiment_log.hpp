@@ -25,6 +25,7 @@ struct ExperimentEvent
 {
     std::uint64_t sequence = 0;
     TimeNs sim_time_ns = 0;
+    std::uint64_t session_generation = 0;
     std::string kind;
     std::string payload_json;  // JSON value, usually an object
 };
@@ -43,7 +44,8 @@ class ExperimentRecorder
    public:
     ExperimentRecorder(ExperimentRecorderConfig config, std::string metadata_json);
 
-    void record(TimeNs sim_time_ns, std::string kind, std::string payload_json);
+    void record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
+                std::uint64_t session_generation = 0);
 
     auto events() const noexcept -> std::vector<ExperimentEvent> const&;
     auto dropped_events() const noexcept -> std::uint64_t;
@@ -96,6 +98,11 @@ class ExperimentReplay
 
     /// Rewinds the replay cursor to the first event.
     void reset() noexcept;
+
+    /// Returns a replay cursor filtered to one session generation. Session
+    /// simulation time is per-generation; global record order remains available
+    /// through the original log/replay.
+    auto for_generation(std::uint64_t generation) const -> ExperimentReplay;
 
    private:
     ExperimentLog log_;

@@ -264,7 +264,9 @@ auto load_mission_from_file(std::filesystem::path const& path, SceneDefinition c
     }
 }
 
-MissionEngine::MissionEngine(SceneDefinition const& scene, MissionDefinition definition)
+MissionEngine::MissionEngine(SceneDefinition const& scene, MissionDefinition definition,
+                             std::size_t max_retained_events)
+    : max_retained_events_(max_retained_events)
 {
     if (definition.rules.empty()) {
         throw MissionError("mission engine requires at least one rule");
@@ -306,6 +308,8 @@ void MissionEngine::reset(TimeNs start_ns)
 {
     start_ns_ = start_ns;
     events_.clear();
+    total_events_ = 0;
+    dropped_events_ = 0;
     for (auto& rule : rules_) {
         rule.state = RuleState{};
         if (rule.rule.type == MissionRuleType::kTimeout) {
@@ -328,7 +332,12 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<Mis
         event.type = rule.rule.type;
         event.event_label = rule.rule.event_label;
         event.zone_entity_id = rule.rule.zone_entity_id;
-        events_.push_back(event);
+        ++total_events_;
+        if (events_.size() < max_retained_events_) {
+            events_.push_back(event);
+        } else {
+            ++dropped_events_;
+        }
         new_events.push_back(std::move(event));
         rule.state.completed = true;
     };
@@ -400,6 +409,16 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<Mis
 auto MissionEngine::events() const noexcept -> std::vector<MissionEvent> const&
 {
     return events_;
+}
+
+auto MissionEngine::total_events() const noexcept -> std::uint64_t
+{
+    return total_events_;
+}
+
+auto MissionEngine::dropped_events() const noexcept -> std::uint64_t
+{
+    return dropped_events_;
 }
 
 auto MissionEngine::definition() const noexcept -> MissionDefinition const&

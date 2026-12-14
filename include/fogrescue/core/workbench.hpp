@@ -51,6 +51,9 @@ struct WorkbenchTelemetry
     std::uint64_t command_rejected_full = 0;
     std::uint64_t command_dropped = 0;
     std::uint64_t command_stale_rejected = 0;
+    std::uint64_t command_out_of_order_rejected = 0;
+    std::uint64_t command_invalid_rejected = 0;
+    std::uint64_t history_dropped = 0;
 
     std::uint64_t submitted_commands = 0;
     std::uint64_t delivered_observations = 0;
@@ -125,20 +128,15 @@ class WorkbenchController
     void save_experiment_csv(std::filesystem::path const& path) const;
 
    private:
-    void capture_runtime_events();
     void record_observation(TimeNs event_time_ns, DeliveredObservation const& observation);
     void record_debug_output(TimeNs event_time_ns, DebugOutput const& debug);
     void record_timing(TimeNs event_time_ns, AlgorithmTimingRecord const& timing);
     void record_command(TimeNs event_time_ns, AppliedCommand const& command);
+    void record_error_event(TimeNs event_time_ns, std::string const& message);
 
     WorkbenchConfig config_;
     SimulationRuntime runtime_;
     ExperimentRecorder recorder_;
-    std::size_t seen_observations_ = 0;
-    std::size_t seen_debug_outputs_ = 0;
-    std::size_t seen_effective_commands_ = 0;
-    std::size_t seen_algorithm_timings_ = 0;
-    std::size_t seen_errors_ = 0;
     std::size_t recorded_frame_bytes_ = 0;
     bool frame_pixels_truncated_ = false;
 };

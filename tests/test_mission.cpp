@@ -295,6 +295,28 @@ void test_validation(SceneDefinition const& scene)
         overflow_threw = true;
     }
     FOGRE_CHECK(overflow_threw);
+
+    // Retained event history is bounded while total/dropped counters stay accurate.
+    MissionDefinition bounded_definition;
+    bounded_definition.id = "bounded";
+    bounded_definition.status = "test";
+    MissionRule repeating_timeout;
+    repeating_timeout.id = "repeat_timeout";
+    repeating_timeout.type = MissionRuleType::kTimeout;
+    repeating_timeout.duration_ns = 1'000'000'000;
+    repeating_timeout.repeat = true;
+    bounded_definition.rules.push_back(repeating_timeout);
+    MissionEngine bounded_engine(scene, bounded_definition, 1);
+    bounded_engine.reset(0);
+    FOGRE_CHECK(bounded_engine.update(1'000'000'000, Pose2D{}).size() == 1);
+    FOGRE_CHECK(bounded_engine.update(2'000'000'000, Pose2D{}).size() == 1);
+    FOGRE_CHECK(bounded_engine.events().size() == 1);
+    FOGRE_CHECK(bounded_engine.total_events() == 2);
+    FOGRE_CHECK(bounded_engine.dropped_events() == 1);
+    bounded_engine.reset(0);
+    FOGRE_CHECK(bounded_engine.events().empty());
+    FOGRE_CHECK(bounded_engine.total_events() == 0);
+    FOGRE_CHECK(bounded_engine.dropped_events() == 0);
 }
 
 }  // namespace

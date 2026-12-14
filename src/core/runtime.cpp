@@ -36,6 +36,21 @@ auto make_exception_result(ObservationBundle const& observation, std::string mes
     return result;
 }
 
+template <typename T>
+void push_bounded(std::vector<T>& values, T const& value, std::size_t limit,
+                  std::uint64_t& dropped_count)
+{
+    if (limit == 0U) {
+        ++dropped_count;
+        return;
+    }
+    if (values.size() >= limit) {
+        values.erase(values.begin());
+        ++dropped_count;
+    }
+    values.push_back(value);
+}
+
 }  // namespace
 
 /// Background worker for kAsynchronousWorker mode. All algorithm callbacks
@@ -278,15 +293,12 @@ auto SimulationRuntime::is_healthy() const noexcept -> bool
 
 auto SimulationRuntime::error_count() const noexcept -> std::size_t
 {
-    return errors_.size();
+    return static_cast<std::size_t>(total_errors_);
 }
 
 auto SimulationRuntime::last_error() const -> std::string
 {
-    if (errors_.empty()) {
-        return {};
-    }
-    return errors_.back();
+    return last_error_;
 }
 
 auto SimulationRuntime::submit_frame(Frame const& frame) -> FrameSubmissionResult
@@ -328,7 +340,12 @@ auto SimulationRuntime::step_physics() -> bool
     const std::uint64_t generation = session_.generation();
     auto delivered = observation_pipeline_->poll_delivered(now, generation);
     for (auto& observation : delivered) {
-        delivered_observations_.push_back(observation);
+        push_bounded(delivered_observations_, observation, config_.history.max_observations,
+                     history_dropped_count_);
+        ++total_observations_;
+        if (callbacks_.on_observation) {
+            callbacks_.on_observation(observation);
+        }
         if (init_failed_) {
             continue;
         }
@@ -382,7 +399,12 @@ auto SimulationRuntime::step_physics() -> bool
         if (vehicle_ != nullptr) {
             active_vehicle_command_ = command;
         }
-        effective_commands_.push_back(std::move(command));
+        push_bounded(effective_commands_, command, config_.history.max_effective_commands,
+                     history_dropped_count_);
+        ++total_effective_commands_;
+        if (callbacks_.on_effective_command) {
+            callbacks_.on_effective_command(command);
+        }
     }
     return true;
 }
@@ -438,6 +460,11 @@ void SimulationRuntime::reset(TimeNs start_ns)
     debug_outputs_.clear();
     effective_commands_.clear();
     algorithm_timings_.clear();
+    total_observations_ = 0;
+    total_debug_outputs_ = 0;
+    total_effective_commands_ = 0;
+    total_algorithm_timings_ = 0;
+    history_dropped_count_ = 0;
     submitted_command_count_ = 0;
     next_command_sequence_ = 1;
     stale_algorithm_results_ = 0;
@@ -463,6 +490,36 @@ auto SimulationRuntime::effective_commands() const noexcept -> std::vector<Appli
 auto SimulationRuntime::submitted_command_count() const noexcept -> std::uint64_t
 {
     return submitted_command_count_;
+}
+
+auto SimulationRuntime::delivered_observation_count() const noexcept -> std::uint64_t
+{
+    return total_observations_;
+}
+
+auto SimulationRuntime::debug_output_count() const noexcept -> std::uint64_t
+{
+    return total_debug_outputs_;
+}
+
+auto SimulationRuntime::effective_command_count() const noexcept -> std::uint64_t
+{
+    return total_effective_commands_;
+}
+
+auto SimulationRuntime::algorithm_timing_count() const noexcept -> std::uint64_t
+{
+    return total_algorithm_timings_;
+}
+
+auto SimulationRuntime::history_dropped_count() const noexcept -> std::uint64_t
+{
+    return history_dropped_count_;
+}
+
+void SimulationRuntime::set_event_callbacks(RuntimeEventCallbacks callbacks)
+{
+    callbacks_ = std::move(callbacks);
 }
 
 auto SimulationRuntime::algorithm_mode() const noexcept -> AlgorithmExecutionMode
@@ -570,7 +627,12 @@ void SimulationRuntime::submit_command(AlgorithmCommandIntent const& intent, Tim
 
 void SimulationRuntime::record_error(std::string message)
 {
-    errors_.push_back(std::move(message));
+    ++total_errors_;
+    last_error_ = message;
+    push_bounded(errors_, message, config_.history.max_errors, history_dropped_count_);
+    if (callbacks_.on_error) {
+        callbacks_.on_error(last_error_);
+    }
 }
 
 void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
@@ -589,14 +651,28 @@ void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
     timing.application_time_ns = application_time_ns;
     timing.wall_duration_ns = wall_duration_ns;
     timing.applied = !stale;
-    algorithm_timings_.push_back(timing);
+    push_bounded(algorithm_timings_, timing, config_.history.max_algorithm_timings,
+                 history_dropped_count_);
+    ++total_algorithm_timings_;
+    if (callbacks_.on_algorithm_timing) {
+        callbacks_.on_algorithm_timing(timing);
+    }
 
     if (stale) {
         return;
     }
 
+    auto record_debug = [&](DebugOutput const& debug) {
+        push_bounded(debug_outputs_, debug, config_.history.max_debug_outputs,
+                     history_dropped_count_);
+        ++total_debug_outputs_;
+        if (callbacks_.on_debug_output) {
+            callbacks_.on_debug_output(debug);
+        }
+    };
+
     if (result.status == AlgorithmStatus::kOk) {
-        debug_outputs_.push_back(result.debug);
+        record_debug(result.debug);
         if (result.command) {
             submit_command(*result.command, application_time_ns);
         }
@@ -611,7 +687,7 @@ void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
         }
     }
     record_error(std::move(error_message));
-    debug_outputs_.push_back(result.debug);
+    record_debug(result.debug);
 }
 
 }  // namespace fogrescue::core

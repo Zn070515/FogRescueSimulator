@@ -138,10 +138,22 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
       runtime_(config_.runtime, algorithm),
       recorder_(config_.log, build_metadata_json(config_))
 {
+    runtime_.set_event_callbacks(RuntimeEventCallbacks{
+        [this](DeliveredObservation const& observation) {
+            record_observation(runtime_.now_ns(), observation);
+        },
+        [this](DebugOutput const& debug) { record_debug_output(runtime_.now_ns(), debug); },
+        [this](AlgorithmTimingRecord const& timing) { record_timing(runtime_.now_ns(), timing); },
+        [this](AppliedCommand const& command) { record_command(runtime_.now_ns(), command); },
+        [this](std::string const& message) { record_error_event(runtime_.now_ns(), message); },
+    });
     Json payload = Json::object();
     payload["generation"] = runtime_.generation();
     payload["start_ns"] = runtime_.now_ns();
-    recorder_.record(runtime_.now_ns(), "session_start", payload.dump());
+    recorder_.record(runtime_.now_ns(), "session_start", payload.dump(), runtime_.generation());
+    if (runtime_.error_count() > 0U) {
+        record_error_event(runtime_.now_ns(), runtime_.last_error());
+    }
 }
 
 WorkbenchController::~WorkbenchController() = default;
@@ -178,11 +190,7 @@ auto WorkbenchController::is_paused() const noexcept -> bool
 
 auto WorkbenchController::run_step() -> bool
 {
-    if (!runtime_.step_physics()) {
-        return false;
-    }
-    capture_runtime_events();
-    return true;
+    return runtime_.step_physics();
 }
 
 auto WorkbenchController::step_once() -> bool
@@ -194,9 +202,6 @@ auto WorkbenchController::step_once() -> bool
     runtime_.resume();
     const bool stepped = runtime_.step_physics();
     runtime_.pause();
-    if (stepped) {
-        capture_runtime_events();
-    }
     return stepped;
 }
 
@@ -211,7 +216,6 @@ auto WorkbenchController::advance_to(TimeNs target_ns) -> std::int64_t
         if (!runtime_.step_physics()) {
             break;
         }
-        capture_runtime_events();
         ++steps;
     }
     return steps;
@@ -221,17 +225,12 @@ void WorkbenchController::reset(TimeNs start_ns)
 {
     const std::uint64_t old_generation = runtime_.generation();
     runtime_.reset(start_ns);
-    seen_observations_ = 0;
-    seen_debug_outputs_ = 0;
-    seen_effective_commands_ = 0;
-    seen_algorithm_timings_ = 0;
-    seen_errors_ = 0;
 
     Json payload = Json::object();
     payload["old_generation"] = old_generation;
     payload["new_generation"] = runtime_.generation();
     payload["start_ns"] = start_ns;
-    recorder_.record(start_ns, "session_reset", payload.dump());
+    recorder_.record(start_ns, "session_reset", payload.dump(), runtime_.generation());
 }
 
 auto WorkbenchController::submit_frame(Frame const& frame) -> FrameSubmissionResult
@@ -248,7 +247,7 @@ auto WorkbenchController::submit_frame(Frame const& frame) -> FrameSubmissionRes
     payload["pixel_format"] = pixel_format_name(frame.pixel_format());
     payload["channels"] = frame.channels();
     payload["byte_size"] = frame.byte_size();
-    recorder_.record(runtime_.now_ns(), "frame_submit", payload.dump());
+    recorder_.record(runtime_.now_ns(), "frame_submit", payload.dump(), runtime_.generation());
     return result;
 }
 
@@ -273,7 +272,7 @@ void WorkbenchController::apply_parameter_change(std::string const& name,
     payload["name"] = name;
     payload["value"] = std::move(value);
     payload["applied"] = applied;
-    recorder_.record(runtime_.now_ns(), "parameter_change", payload.dump());
+    recorder_.record(runtime_.now_ns(), "parameter_change", payload.dump(), runtime_.generation());
 }
 
 auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
@@ -294,10 +293,13 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     telemetry.command_rejected_full = runtime_.command_rejected_full_count();
     telemetry.command_dropped = runtime_.command_dropped_count();
     telemetry.command_stale_rejected = runtime_.command_stale_rejected_count();
+    telemetry.command_out_of_order_rejected = runtime_.command_out_of_order_rejected_count();
+    telemetry.command_invalid_rejected = runtime_.command_invalid_rejected_count();
+    telemetry.history_dropped = runtime_.history_dropped_count();
 
     telemetry.submitted_commands = runtime_.submitted_command_count();
-    telemetry.delivered_observations = runtime_.delivered_observations().size();
-    telemetry.effective_commands = runtime_.effective_commands().size();
+    telemetry.delivered_observations = runtime_.delivered_observation_count();
+    telemetry.effective_commands = runtime_.effective_command_count();
     telemetry.algorithm_errors = runtime_.error_count();
     telemetry.dropped_algorithm_jobs = runtime_.dropped_algorithm_jobs();
     telemetry.stale_algorithm_results = runtime_.stale_algorithm_results();
@@ -363,38 +365,12 @@ void WorkbenchController::save_experiment_csv(std::filesystem::path const& path)
     recorder_.save_csv(path);
 }
 
-void WorkbenchController::capture_runtime_events()
+void WorkbenchController::record_error_event(TimeNs event_time_ns, std::string const& message)
 {
-    const TimeNs now = runtime_.now_ns();
-    const auto& observations = runtime_.delivered_observations();
-    while (seen_observations_ < observations.size()) {
-        record_observation(now, observations[seen_observations_]);
-        ++seen_observations_;
-    }
-    const auto& debug_outputs = runtime_.debug_outputs();
-    while (seen_debug_outputs_ < debug_outputs.size()) {
-        record_debug_output(now, debug_outputs[seen_debug_outputs_]);
-        ++seen_debug_outputs_;
-    }
-    const auto& timings = runtime_.algorithm_timings();
-    while (seen_algorithm_timings_ < timings.size()) {
-        record_timing(now, timings[seen_algorithm_timings_]);
-        ++seen_algorithm_timings_;
-    }
-    const auto& commands = runtime_.effective_commands();
-    while (seen_effective_commands_ < commands.size()) {
-        record_command(now, commands[seen_effective_commands_]);
-        ++seen_effective_commands_;
-    }
-    const std::size_t error_count = runtime_.error_count();
-    if (error_count > seen_errors_) {
-        Json payload = Json::object();
-        payload["new_errors"] = error_count - seen_errors_;
-        payload["total_errors"] = error_count;
-        payload["message"] = runtime_.last_error();
-        recorder_.record(now, "error", payload.dump());
-        seen_errors_ = error_count;
-    }
+    Json payload = Json::object();
+    payload["message"] = message;
+    payload["total_errors"] = runtime_.error_count();
+    recorder_.record(event_time_ns, "error", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_observation(TimeNs event_time_ns,
@@ -438,7 +414,7 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
         payload["frame_pixels_recorded"] = false;
         payload["frame_pixels_omitted_reason"] = "disabled";
     }
-    recorder_.record(event_time_ns, "observation", payload.dump());
+    recorder_.record(event_time_ns, "observation", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_debug_output(TimeNs event_time_ns, DebugOutput const& debug)
@@ -463,7 +439,7 @@ void WorkbenchController::record_debug_output(TimeNs event_time_ns, DebugOutput 
         detections.push_back(std::move(item));
     }
     payload["detections"] = std::move(detections);
-    recorder_.record(event_time_ns, "debug_output", payload.dump());
+    recorder_.record(event_time_ns, "debug_output", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRecord const& timing)
@@ -475,7 +451,7 @@ void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRec
     payload["application_time_ns"] = timing.application_time_ns;
     payload["wall_duration_ns"] = timing.wall_duration_ns;
     payload["applied"] = timing.applied;
-    recorder_.record(event_time_ns, "algorithm_timing", payload.dump());
+    recorder_.record(event_time_ns, "algorithm_timing", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_command(TimeNs event_time_ns, AppliedCommand const& command)
@@ -493,7 +469,7 @@ void WorkbenchController::record_command(TimeNs event_time_ns, AppliedCommand co
     payload["steering_noise_delta"] = command.steering_noise_delta;
     payload["effective_speed_mps"] = command.effective_speed_mps;
     payload["effective_steering_value"] = command.effective_steering_value;
-    recorder_.record(event_time_ns, "effective_command", payload.dump());
+    recorder_.record(event_time_ns, "effective_command", payload.dump(), runtime_.generation());
 }
 
 }  // namespace fogrescue::core
