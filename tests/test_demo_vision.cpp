@@ -81,7 +81,7 @@ int main()
         fill_rect_rgb(pixels, 55, 60, 76, 80, 245, 245, 245);
         Frame frame = make_frame(pixels, 11);
         DemoVisionAlgorithm algorithm;
-        auto init_result = algorithm.on_init(fogrescue::core::SceneDefinition{});
+        auto init_result = algorithm.on_init();
         FOGRE_CHECK(init_result == fogrescue::core::AlgorithmStatus::kOk);
         auto result = algorithm.on_step(bundle_for(frame), 1234);
         FOGRE_CHECK(result.status == fogrescue::core::AlgorithmStatus::kOk);

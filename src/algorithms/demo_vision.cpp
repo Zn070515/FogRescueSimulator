@@ -40,9 +40,8 @@ DemoVisionAlgorithm::DemoVisionAlgorithm(DemoVisionConfig config) : config_(conf
     }
 }
 
-auto DemoVisionAlgorithm::on_init(core::SceneDefinition const& scene) -> AlgorithmStatus
+auto DemoVisionAlgorithm::on_init() -> AlgorithmStatus
 {
-    scene_id_ = scene.id;
     return AlgorithmStatus::kOk;
 }
 
@@ -163,7 +162,6 @@ auto DemoVisionAlgorithm::on_step(ObservationBundle const& observation, TimeNs) 
 auto DemoVisionAlgorithm::on_reset() -> void
 {
     frames_processed_ = 0;
-    scene_id_.clear();
 }
 
 auto DemoVisionAlgorithm::on_shutdown() -> void {}

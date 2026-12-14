@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
 
 #include "fogrescue/core/runtime.hpp"
 
@@ -29,8 +28,7 @@ class DemoVisionAlgorithm : public fogrescue::core::IAlgorithm
    public:
     explicit DemoVisionAlgorithm(DemoVisionConfig config = {});
 
-    auto on_init(fogrescue::core::SceneDefinition const& scene)
-        -> fogrescue::core::AlgorithmStatus override;
+    auto on_init() -> fogrescue::core::AlgorithmStatus override;
     auto on_step(fogrescue::core::ObservationBundle const& observation,
                  fogrescue::core::TimeNs sim_time_ns) -> fogrescue::core::AlgorithmResult override;
     auto on_reset() -> void override;
@@ -41,7 +39,6 @@ class DemoVisionAlgorithm : public fogrescue::core::IAlgorithm
 
    private:
     DemoVisionConfig config_;
-    std::string scene_id_;
     std::uint64_t frames_processed_ = 0;
 };
 

@@ -38,13 +38,16 @@ struct AlgorithmResult
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
+/// Algorithms receive only observations and simulation time; initialization does
+/// not expose the scene definition or any world ground truth. Algorithm-specific
+/// configuration belongs to the implementation itself (e.g. constructor/config file).
 /// Implementations must not rely on exceptions crossing the runtime boundary;
 /// SimulationRuntime catches any exception from these callbacks and records it.
 class IAlgorithm
 {
    public:
     virtual ~IAlgorithm() = default;
-    virtual auto on_init(SceneDefinition const& scene) -> AlgorithmStatus = 0;
+    virtual auto on_init() -> AlgorithmStatus = 0;
     virtual auto on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
         -> AlgorithmResult = 0;
     virtual auto on_reset() -> void = 0;
@@ -60,6 +63,11 @@ struct RuntimeConfig
 
 /// Wires the fixed-step session clock, observation delivery pipeline,
 /// algorithm lifecycle, command perturbation channel and immutable snapshots.
+///
+/// Execution mode: algorithms are invoked synchronously inside step_physics()
+/// as a deterministic in-process experiment runner. Blocking algorithm work
+/// therefore pauses simulation progress; asynchronous workers and target-timing
+/// delivery are planned separately and are not implemented yet.
 class SimulationRuntime
 {
    public:

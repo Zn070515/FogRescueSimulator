@@ -24,7 +24,7 @@ ControlCommandDraft {
 
 - **`Frame`**：schema/ABI 版本、`frame_id`、`session_id`/generation、width/height/stride、像素格式、只读缓冲、capture/delivery 时间戳与观测来源；缓冲在调用期间有效，需要保留时应显式复制或 retain/release。
 - **`ObservationBundle`**：可选 frame/传感器采样，各自具有独立采样时间与有效性标记，不保证同时到达；禁止携带真值位置、完整地图拓扑、任务答案或隐藏标签。
-- **`AlgorithmLifecycle`**：`init(config)`、`step(observation, sim_time)`、`reset`、`shutdown`；返回状态、命令与调试输出。算法上下文独立，异常不得跨 ABI 传播，不得跨边界传递 STL 对象或依赖未约定的内存分配器。
+- **`AlgorithmLifecycle`**：`init()`、`step(observation, sim_time)`、`reset`、`shutdown`；返回状态、命令与调试输出。`init` 不接收场景定义或任何世界真值，算法专属配置（模型路径、阈值等）由实现自身持有；算法上下文独立，异常不得跨 ABI 传播，不得跨边界传递 STL 对象或依赖未约定的内存分配器。
 - **`DebugOutput`**：`source_frame_id`、文字、ROI、轮廓、图像、检测框/置信度、分割掩码、数值曲线；与原始观测隔离，并引用产生时刻及对应帧。
 - **`Runtime`**：有界输入、取消/重置、失败状态与超时策略。进程内动态库调用失败可能影响宿主，后续应逐步支持独立 worker 进程。热重载流程为：暂停 → 等待执行完成 → 销毁旧状态 → 载入新版本；失败时保留安全状态。
 

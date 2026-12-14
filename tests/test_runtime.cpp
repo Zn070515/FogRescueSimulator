@@ -63,7 +63,6 @@ struct RecordingAlgorithm : IAlgorithm
     int init_count = 0;
     int reset_count = 0;
     int shutdown_count = 0;
-    std::string scene_id;
     bool fail_init = false;
     bool throw_init = false;
     int throw_remaining = 0;
@@ -72,10 +71,10 @@ struct RecordingAlgorithm : IAlgorithm
     double steering_cmd = 0.25;
     SteeringKind steering_kind = SteeringKind::kFrontWheelRad;
 
-    auto on_init(SceneDefinition const& scene) -> AlgorithmStatus override
+    // Algorithms receive no scene/world-truth handle at initialization.
+    auto on_init() -> AlgorithmStatus override
     {
         ++init_count;
-        scene_id = scene.id;
         if (throw_init) {
             throw std::runtime_error("init boom");
         }
@@ -156,7 +155,6 @@ int main()
             RuntimeConfig config = make_config(scene, 42);
             SimulationRuntime runtime(config, algorithm);
             FOGRE_CHECK(algorithm.init_count == 1);
-            FOGRE_CHECK(algorithm.scene_id == "demo_fog_rescue");
             FOGRE_CHECK(runtime.is_healthy());
             FOGRE_CHECK(runtime.error_count() == 0);
             FOGRE_CHECK(runtime.generation() == 1);

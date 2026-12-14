@@ -15,7 +15,7 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     rebuild_io();
 
     try {
-        const AlgorithmStatus status = algorithm_->on_init(*config_.session.scene);
+        const AlgorithmStatus status = algorithm_->on_init();
         if (status != AlgorithmStatus::kOk) {
             init_failed_ = true;
             record_error("algorithm init failed");
