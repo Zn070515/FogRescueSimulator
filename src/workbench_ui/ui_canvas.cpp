@@ -51,6 +51,7 @@ auto FontHandle::load(std::string const& path, int base_size) -> bool
     if (loaded.texture.id == 0U || loaded.texture.id == GetFontDefault().texture.id) {
         return false;
     }
+    SetTextureFilter(loaded.texture, TEXTURE_FILTER_BILINEAR);
     font_ = loaded;
     custom_ = true;
     return true;

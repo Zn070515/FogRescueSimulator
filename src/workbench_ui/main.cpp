@@ -474,6 +474,24 @@ auto wrap_text(Font font, std::string const& text, float size, float max_width)
     return lines;
 }
 
+auto default_ui_font_candidates() -> std::vector<std::string>
+{
+    return {
+#if defined(_WIN32)
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+#endif
+    };
+}
+
 auto getenv_path(std::string const& name) -> std::filesystem::path
 {
     std::string value;
@@ -2329,9 +2347,18 @@ int main(int argc, char** argv)
     }
 
     FontHandle fonts;
-    if (!options.font_path.empty() && !fonts.load(options.font_path)) {
-        std::cerr << "warning: failed to load font '" << options.font_path
-                  << "', using default font\n";
+    if (!options.font_path.empty()) {
+        if (!fonts.load(options.font_path)) {
+            std::cerr << "warning: failed to load font '" << options.font_path
+                      << "', trying system UI fonts\n";
+        }
+    }
+    if (!fonts.is_custom()) {
+        for (auto const& candidate : default_ui_font_candidates()) {
+            if (std::filesystem::exists(candidate) && fonts.load(candidate)) {
+                break;
+            }
+        }
     }
 
     TextureSlot view_tex;

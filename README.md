@@ -96,7 +96,7 @@ uv run --extra poc python tools/poc/verify_render_stage.py build/render_poc/stag
 
 ### 可选：图形化工作台主界面
 
-图形工作台复用同一 raylib/OpenGL 构建（`FOGRE_BUILD_WORKBENCH_GUI=ON` 会自动启用渲染器）；界面为 ASCII 英文标签，所有光学/车辆参数显式未标定：
+图形工作台复用同一 raylib/OpenGL 构建（`FOGRE_BUILD_WORKBENCH_GUI=ON` 会自动启用渲染器）；界面为 ASCII 英文标签，所有光学/车辆参数显式未标定。默认自动尝试系统 UI 字体（Windows: Segoe UI / Consolas / Arial；Linux: DejaVu Sans / Liberation Sans），可用 `--font=<path>` 覆盖，加载失败回退 raylib 默认字体：
 
 ```powershell
 cmake -S . -B build/render-poc -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOGRE_BUILD_WORKBENCH_GUI=ON
