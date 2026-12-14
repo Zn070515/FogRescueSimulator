@@ -6,6 +6,7 @@ add_library(fogrescue_core STATIC
     dynamic_algorithm.cpp
     event_scheduler.cpp
     experiment_log.cpp
+    fog.cpp
     image_preprocess.cpp
     litert_model.cpp
     mission.cpp
@@ -15,8 +16,10 @@ add_library(fogrescue_core STATIC
     onnx_model.cpp
     ou_noise.cpp
     random.cpp
+    render_model.cpp
     runtime.cpp
     scene.cpp
+    screen_camera.cpp
     session.cpp
     time.cpp
     vehicle.cpp
