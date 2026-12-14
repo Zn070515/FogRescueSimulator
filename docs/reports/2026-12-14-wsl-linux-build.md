@@ -41,7 +41,7 @@ Baseline manifest 2026-12-14: 29 files checked, 0 failed
 命令：`pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-debug -Clean`
 
 ```text
-==> WSL (Ubuntu-24.04): cd '/mnt/c/Users/<user>/Desktop/FogRescueSimulator' && rm -rf build/linux-gcc-debug && cmake --preset linux-gcc-debug && cmake --build --preset linux-gcc-debug && ctest --preset linux-gcc-debug
+==> WSL (Ubuntu-24.04): cd '<repo>' && rm -rf build/linux-gcc-debug && cmake --preset linux-gcc-debug && cmake --build --preset linux-gcc-debug && ctest --preset linux-gcc-debug
 Preset CMake variables:
 
   CMAKE_BUILD_TYPE="Debug"
@@ -49,12 +49,12 @@ Preset CMake variables:
 -- The CXX compiler identification is GNU 13.3.0
 -- Configuring done (2.3s)
 -- Generating done (0.1s)
--- Build files have been written to: /mnt/c/Users/<user>/Desktop/FogRescueSimulator/build/linux-gcc-debug
+-- Build files have been written to: <repo>/build/linux-gcc-debug
 [1/4] Building CXX object src/core/CMakeFiles/fogrescue_core.dir/version.cpp.o
 [2/4] Building CXX object tests/CMakeFiles/smoke_test.dir/smoke_test.cpp.o
 [3/4] Linking CXX static library src/core/libfogrescue_core.a
 [4/4] Linking CXX executable tests/smoke_test
-Test project /mnt/c/Users/<user>/Desktop/FogRescueSimulator/build/linux-gcc-debug
+Test project <repo>/build/linux-gcc-debug
     Start 1: smoke.version
 1/1 Test #1: smoke.version ....................   Passed    0.00 sec
 100% tests passed, 0 tests failed out of 1
@@ -66,12 +66,12 @@ Test project /mnt/c/Users/<user>/Desktop/FogRescueSimulator/build/linux-gcc-debu
 
 ```text
 -- The CXX compiler identification is GNU 13.3.0
--- Build files have been written to: /mnt/c/Users/<user>/Desktop/FogRescueSimulator/build/linux-gcc-release
+-- Build files have been written to: <repo>/build/linux-gcc-release
 [1/4] Building CXX object src/core/CMakeFiles/fogrescue_core.dir/version.cpp.o
 [2/4] Building CXX object tests/CMakeFiles/smoke_test.dir/smoke_test.cpp.o
 [3/4] Linking CXX static library src/core/libfogrescue_core.a
 [4/4] Linking CXX executable tests/smoke_test
-Test project /mnt/c/Users/<user>/Desktop/FogRescueSimulator/build/linux-gcc-release
+Test project <repo>/build/linux-gcc-release
     Start 1: smoke.version
 1/1 Test #1: smoke.version ....................   Passed    0.00 sec
 100% tests passed, 0 tests failed out of 1

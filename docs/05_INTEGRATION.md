@@ -1,24 +1,44 @@
 # 05 · 算法、模型与硬件接口
 
 ## 接入原则
-真实比赛核心代码不依赖渲染库与工作台。以平台抽象区分 PC 仿真和真实 Linux HAL。团队已有 C 句柄约定（详见内部编码规范，不随公开仓库分发）；仿真内部可用 C++，边界采用稳定 C ABI 或静态链接，后续 IPC/HIL。图像和状态不得用 UI 截图或 JSON/Base64 作为默认高频路径。
 
-## 指令契约未冻结
-会议文档“速度+角速度”，vehicle_runtime 的 target_steer_angle 是前轮角，聊天称“舵角”。在与队内运控/软件负责人确认前使用带类型标签的 `ControlCommandDraft`（speed_mps, steering_kind, steering_value, issued_time_ns, sequence）。候选 kind：FRONT_WHEEL_RAD / YAW_RATE_RAD_S / SERVO_SHAFT_RAD。不同类型不可隐式转换；零速/倒车/限位行为待定。适配器拒绝未知或不支持类型；测试只使用明确的实验类型。最终单位、正方向、更新频率、命令有效期、急停与错误码共同冻结。
+真实比赛核心代码不依赖渲染库与工作台。以平台抽象区分 PC 仿真与真实 Linux HAL。项目沿用 C 句柄式代码约定（句柄封装、`param`/`runtime` 分离、单步推进、状态显式保存、统一错误码与 Doxygen 注释）；仿真内部可使用 C++，对外边界采用稳定 C ABI 或静态链接，后续可扩展 IPC/HIL。图像与状态数据不得以 UI 截图或 JSON/Base64 作为默认高频路径。
 
-## 接口草案（非已冻结 ABI）
-- `Frame`: schema/ABI version、frame_id、session_id、width/height/stride、pixel_format、buffer、capture/delivery_time_ns、观测来源；缓冲只读、调用期间有效，需保留时使用显式复制或 retain/release。
-- `ObservationBundle`: optional frame/sensor samples，独立采样时间与有效性，不保证同时到达。禁止携带真值位置、完整地图拓扑、任务答案或隐藏标签。
-- `AlgorithmLifecycle`: init(config), step(observation, sim_time), reset, shutdown；返回 status/command/debug；算法上下文独立，不跨 ABI 传播异常、STL 对象或未约定内存分配器。
-- `DebugOutput`: source_frame_id、文字、ROI、轮廓、图像、检测框/置信度、分割掩码、数值曲线；与原始观察隔离，使用输出产生时刻与对应帧。
-- `Runtime`: 有界输入、取消/重置、失败状态、超时策略；进程内动态库失败可能使宿主崩溃，逐步支持独立 Worker。热重载须暂停、等待执行完成、销毁旧状态、载入新版本；失败保留安全状态。
+## 指令契约（待冻结）
+
+现有需求记录中，转向指令存在“速度+角速度”“前轮转角”“舵角”等不同表述，三者不可默认等价。在指令语义正式冻结前，使用带类型标签的 `ControlCommandDraft`：
+
+```text
+ControlCommandDraft {
+  speed_mps,
+  steering_kind,
+  steering_value,
+  issued_time_ns,
+  sequence
+}
+```
+
+候选 `steering_kind`：`FRONT_WHEEL_RAD` / `YAW_RATE_RAD_S` / `SERVO_SHAFT_RAD`。不同类型不可隐式转换；零速、倒车与限位行为待定。适配器应拒绝未知或不支持的类型；测试只使用明确的实验类型。最终单位、正方向、更新频率、命令有效期、急停与错误码需共同冻结。
+
+## 接口草案（非冻结 ABI）
+
+- **`Frame`**：schema/ABI 版本、`frame_id`、`session_id`/generation、width/height/stride、像素格式、只读缓冲、capture/delivery 时间戳与观测来源；缓冲在调用期间有效，需要保留时应显式复制或 retain/release。
+- **`ObservationBundle`**：可选 frame/传感器采样，各自具有独立采样时间与有效性标记，不保证同时到达；禁止携带真值位置、完整地图拓扑、任务答案或隐藏标签。
+- **`AlgorithmLifecycle`**：`init(config)`、`step(observation, sim_time)`、`reset`、`shutdown`；返回状态、命令与调试输出。算法上下文独立，异常不得跨 ABI 传播，不得跨边界传递 STL 对象或依赖未约定的内存分配器。
+- **`DebugOutput`**：`source_frame_id`、文字、ROI、轮廓、图像、检测框/置信度、分割掩码、数值曲线；与原始观测隔离，并引用产生时刻及对应帧。
+- **`Runtime`**：有界输入、取消/重置、失败状态与超时策略。进程内动态库调用失败可能影响宿主，后续应逐步支持独立 worker 进程。热重载流程为：暂停 → 等待执行完成 → 销毁旧状态 → 载入新版本；失败时保留安全状态。
 
 ## 真实模型直接导入
-必须可以不编写算法插件就加载至少一种实际模型文件、对实际渲染/拍屏观测执行真实计算并展示结果。模型推理与传统视觉、二维码、分类、路径规划均是普通算法模块。内置通用推理适配层，不把 YOLO 作为中心。建议 ONNX Runtime CPU 与 NCNN（.param+.bin，含适用 INT8）作为候选后端；首个 PoC 由可用性决定，不承诺任意模型可自动运行。CUDA 可选，不强制安装。
 
-`ModelProfile` 描述后端、路径、输入输出节点、tensor shape/layout、颜色顺序、归一化、resize/letterbox、任务与后处理、类别表、置信度/NMS、线程及设备。若无后处理配置，只展示真实 tensor 信息，不假装检测框。导入错误、shape 不符、算子不支持、后端缺失可诊断，禁止静默 fallback 为假推理。模型实际输出映射回原图坐标，叠加必须引用对应 frame_id；结果过时提示。模型文件仅作推理消费，不集成训练、转换、量化生产或数据集。
+系统必须支持在不编写算法插件的情况下，加载至少一种实际模型文件，对实际渲染/拍屏观测执行真实计算并展示结果。模型推理与传统视觉、二维码、分类、路径规划均是平等的算法模块；内置通用推理适配层，不将 YOLO 作为中心。后端候选为 ONNX Runtime CPU 与 NCNN（`.param`+`.bin`，含适用 INT8），首个 PoC 由可用性决定，不承诺任意模型都能自动运行。CUDA 为可选能力，不强制安装。
+
+`ModelProfile` 描述后端、路径、输入输出节点、tensor shape/layout、颜色顺序、归一化、resize/letterbox、任务与后处理、类别表、置信度/NMS、线程及设备。未配置后处理时，只展示真实 tensor 信息，不伪造检测框。导入错误、shape 不符、算子不支持、后端缺失均应可诊断，禁止静默回退为假推理。模型实际输出映射回原图坐标时，叠加必须引用对应 `frame_id`，并提示结果过期。模型文件仅作为推理输入，不集成训练、转换、量化生产或数据集功能。
 
 ## 时序与 HIL
-PC native：实际耗时记录；target timing：真实计算结果按实验目标时间交付，串行服务容量和 latest-wins 队列必须体现；若实际宿主算不完不得提前交付，确定性模式可阻塞墙钟而不泄露未来世界信息，实时模式记录 miss。PC 耗时与模拟目标耗时分别显示，不能宣称仿真了真实龙芯微架构。
 
-后续 digital HIL：PC world→板卡观测→实际算法→PC 命令；optical HIL：模拟器画面经真实屏幕和真实摄像头输入板卡。二者为开发测试，不代表正式规则允许数字直传。HIL 协议需版本化、边界检查、超时和时钟同步；未取得官方协议不实现伪兼容。HAL SIL 后续接入虚拟 PWM、编码器、IMU 等，当前先 Command SIL。
+- **PC native**：记录实际耗时。
+- **target timing**：真实计算结果按实验目标时间交付，体现串行服务容量与 latest-wins 队列；若宿主计算能力不足，不得提前交付；确定性模式可阻塞墙钟而不泄露未来世界信息，实时模式记录 miss。应分别显示 PC 耗时与模拟目标耗时，不得宣称仿真了真实龙芯微架构。
+- **digital HIL**：PC world → 板卡观测 → 实际算法 → PC 命令。
+- **optical HIL**：模拟器画面经真实屏幕与摄像头输入板卡。
+
+以上 HIL 形态为开发测试手段，不代表正式规则允许数字直传。HIL 协议需版本化、边界检查、超时与时钟同步；未取得官方协议时不实现伪兼容。HAL SIL 后续接入虚拟 PWM、编码器、IMU 等，当前先实现 Command SIL。

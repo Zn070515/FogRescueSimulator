@@ -1,6 +1,6 @@
 ---
 name: Feature / change request
-about: 提议新功能、工作包推进或设计变更（不要包含内部或未授权资料）
+about: 提议新功能、工作包推进或设计变更（请勿包含隐私信息、凭据或未授权资料）
 title: "[feature] "
 labels: enhancement
 assignees: ''

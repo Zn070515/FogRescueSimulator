@@ -33,7 +33,7 @@
 
 ### 渲染 PoC（Windows 11 + RTX 4090 + MSVC 19.44 + raylib 5.5 + OpenCV 5.1）
 
-实际输出（相对路径，脱敏）：
+实际输出（路径以相对路径表示）：
 
 ```text
 === build\render_poc\run_320 ===

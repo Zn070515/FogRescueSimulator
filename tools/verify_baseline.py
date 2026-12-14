@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the public sanitized baseline against MANIFEST.json.
+"""Verify the public baseline against MANIFEST.json.
 
 Every path listed in MANIFEST.json is resolved relative to the repository
 root. All listed files must exist and match the recorded SHA-256.
@@ -47,7 +47,7 @@ def main() -> int:
         if actual != entry["sha256"]:
             failures.append((rel, f"SHA256 mismatch: {actual[:16]}..."))
 
-    distribution = manifest.get("distribution", "public-sanitized")
+    distribution = manifest.get("distribution", "public")
     print(f"Baseline manifest {manifest.get('baseline', '?')} ({distribution}): "
           f"{len(entries)} files checked, {len(failures)} failed")
     for rel, reason in failures:

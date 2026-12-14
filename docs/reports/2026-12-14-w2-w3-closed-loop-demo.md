@@ -25,7 +25,7 @@
 
 ### 闭环演示实测（Windows 11 + RTX 4090 + MSVC 19.44 + raylib 5.5 + OpenCV 5.1）
 
-运行命令（相对路径、脱敏）：
+运行命令（路径以相对路径表示）：
 
 ```text
 build/render-poc/poc/render_poc/fogrescue_closed_loop_demo.exe config/scenes/demo_fog_rescue.json build/render_poc/qr.png build/render_poc/closed_loop 320 240

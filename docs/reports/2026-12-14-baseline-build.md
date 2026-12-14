@@ -2,23 +2,16 @@
 
 关联 ADR：[`docs/adr/000-baseline.md`](../adr/000-baseline.md)
 
-## 1. 目录归类（kickoff R1 → 标准工程布局）
+## 1. 初始文档集整理
 
-| 原路径（`FogRescueSimulator-kickoff/` 下） | 新路径（仓库根下） | 内容是否改动 |
-|---|---|---|
-| `AGENTS.md` | `AGENTS.md` | 否 |
-| `MANIFEST.json` | `MANIFEST.json` | 否 |
-| `docs/01_SCOPE.md` … `docs/09_OPEN_QUESTIONS.md` | `docs/01_SCOPE.md` … `docs/09_OPEN_QUESTIONS.md` | 否 |
-| `spec/*` | `spec/*` | 否 |
-| `references/*` | `references/*` | 否 |
-| `README.md` | `docs/baseline/kickoff-r1-README.md` | 否（仅移动，由新 `README.md` 取代入口） |
+项目初始需求文档集已迁移到标准工程布局：`AGENTS.md`、`docs/01_SCOPE.md`–`docs/09_OPEN_QUESTIONS.md`、`spec/` 与 `config/` 位于仓库根目录对应位置；不随公开仓库分发的原始资料不纳入版本控制（当前公开基线见 `MANIFEST.json` 与 ADR-002）。
 
-新增的标准工程文件：`.gitignore`、`.gitattributes`、`.editorconfig`、`.clang-format`、
+初期新增的标准工程文件：`.gitignore`、`.gitattributes`、`.editorconfig`、`.clang-format`、
 `CMakeLists.txt`、`CMakePresets.json`、`src/core/*`、`include/fogrescue/core/version.hpp`、
 `tests/*`、`tools/build.ps1`、`tools/probe_toolchain.ps1`、`tools/verify_baseline.py`、
 `config/README.md`、`src/README.md`、`docs/README.md`、`docs/adr/README.md`、`docs/adr/000-baseline.md`、本报告。
 
-验证：`python tools/verify_baseline.py` → `Baseline manifest 2026-12-14: 29 files checked, 0 failed`。
+历史验证记录：初始阶段基线清单校验 29 个文件通过；后续公开基线清单调整为 15 个需求基线文件。
 
 ## 2. 构建与测试结果（真实执行输出摘要）
 
@@ -31,7 +24,7 @@
 -- The CXX compiler identification is MSVC 19.44.35228.0
 -- Configuring done (0.9s)
 -- Generating done (0.0s)
--- Build files have been written to: C:/Users/<user>/Desktop/FogRescueSimulator/build/windows-msvc-debug
+-- Build files have been written to: <repo>/build/windows-msvc-debug
 ==> cmake --build --preset windows-msvc-debug
 [1/4] Building CXX object src\core\CMakeFiles\fogrescue_core.dir\version.cpp.obj
 [2/4] Building CXX object tests\CMakeFiles\smoke_test.dir\smoke_test.cpp.obj
@@ -52,7 +45,7 @@
 -- The CXX compiler identification is MSVC 19.44.35228.0
 -- Configuring done (0.4s)
 -- Generating done (0.0s)
--- Build files have been written to: C:/Users/<user>/Desktop/FogRescueSimulator/build/windows-msvc-release
+-- Build files have been written to: <repo>/build/windows-msvc-release
 ==> cmake --build --preset windows-msvc-release
 [1/4] Building CXX object src\core\CMakeFiles\fogrescue_core.dir\version.cpp.obj
 [2/4] Building CXX object tests\CMakeFiles\smoke_test.dir\smoke_test.cpp.obj
@@ -81,5 +74,5 @@
 
 > 后续更新（2026-12-14）：Linux 构建已在 WSL Ubuntu-24.04 验证通过，见 [`2026-12-14-wsl-linux-build.md`](2026-12-14-wsl-linux-build.md) 与 ADR-001。
 >
-> 公开仓库脱敏（2026-12-14，ADR-002）：上述 29 文件本地基线校验为历史记录；公开仓库中的 `MANIFEST.json` 已重建为 15 个脱敏后基线文件，`references/` 不随公开仓库分发。
+> 公开基线与文档整理（2026-12-14，ADR-002）：初始 29 个文件的校验作为历史记录；当前 `MANIFEST.json` 记录 15 个公开需求基线文件，不随仓库分发的资料不在版本控制中。
 

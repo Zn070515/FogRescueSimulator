@@ -1,61 +1,61 @@
 {
   "baseline": "2026-12-14",
-  "distribution": "public-sanitized",
+  "distribution": "public",
   "files": [
     {
       "path": "AGENTS.md",
-      "bytes": 3342,
-      "sha256": "25670fd85a634590afbc4e61d6a35228f58ac05c308cd0aebfc33aca66bb45c6"
+      "bytes": 3584,
+      "sha256": "d5f665c78e73058f634cd835c58b05e30c2142ab17dba973282c17f977d149d0"
     },
     {
       "path": "docs/01_SCOPE.md",
-      "bytes": 2036,
-      "sha256": "6bb949c6dd9c04e078c58f70e1488bc88ac9ce0f791677ea6d06c3cb6dc6ed09"
+      "bytes": 1986,
+      "sha256": "655479225e8aa49713d5cd9dd78479e0250854d49a361feac55f5fa41290a1da"
     },
     {
       "path": "docs/02_EVIDENCE.md",
-      "bytes": 4166,
-      "sha256": "081ad969f4c82a06af41dfc850469431e9a91d1a8a93d96c71f3a05aa2066090"
+      "bytes": 4430,
+      "sha256": "f7ff24852a68d0bc2fd9f42771965035a9e0533dd5156dea72bf55979b05cd89"
     },
     {
       "path": "docs/03_WORLD.md",
-      "bytes": 3193,
-      "sha256": "f1cbaef746a8777f82f8440a45d70c4a128329d2afb83dc5f2b8ab402ae5cbaa"
+      "bytes": 3430,
+      "sha256": "43421d4c1695dd3f8aa45c44448fe66716504389151d1d55ed32d9d9966ecd7f"
     },
     {
       "path": "docs/04_TIME_AND_FIDELITY.md",
-      "bytes": 4698,
-      "sha256": "79d5926477c191f2fdbafc3ea3a7651d6a572d58db1924b447de4e7447281b64"
+      "bytes": 5022,
+      "sha256": "149c82521059be0748da972cc71a5f06574e6196bf0cbcb128cefd3911102229"
     },
     {
       "path": "docs/05_INTEGRATION.md",
-      "bytes": 4013,
-      "sha256": "b5dbd79efa769043415926b196d80bd81aa0ead6dca35c94edff5c00c74a3f7e"
+      "bytes": 4450,
+      "sha256": "d670ff67225d61b2cbba1fc3c787a4724711a8126d7df2cc67c88179214481ea"
     },
     {
       "path": "docs/06_WORKBENCH.md",
-      "bytes": 1963,
-      "sha256": "502f66736ee231614409a89069768738c4daa55716be1be36612811bd3689eda"
+      "bytes": 2180,
+      "sha256": "b6b839702eada11af1a23ec69c8f9189a06c0e41faab7c06d3823937c16fb928"
     },
     {
       "path": "docs/07_STACK_AND_ADR.md",
-      "bytes": 3225,
-      "sha256": "4d952b068bccda0b63a98ebdad5a81aabbec708198f9378f9acfe507602093d1"
+      "bytes": 3570,
+      "sha256": "ebca0b44461c37b68cacf51bfb7ec4874ecbc053cd43ec591150cb675c734f23"
     },
     {
       "path": "docs/08_DELIVERY_AND_TESTS.md",
-      "bytes": 3868,
-      "sha256": "e05a6eed79f50bd8e3ab7e0a25bcad5619798a8e89612ff03b76a13fa71b2305"
+      "bytes": 4014,
+      "sha256": "9419610f7daece45db2a4f67efc234f9949c16ea30f98841cffba8eab6a11e74"
     },
     {
       "path": "docs/09_OPEN_QUESTIONS.md",
-      "bytes": 1537,
-      "sha256": "f74292c254b5d383a34029f556ce1c409aea11c28aa04c8873f7d810542fd630"
+      "bytes": 1568,
+      "sha256": "8cf7cf8edb5af3ccee72c123d72099f5ebafcfaf49ef4aa91db85d82783b74c7"
     },
     {
       "path": "spec/README.md",
-      "bytes": 449,
-      "sha256": "52990d8c9021bb6ce2bfeca9d57ba42a512d646607f8049bdd426256ad34d4ec"
+      "bytes": 546,
+      "sha256": "e4996a0e310007b88a1cc76b6a4ad9d9582e65e312b4eed2893cee5d141cab14"
     },
     {
       "path": "spec/calibration.example.json",

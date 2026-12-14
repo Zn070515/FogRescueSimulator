@@ -1,41 +1,35 @@
-# ADR-002: 公开仓库脱敏与基线重建
+# ADR-002: 公开基线确定与文档整理
 
 - **日期**：2026-12-14
 - **状态**：Accepted
-- **关联**：`AGENTS.md`（不向公开仓库上传内部原始资料与个人信息）；`docs/adr/000-baseline.md`；`docs/adr/001-python-and-linux-dev.md`
+- **关联**：`AGENTS.md`（公开仓库内容边界）；`MANIFEST.json`；`tools/verify_baseline.py`
 
 ## 背景
 
-仓库已作为公开 GitHub 仓库发布。原始 kickoff R1 包包含团队内部会议原文、聊天截图、演示视频与关键帧，以及需求文档中的队员姓名；这些内容不应出现在公开仓库。用户确认 kickoff 文件可以删改，敏感信息可以隐去。
+仓库作为公开 GitHub 项目发布时，需要保证仓库中的内容均适合公开分发：不包含未公开的内部原始资料、个人信息或本机环境信息，同时保留需求基线、ADR 与验证记录的完整性。文档面向所有公开读者，应使用中性、项目化的表述。
 
-## 决策
+## 决定
 
-1. **内部原始资料整体排除**：`.gitignore` 使用 `/references/` 忽略本地 `references/` 全部内容（会议原文、聊天截图、视频、关键帧及说明）；本地保留供内部使用，公开仓库不包含任何一份。
-2. **需求文档脱敏**：
-   - `docs/05_INTEGRATION.md`、`docs/09_OPEN_QUESTIONS.md` 中的队员姓名改为角色称谓（「队内运控/软件负责人」）。
-   - `docs/05_INTEGRATION.md` 中指向 `references/private` 的路径引用改为「内部编码规范，不随公开仓库分发」。
-   - `docs/02_EVIDENCE.md` 标注视频原始文件为内部资料、不随公开仓库分发，仅保留公开演示链接与证据结论。
-   - `.clang-format`、`.gitignore` 注释去除内部文件路径。
-3. **删除内部存档**：删除 `docs/baseline/kickoff-r1-README.md`（原 kickoff README 的公开仓库说明已由根 `README.md`、`docs/README.md` 取代，且其内容描述内部资料布局）。
-4. **重建公开基线清单**：`MANIFEST.json` 重新生成为公开脱敏基线，仅列出 15 个公开基线文件（`AGENTS.md`、`docs/01_SCOPE.md`–`09_OPEN_QUESTIONS.md`、`spec/README.md` 及 4 个样例 JSON）的 `bytes` 与 `sha256`；`tools/verify_baseline.py` 移除路径重命名映射与 `references/` 跳过逻辑，直接校验清单内全部文件。
-5. **清理公开历史**：仓库刚创建且仅有一个初始提交，采用 amend 改写初始提交并 `git push --force-with-lease`，使脱敏前的姓名不出现在公开 GitHub 提交历史中。
-
-## 理由
-
-- 满足 `AGENTS.md` 对公开仓库的边界要求，同时保留需求基线、ADR 与验证记录的完整性。
-- 公开基线清单与公开仓库文件一一对应，任何克隆都能通过 `verify_baseline.py` 得到 15/15 通过的结果。
+1. **不公开内容不入库**：`.gitignore` 忽略本地 `references/` 目录（用于保存不随仓库分发的原始资料）；公开仓库不包含任何内部会议记录、聊天截图、原始视频或个人信息。
+2. **文档中性化**：需求与设计文档采用面向公开读者的规范表述，不使用内部人员姓名、私人约定或“内部/本机”等措辞；需求中的责任人统一以角色称谓表述（如“项目组运控/软件负责人”）；无法公开的原始材料仅说明边界，不保留失效路径引用。
+3. **公开基线清单**：`MANIFEST.json` 记录公开需求基线 15 个文件（`AGENTS.md`、`docs/01_SCOPE.md`–`09_OPEN_QUESTIONS.md`、`spec/README.md` 与 4 个样例 JSON）的 `bytes` 与 `sha256`；`tools/verify_baseline.py` 直接校验清单内全部文件。
+4. **清理公开历史**：仓库建立初期仅包含单个初始提交时，通过 amend 与 force-with-lease 方式重塑初始提交，避免整理前内容留在公开提交历史中（仅在无其他协作者提交时适用）。
+5. **脚本与报告规范**：脚本使用参数接收路径并输出相对路径；验证报告与日志不包含本机用户名、绝对用户目录、个人信息或凭据。
 
 ## 后果
 
-- 公开仓库基线文档哈希与本地原始 kickoff 包不再一致；内部原件仅保留在本地被忽略的 `references/` 与内部存档中。
-- `docs/baseline/` 目录不再存在，根 README 与 docs 索引已同步更新。
-- 仅改写本仓库的初始提交（无其他协作者提交受影响）。
+- 公开仓库不包含任何本地原始资料；如需引用外部公开资料，使用链接与必要摘录。
+- `MANIFEST.json` 仅对公开基线文件负责；修改基线文档后应同步重新生成清单与哈希。
+- 文档减少内部沟通语境，面向贡献者与外部读者保持自包含。
 
 ## 验证记录
 
 | 验证项 | 命令 | 结果 |
 |---|---|---|
 | 公开基线校验 | `uv run python tools/verify_baseline.py` | PASS，15 个文件，0 failed |
-| 敏感信息扫描 | `git grep` 检查姓名、学号/邮箱、本机用户名路径、`references/` | 无命中（仅保留脱敏说明文字） |
+| 敏感信息扫描 | `grep` 检查姓名、联系方式、本机用户名路径与内部资料路径 | 无命中 |
 | 公开克隆验证 | `git clone --depth 1 <public-url>` 后运行 `python tools/verify_baseline.py` | PASS，15 个文件，0 failed |
-| 远端树检查 | `git ls-tree -r origin/main` | 不含 `references/`、`.venv/`、`build/`，不含 `docs/baseline/` |
+
+## 后续更新
+
+- 2026-12-14：文档面向公开读者统一修订（中性表述、去除内部语境），并同步更新 `MANIFEST.json` 哈希。
