@@ -18,11 +18,12 @@
 - 正式可选渲染模块 `FogRescue::Render` 与真实观测链路（`FOGRE_BUILD_RENDERER=ON`，默认构建/CI 不依赖 raylib/GPU）：消费不可变 `WorldSnapshot`，实现开发者/裁判/比赛显示/车辆摄像头四类固定分辨率视图、车辆位姿驱动相机、场景 yaw 与多 QR 贴图、实验性雾区光程遮挡、虚拟显示屏刷新→滚动快门/径向畸变/曝光实验拍屏相机→`kScreenCapture` 观测帧链路；`RenderObservationSource` 按仿真时间驱动刷新与采集，实验光学参数统一标记未标定（`optics_calibrated=0`）；
 - W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界运行时历史与流式事件回调、有界实验日志 JSON/CSV 导出、严格加载、基于 `session_generation` 的跨会话重放过滤、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
 - 图形化工作台主界面 `fogrescue_workbench_gui`（`FOGRE_BUILD_WORKBENCH_GUI=ON`，raylib 自绘多面板，不新增 GUI 依赖）：五类视图标签（Developer/Referee/Competition Display/Vehicle Camera/Capture Camera）、真实已交付观测帧与匹配源帧的 DebugOutput 检测框叠加、遥测/指令溯源/事件时间线/同时间轴速度与时延曲线、运行/暂停/单步/重置/倍率/保存实验快捷键与按钮、经校验的算法实时调参；顶部与元数据醒目标识 `SYNTHETIC`、车辆/光学未标定；提供离屏自动截图/状态/实验校验模式；
+- 图形化模型工作区（Model Workspace 页面，`M` 切换）：通过命令行导入已有 `ModelProfile` 与 ONNX/TFLite 模型及运行库，对最新已交付观测帧执行真实推理，展示真实源帧与匹配检测框、由实际输入 tensor 反演的预处理预览、Profile/tensor/runtime 元数据、真实 PC 墙钟耗时、ONNX 完整 softmax 概率/TFLite classification 或 yolo_grid detection 结果；缺失模型、坏 Profile、不支持任务与未配置均显式显示状态/错误，错误状态不残留成功结果；不替换运行时主算法、不修改仿真状态；运行库路径仅通过参数/环境变量提供；
 - W5 检测模型切片（`ModelProfile` schema v2 支持 letterbox 与 `yolo_grid` 检测 Profile、YOLO 网格解码/逐类 NMS、`TfliteModelAlgorithm` 支持 float32/int8/uint8 量化转换与真实 TFLite 推理，分类/检测结果绑定源帧 `DebugOutput`；`config/models/yolo_grid_detection.example.json` 示例）；
 - W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；`MissionEngine` 已接入运行时世界事务并更新 `VirtualState.mission_events_recorded`；`VehicleCameraMount` 将权威车辆位姿映射到渲染相机，闭环演示输出 `pose_trace.csv`；示例 `config/missions/demo_fog_rescue_experimental.json`）；
 - 世界语义与安全基线（示例场景虚拟道路/边界/QR 归入 Virtual World，实体交互属性显式化；交易式步进保证控制指令不影响过去物理区间；指令乱序/NaN 拒绝、转向噪声按语义分单位、时间与任务超时溢出检查、量化转换限幅顺序、动态库热重载并发互斥）。
 
-**尚未完成**：图形化工作台的模型工作区/算法工程构建与热重载/场景编辑/回放界面、经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
+**尚未完成**：图形化工作台的算法工程构建与热重载/场景编辑/回放界面、经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -106,6 +107,10 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 # 离屏自动验证（隐藏窗口，输出真实 UI 截图、状态 JSON 与实验 JSON/CSV）
 build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/workbench_gui_out "ES1-142-B-P4=build/render_poc/qr.png" --auto-steps=200 --auto-param=demo_vision.slowed_speed_mps=0.35 --screenshot=build/workbench_gui_out/workbench.png --hidden
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/workbench_gui_out --screenshot build/workbench_gui_out/workbench.png --expect-param-name demo_vision.slowed_speed_mps --expect-speed 0.35
+
+# 模型工作区真实推理（运行库路径通过 --ort-library/--litert-library 或环境变量 FOGRE_ORT_LIBRARY/FOGRE_LITERT_LIBRARY 提供）
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/model_ws_onnx "ES1-142-B-P4=build/render_poc/qr.png" --auto-steps=80 --page=model --model-backend=onnx --model-profile=config/models/tiny_color_classifier.json --model-path=tests/models/tiny_color_classifier.onnx --ort-library="<path-to-onnxruntime.dll-or-so>" --screenshot=build/model_ws_onnx/workbench.png --hidden
+uv run python tools/poc/verify_model_workspace.py build/model_ws_onnx --screenshot build/model_ws_onnx/workbench.png --expect-status ready --expect-backend onnx
 ```
 
 ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `onnxruntime.dll` / Linux `libonnxruntime.so`），通过 `-DFOGRE_ORT_LIBRARY=<path>` 或环境变量 `FOGRE_ORT_LIBRARY` 提供；未提供时 `core.onnx_model` 标记为 `Skipped`。测试模型可由 `python tools/poc/generate_tiny_onnx_model.py tests/models/tiny_add.onnx` 生成。
@@ -140,7 +145,7 @@ uv run python tools/check_docs.py
 pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize
 ```
 
-渲染、闭环演示与图形工作台需要网络与图形环境，不包含在默认 CI 中；复现方式见 `docs/adr/003-render-poc-raylib.md`、`docs/adr/017-formal-renderer-observation-chain.md`、`docs/adr/018-graphical-workbench-main-workspace.md` 与 `docs/reports/`。
+渲染、闭环演示与图形工作台需要网络与图形环境，不包含在默认 CI 中；复现方式见 `docs/adr/003-render-poc-raylib.md`、`docs/adr/017-formal-renderer-observation-chain.md`、`docs/adr/018-graphical-workbench-main-workspace.md`、`docs/adr/019-model-workspace.md` 与 `docs/reports/`。
 
 ## 仓库结构
 
