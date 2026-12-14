@@ -12,9 +12,11 @@ from check_review_rules import (
     Finding,
     ReviewContext,
     allow_reason,
+    check_ci_test_gates,
     check_ci_workflow_policy,
     check_model_numeric_safety,
     check_scene_world_membership,
+    check_workflow_security_hardening,
 )
 
 
@@ -120,6 +122,66 @@ class ReviewRuleTests(unittest.TestCase):
             self.assertIn("must set timeout-minutes", messages)
             self.assertIn("workflow_call", messages)
             self.assertIn("review architecture gate", messages)
+
+    def test_workflow_security_rule_flags_checkout_permissions_and_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/bad.yml",
+                "name: Bad\non:\n  pull_request:\n"
+                "permissions: write-all\n"
+                "jobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0\n"
+                "      - name: Unsafe\n"
+                "        run: echo ${{ github.event.pull_request.title }}\n"
+                "        permissions:\n"
+                "          contents: write\n",
+            )
+            findings = check_workflow_security_hardening(ReviewContext(root))
+            messages = " | ".join(item.message for item in findings)
+            self.assertIn("persist-credentials: false", messages)
+            self.assertIn("write-all is forbidden", messages)
+            self.assertIn("not allowed", messages)
+            self.assertIn("ubuntu-24.04", messages)
+            self.assertIn("untrusted expression", messages)
+
+    def test_workflow_security_rule_accepts_hardened_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/good.yml",
+                "name: Good\non:\n  push:\n"
+                "permissions:\n  contents: read\n"
+                "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0\n"
+                "        with:\n          persist-credentials: false\n"
+                "      - name: Safe\n        run: echo \"$SAFE\"\n",
+            )
+            self.assertEqual(check_workflow_security_hardening(ReviewContext(root)), [])
+
+    def test_ci_test_gate_rule_requires_jobs_and_ctest_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/ci.yml",
+                "name: CI\non:\n  push:\npermissions:\n  contents: read\n"
+                "jobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+                "    steps:\n      - run: ctest --preset linux-gcc-debug\n",
+            )
+            findings = check_ci_test_gates(ReviewContext(root))
+            messages = " | ".join(item.message for item in findings)
+            self.assertIn("Windows MSVC Debug", messages)
+            self.assertIn("Release", messages)
+            self.assertIn("sanitizer", messages)
+            self.assertIn("coverage", messages)
+            self.assertIn("--output-on-failure", messages)
+            self.assertIn("--no-tests=error", messages)
+            self.assertIn("workflow-lint.yml missing", messages)
 
     def test_allow_annotation_requires_rule_and_non_empty_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -248,12 +248,13 @@ int main()
     // Results completing while paused remain isolated until resume.
     {
         BlockingAsyncAlgorithm algorithm;
-        algorithm.release();
         SimulationRuntime runtime(async_config(scene), algorithm);
         FOGRE_CHECK(runtime.submit_frame(make_frame(20, 1, 0)) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());
-        FOGRE_CHECK(algorithm.wait_completed(1));
+        FOGRE_CHECK(algorithm.wait_started(1));
         runtime.pause();
+        algorithm.release();
+        FOGRE_CHECK(algorithm.wait_completed(1));
         FOGRE_CHECK(!runtime.step_physics());
         FOGRE_CHECK(runtime.debug_outputs().empty());
         FOGRE_CHECK(runtime.effective_commands().empty());

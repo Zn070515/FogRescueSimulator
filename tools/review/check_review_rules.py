@@ -843,6 +843,160 @@ def check_ci_workflow_policy(ctx: ReviewContext) -> list[Finding]:
     return findings
 
 
+def check_workflow_security_hardening(ctx: ReviewContext) -> list[Finding]:
+    rule_id = "RA-012"
+    findings: list[Finding] = []
+    workflows_dir = ctx.path(".github/workflows")
+    if not workflows_dir.is_dir():
+        return [finding(rule_id, ".github/workflows", "workflows directory missing")]
+    workflows = sorted(
+        path for path in workflows_dir.iterdir() if path.suffix in {".yml", ".yaml"}
+    )
+    untrusted_re = re.compile(
+        r"\$\{\{\s*(?:github\.event\.[A-Za-z0-9_]+|github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_]+)"
+    )
+    for workflow in workflows:
+        relative = workflow.relative_to(ctx.root).as_posix()
+        lines = workflow.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line_no, line in enumerate(lines, start=1):
+            if re.search(r"\buses:\s*actions/checkout@", line):
+                indent = len(line) - len(line.lstrip())
+                persisted = False
+                for follow in lines[line_no : line_no + 15]:
+                    if re.match(r"^\s*-\s+", follow) and (
+                        len(follow) - len(follow.lstrip())
+                    ) <= indent:
+                        break
+                    if re.match(r"^\s+persist-credentials:\s*false\s*$", follow):
+                        persisted = True
+                        break
+                if not persisted:
+                    findings.append(
+                        finding(
+                            rule_id,
+                            relative,
+                            "actions/checkout must set persist-credentials: false",
+                            ctx,
+                            line_no,
+                        )
+                    )
+            if re.match(r"^\s*permissions:\s*write-all\s*$", line):
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        "permissions: write-all is forbidden",
+                        ctx,
+                        line_no,
+                    )
+                )
+            permission_match = re.match(r"^\s*([a-z-]+):\s*write\s*$", line)
+            if permission_match and permission_match.group(1) != "security-events":
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        f"write permission '{permission_match.group(1)}: write' is not allowed; "
+                        "keep read-only permissions (only security-events: write is allowed "
+                        "for CodeQL)",
+                        ctx,
+                        line_no,
+                    )
+                )
+            if re.match(r"^\s*runs-on:\s*ubuntu-latest\s*$", line):
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        "pin runner to ubuntu-24.04 instead of ubuntu-latest",
+                        ctx,
+                        line_no,
+                    )
+                )
+
+        in_run_block = False
+        run_indent = 0
+        for line_no, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            indent = len(line) - len(line.lstrip())
+            if re.match(r"^\s*run:\s*", line):
+                in_run_block = True
+                run_indent = indent
+            elif in_run_block and stripped and not stripped.startswith("#"):
+                if indent <= run_indent and not re.match(r"^\s*run:\s*", line):
+                    in_run_block = False
+            if in_run_block and untrusted_re.search(line):
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        "untrusted expression interpolated directly in a run block; pass it "
+                        "through an env variable instead",
+                        ctx,
+                        line_no,
+                    )
+                )
+    return findings
+
+
+def check_ci_test_gates(ctx: ReviewContext) -> list[Finding]:
+    rule_id = "RA-013"
+    findings: list[Finding] = []
+    ci_path = ".github/workflows/ci.yml"
+    ci_text = ctx.read(ci_path)
+    if ci_text is None:
+        return [finding(rule_id, ci_path, "ci.yml workflow missing")]
+    ci_lines = ci_text.splitlines()
+    for token, description in (
+        ("windows-msvc-debug", "Windows MSVC Debug build/test job"),
+        ("linux-gcc-debug", "Linux GCC Debug build/test job"),
+        ("linux-gcc-release", "Linux GCC Release build/test job"),
+        ("linux-gcc-sanitize", "Linux ASan/UBSan sanitizer job"),
+        ("linux-gcc-coverage", "Linux gcov coverage job"),
+        ("tools/check_coverage.py", "coverage threshold gate"),
+        ("--min-lines", "explicit coverage threshold"),
+    ):
+        if token not in ci_text:
+            findings.append(finding(rule_id, ci_path, f"ci.yml missing {description}: {token}"))
+    for line_no, line in enumerate(ci_lines, start=1):
+        if re.search(r"\bctest\s+--preset\b", line):
+            if "--output-on-failure" not in line:
+                findings.append(
+                    finding(
+                        rule_id,
+                        ci_path,
+                        "ctest must run with --output-on-failure",
+                        ctx,
+                        line_no,
+                    )
+                )
+            if "--no-tests=error" not in line:
+                findings.append(
+                    finding(
+                        rule_id,
+                        ci_path,
+                        "ctest must run with --no-tests=error (no silent empty test suite)",
+                        ctx,
+                        line_no,
+                    )
+                )
+    lint_path = ".github/workflows/workflow-lint.yml"
+    lint_text = ctx.read(lint_path)
+    if lint_text is None:
+        findings.append(finding(rule_id, lint_path, "workflow-lint.yml missing"))
+    else:
+        for token, description in (
+            ("shellcheck", "shellcheck integration for actionlint"),
+            ("actionlint@v1.7.7", "pinned actionlint version"),
+            ("--category ci", "review workflow policy step"),
+        ):
+            if token not in lint_text:
+                findings.append(
+                    finding(rule_id, lint_path, f"workflow-lint.yml missing {description}: {token}")
+                )
+    return findings
+
+
 def check_invariant_tests_present(ctx: ReviewContext) -> list[Finding]:
     rule_id = "RA-010"
     anchors: list[tuple[str, str, str]] = [
@@ -896,7 +1050,21 @@ def check_review_architecture_docs(ctx: ReviewContext) -> list[Finding]:
                 findings.append(
                     finding(rule_id, doc_path, f"documentation missing category: {category}")
                 )
-        for rule in ("RA-001", "RA-002", "RA-003", "RA-004", "RA-005", "RA-006", "RA-007", "RA-008", "RA-009", "RA-010", "RA-011"):
+        for rule in (
+            "RA-001",
+            "RA-002",
+            "RA-003",
+            "RA-004",
+            "RA-005",
+            "RA-006",
+            "RA-007",
+            "RA-008",
+            "RA-009",
+            "RA-010",
+            "RA-011",
+            "RA-012",
+            "RA-013",
+        ):
             if rule not in doc:
                 findings.append(finding(rule_id, doc_path, f"documentation missing rule: {rule}"))
     docs_index = ctx.read("docs/README.md") or ""
@@ -1039,6 +1207,28 @@ RULES: list[ReviewRule] = [
         "Review taxonomy, PR gate command and review-finding issue template must stay available.",
         "Update docs/REVIEW_ARCHITECTURE.md, PR template and review issue template.",
         check_review_architecture_docs,
+    ),
+    ReviewRule(
+        "RA-012",
+        "ci",
+        "error",
+        "Workflow security hardening",
+        "Checkout must disable persisted credentials; no write-all/unsafe write permissions; "
+        "pin ubuntu-24.04; no untrusted expressions interpolated directly in run blocks.",
+        "Set persist-credentials: false, keep read-only permissions, pin runner labels, and pass "
+        "untrusted values through env variables.",
+        check_workflow_security_hardening,
+    ),
+    ReviewRule(
+        "RA-013",
+        "ci",
+        "error",
+        "CI test, sanitizer, release and coverage gates",
+        "ci.yml must cover Windows Debug, Linux Debug/Release, sanitizer and gcov coverage "
+        "threshold; ctest must use --output-on-failure and --no-tests=error; workflow lint must "
+        "run actionlint with shellcheck.",
+        "Keep the required CI jobs/flags and workflow-lint steps in place.",
+        check_ci_test_gates,
     ),
 ]
 

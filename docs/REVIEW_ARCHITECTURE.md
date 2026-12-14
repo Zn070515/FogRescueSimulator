@@ -19,7 +19,7 @@
 | `control` | NaN/Inf/非法指令拒绝、乱序旧指令丢弃、转向噪声按语义分单位 | RA-004 |
 | `numeric` | SimClock/任务超时溢出；量化先浮点限幅再取整；模型非有限输出拒绝 | RA-005、RA-007 |
 | `isolation` | 正式算法/C ABI 边界只接收合规观测，不访问场景/世界真值/运行时快照/历史 | RA-008 |
-| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板 | RA-009、RA-011 |
+| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板、workflow 安全加固与 CI 测试/覆盖率门禁 | RA-009、RA-011、RA-012、RA-013 |
 
 ## 2. 自动规则清单
 
@@ -38,6 +38,8 @@
 | RA-009 | ci | Workflow 的 `uses` 40 位 SHA + `# v...` 注释、顶层 `permissions`、`concurrency` 含 `github.workflow`、每个 job `timeout-minutes`、禁止 `pull_request_target`；`ci.yml` 可复用并运行 review gate；`workflow-lint.yml` 运行 `--category ci` 并固定 actionlint 版本 |
 | RA-010 | causality | 审阅修复对应的关键不变量测试锚点仍存在（因果边界、NaN 指令、有界历史、任务集成、跨会话回放、相机位姿、并发热重载、双世界交互、转向噪声、量化非有限输出等） |
 | RA-011 | ci | `docs/REVIEW_ARCHITECTURE.md`、PR 模板门禁命令、`.github/ISSUE_TEMPLATE/review_finding.md` 与文档索引保持完整 |
+| RA-012 | ci | Workflow 安全加固：`actions/checkout` 必须 `persist-credentials: false`；禁止 `permissions: write-all` 与非 `security-events` 的 `write` 权限；runner 固定 `ubuntu-24.04`；禁止在 `run:` 块中直接插值未受信任表达式（`github.event.*` / `github.head_ref` / `github.ref_name` / `inputs.*`），应通过 `env` 传递 |
+| RA-013 | ci | CI 测试/覆盖率门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、Sanitizer 与 gcov coverage 阈值任务；所有 `ctest` 必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck 与固定版本 actionlint 并运行 `--category ci` 审阅策略 |
 
 ## 3. 使用方式与 CI 接入
 
@@ -69,6 +71,12 @@ python tools/review/test_check_review_rules.py -v
 - 规则 ID 可逗号分隔；原因必须非空；
 - 仅对 C/C++ 源码行（当前行或上一行）生效；配置文件/测试锚点不允许通过注释绕过；
 - 规则执行器输出 `REVIEWED path:line: [RA-xxx] <reason>`，审阅者需在 PR 中确认。
+
+## 4.1 CI 测试与覆盖率门禁
+
+- `CMakePresets.json` 提供 `linux-gcc-coverage`（`--coverage`）preset；CI `coverage` job 运行全部 CTest 后执行 `tools/check_coverage.py`，按 `src/` 行覆盖率阈值门禁（默认 80%；公开 CI 排除依赖外部运行库的 `onnx_model`/`litert_model`/`onnx_model_algorithm`/`tflite_model_algorithm` 文件并在日志中列出排除项）。
+- CTest 测试统一带超时（默认 60s，模型/动态插件测试 120s）与标签；CI 所有 `ctest` 必须使用 `--output-on-failure --no-tests=error`，防止测试失败被截断或空测试集静默通过。
+- `build-linux-release` job 额外验证 Release/NDEBUG 配置；`workflow-lint.yml` 使用 `shellcheck` 与固定版本 `actionlint`。
 
 ## 5. 新增规则流程
 

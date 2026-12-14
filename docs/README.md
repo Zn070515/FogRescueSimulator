@@ -68,6 +68,7 @@
 - [`reports/2026-12-14-graphical-workbench-main-workspace.md`](reports/2026-12-14-graphical-workbench-main-workspace.md) — 图形化工作台主界面（共享窗口、观测/遥测/时间线/曲线、实时调参、Reset 代际）验证报告
 - [`reports/2026-12-14-model-workspace.md`](reports/2026-12-14-model-workspace.md) — 图形化模型工作区（ONNX/TFLite 真实推理、预处理预览、错误/未配置路径）验证报告
 - [`reports/2026-12-14-algorithm-workspace.md`](reports/2026-12-14-algorithm-workspace.md) — 模型工作区两轮自审修复与算法工作区（C ABI 插件加载/重载/指令/DebugOutput）验证报告
+- [`reports/2026-12-14-test-ci-workflow-hardening.md`](reports/2026-12-14-test-ci-workflow-hardening.md) — 测试体系、覆盖率门禁、CI Release/Sanitizer 与 Workflow 安全 lint 加强验证报告
 
 ## 基线与配置
 

@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Set up MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
@@ -32,7 +34,7 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-msvc-debug
       - name: Test
-        run: ctest --preset windows-msvc-debug
+        run: ctest --preset windows-msvc-debug --output-on-failure --no-tests=error
 
   build-linux:
     name: Build & test (Linux GCC Debug)
@@ -41,6 +43,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -50,7 +54,56 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-gcc-debug
       - name: Test
-        run: ctest --preset linux-gcc-debug
+        run: ctest --preset linux-gcc-debug --output-on-failure --no-tests=error
+
+  build-linux-release:
+    name: Build & test (Linux GCC Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build
+      - name: Configure
+        run: cmake --preset linux-gcc-release -DFOGRE_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build --preset linux-gcc-release
+      - name: Test
+        run: ctest --preset linux-gcc-release --output-on-failure --no-tests=error
+
+  coverage:
+    name: Line coverage gate (Linux GCC gcov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build
+      - name: Configure coverage build
+        run: cmake --preset linux-gcc-coverage
+      - name: Build coverage targets
+        run: cmake --build --preset linux-gcc-coverage
+      - name: Run coverage tests
+        run: ctest --preset linux-gcc-coverage --output-on-failure --no-tests=error
+      - name: Check line coverage threshold
+        run: |
+          python3 tools/check_coverage.py \
+            --build-dir build/linux-gcc-coverage \
+            --min-lines 80 \
+            --exclude src/core/onnx_model.cpp \
+            --exclude src/core/litert_model.cpp \
+            --exclude src/algorithms/onnx_model_algorithm.cpp \
+            --exclude src/algorithms/tflite_model_algorithm.cpp
 
   baseline:
     name: Public baseline & documentation gate
@@ -59,6 +112,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -88,6 +143,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -107,6 +164,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -116,4 +175,4 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-gcc-sanitize
       - name: Test
-        run: ctest --preset linux-gcc-sanitize
+        run: ctest --preset linux-gcc-sanitize --output-on-failure --no-tests=error

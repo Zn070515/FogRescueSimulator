@@ -7,12 +7,14 @@ function(fogrescue_add_test target source ctest_name)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
     endif()
     add_test(NAME ${ctest_name} COMMAND ${target})
+    set_tests_properties(${ctest_name} PROPERTIES TIMEOUT 60 LABELS "core;unit")
 endfunction()
 
 fogrescue_add_test(smoke_test smoke_test.cpp smoke.version)
 target_compile_definitions(smoke_test PRIVATE
     FOGRE_TEST_EXPECTED_VERSION="${PROJECT_VERSION}"
 )
+set_tests_properties(smoke.version PROPERTIES TIMEOUT 30 LABELS "smoke")
 
 fogrescue_add_test(test_time test_time.cpp core.time)
 fogrescue_add_test(test_event_scheduler test_event_scheduler.cpp core.event_scheduler)
@@ -53,7 +55,7 @@ target_compile_definitions(test_onnx_model PRIVATE FOGRE_SOURCE_DIR="${PROJECT_S
 if(FOGRE_ORT_LIBRARY)
     target_compile_definitions(test_onnx_model PRIVATE FOGRE_ORT_LIBRARY_PATH="${FOGRE_ORT_LIBRARY}")
 endif()
-set_tests_properties(core.onnx_model PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(core.onnx_model PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "core;model")
 
 fogrescue_add_test(test_onnx_model_algorithm test_onnx_model_algorithm.cpp core.onnx_model_algorithm)
 target_link_libraries(test_onnx_model_algorithm PRIVATE FogRescue::Algorithms)
@@ -61,7 +63,7 @@ target_compile_definitions(test_onnx_model_algorithm PRIVATE FOGRE_SOURCE_DIR="$
 if(FOGRE_ORT_LIBRARY)
     target_compile_definitions(test_onnx_model_algorithm PRIVATE FOGRE_ORT_LIBRARY_PATH="${FOGRE_ORT_LIBRARY}")
 endif()
-set_tests_properties(core.onnx_model_algorithm PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(core.onnx_model_algorithm PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "core;model")
 
 set(FOGRE_LITERT_LIBRARY "" CACHE FILEPATH "Optional LiteRT runtime library path for TFLite tests")
 set(FOGRE_TFLITE_MODEL "" CACHE FILEPATH "Optional complex TFLite model path for TFLite tests")
@@ -73,7 +75,7 @@ endif()
 if(FOGRE_TFLITE_MODEL)
     target_compile_definitions(test_litert_model PRIVATE FOGRE_TFLITE_MODEL_PATH="${FOGRE_TFLITE_MODEL}")
 endif()
-set_tests_properties(core.litert_model PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(core.litert_model PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "core;model")
 
 fogrescue_add_test(test_tflite_model_algorithm test_tflite_model_algorithm.cpp
     core.tflite_model_algorithm)
@@ -88,7 +90,7 @@ if(FOGRE_TFLITE_MODEL)
     target_compile_definitions(test_tflite_model_algorithm PRIVATE
         FOGRE_TFLITE_MODEL_PATH="${FOGRE_TFLITE_MODEL}")
 endif()
-set_tests_properties(core.tflite_model_algorithm PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(core.tflite_model_algorithm PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "core;model")
 
 add_executable(test_c_header test_c_header.c)
 target_include_directories(test_c_header PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -98,6 +100,7 @@ else()
     target_compile_options(test_c_header PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME core.c_header_c COMMAND test_c_header)
+set_tests_properties(core.c_header_c PROPERTIES TIMEOUT 60 LABELS "core;unit;c-abi")
 
 # Test plugins for dynamic algorithm loading (shared libraries implementing the C ABI).
 add_library(fogrescue_test_plugin_a SHARED plugins/test_plugin_algorithm.c)
@@ -136,3 +139,4 @@ add_dependencies(test_dynamic_algorithm
     fogrescue_test_plugin_bad_abi
     fogrescue_test_plugin_noentry
 )
+set_tests_properties(core.dynamic_algorithm PROPERTIES TIMEOUT 120 LABELS "core;integration;plugin")

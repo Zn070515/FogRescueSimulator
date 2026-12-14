@@ -131,8 +131,9 @@ TFLite/LiteRT 模型测试通过 `-DFOGRE_LITERT_LIBRARY=<path>` 或环境变量
   - Ubuntu Linux GCC Debug 构建与全部 CTest（warnings-as-errors）；
   - **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
   - **C++ 安全 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）：不禁止底层/激进写法（原始 `new/delete`、手动分配、C 字符串/输入函数等），但要求在同一行或上一行用 `// fogre-lint: handled <rule>: <处理方式>` 显式说明所有权/边界/释放等后果处理；
-  - 公开基线清单校验（`uv sync --locked`）、文档完整性/链接门禁（`tools/check_docs.py`）、问题审阅架构门禁（`tools/review/check_review_rules.py`：8 类 11 条规则覆盖时间因果、双世界语义、有界历史、热重载、指令安全、数值边界、算法隔离与工作流策略，支持 `// fogre-review: allow <rule>: <原因>` 受控豁免）及其自测，以及 Python 工具语法检查。
-- **`workflow-lint.yml`**：先运行问题审阅架构的 `--category ci` 工作流策略门禁（Actions SHA/版本注释、permissions、concurrency、job timeout、review gate 接入），再使用 `actionlint` v1.7.7 校验 GitHub Actions 工作流语法与表达式。
+  - 公开基线清单校验（`uv sync --locked`）、文档完整性/链接门禁（`tools/check_docs.py`，含 ADR 元数据与报告索引校验）、问题审阅架构门禁（`tools/review/check_review_rules.py`：8 类 13 条规则覆盖时间因果、双世界语义、有界历史、热重载、指令安全、数值边界、算法隔离、工作流策略/安全加固与 CI 测试/覆盖率门禁，支持 `// fogre-review: allow <rule>: <原因>` 受控豁免）及其自测，以及 Python 工具语法检查；
+  - **Linux GCC Release** 构建与全部 CTest；**gcov 行覆盖率门禁**（`linux-gcc-coverage` preset + `tools/check_coverage.py`，公开 CI 阈值 80%，排除依赖外部 ONNX Runtime/LiteRT 的模型运行库文件并在日志中列出）；所有 CTest 统一超时/标签并使用 `--output-on-failure --no-tests=error`。
+- **`workflow-lint.yml`**：固定 `ubuntu-24.04`，安装 shellcheck，先运行问题审阅架构的 `--category ci` 工作流策略门禁（Actions SHA/版本注释、permissions、concurrency、job timeout、review gate 接入、`persist-credentials: false`、禁止未受信任表达式直接进入 `run:`、只读权限检查），再由固定版本 `actionlint` v1.7.7 + shellcheck 校验 GitHub Actions 工作流语法与表达式。
 - **`security.yml`**（push/PR 到 `main`、每周定时、手动）
   - **CodeQL C/C++ 分析**：CMake Debug 构建后生成 SARIF，并在任务内按 inline `codeql[rule]` 注释与文件级白名单评估，存在未豁免发现时失败；
   - **Gitleaks 密钥扫描**：固定版本 8.30.1 与 SHA-256 校验，按 `.gitleaks.toml` 扫描工作树。

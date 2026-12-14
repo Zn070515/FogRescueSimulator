@@ -101,6 +101,23 @@ def main() -> int:
             if pattern.search(text):
                 failures.append(f"{rel_doc}: contains {description}")
 
+    docs_index_path = ROOT / "docs" / "README.md"
+    docs_index = docs_index_path.read_text(encoding="utf-8") if docs_index_path.is_file() else ""
+    for adr in sorted((ROOT / "docs" / "adr").glob("[0-9]*.md")):
+        text = adr.read_text(encoding="utf-8")
+        rel = adr.relative_to(ROOT).as_posix()
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        if not first_line.startswith("# ADR"):
+            failures.append(f"{rel}: first heading must start with '# ADR'")
+        if "**日期**" not in text or "**状态**" not in text:
+            failures.append(f"{rel}: ADR metadata must include '**日期**' and '**状态**'")
+        if f"adr/{adr.name}" not in docs_index:
+            failures.append(f"{rel}: ADR must be linked from docs/README.md")
+    for report in sorted((ROOT / "docs" / "reports").glob("*.md")):
+        rel = report.relative_to(ROOT).as_posix()
+        if f"reports/{report.name}" not in docs_index:
+            failures.append(f"{rel}: report must be linked from docs/README.md")
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")

@@ -85,6 +85,26 @@
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
         "FOGRE_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+    {
+      "name": "linux-gcc-coverage",
+      "displayName": "Linux GCC Debug with coverage (Ninja)",
+      "description": "gcov line/branch coverage build; used by tools/check_coverage.py and the CI coverage job.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-gcc-coverage",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-O0 -g --coverage",
+        "CMAKE_C_FLAGS": "-O0 -g --coverage",
+        "CMAKE_EXE_LINKER_FLAGS": "--coverage",
+        "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
+        "FOGRE_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -107,6 +127,10 @@
     {
       "name": "linux-gcc-sanitize",
       "configurePreset": "linux-gcc-sanitize"
+    },
+    {
+      "name": "linux-gcc-coverage",
+      "configurePreset": "linux-gcc-coverage"
     }
   ],
   "testPresets": [
@@ -141,6 +165,13 @@
     {
       "name": "linux-gcc-sanitize",
       "configurePreset": "linux-gcc-sanitize",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-gcc-coverage",
+      "configurePreset": "linux-gcc-coverage",
       "output": {
         "outputOnFailure": true
       }
