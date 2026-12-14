@@ -1,0 +1,131 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "fogrescue/core/camera.hpp"
+#include "fogrescue/core/fog.hpp"
+#include "fogrescue/core/observation.hpp"
+#include "fogrescue/core/render_model.hpp"
+#include "fogrescue/core/screen_camera.hpp"
+#include "fogrescue/core/time.hpp"
+#include "fogrescue/core/vehicle_camera.hpp"
+#include "fogrescue/core/world.hpp"
+
+namespace fogrescue::render {
+
+/// Raised when the renderer cannot initialize GL/window state or load assets.
+class RenderInitError : public std::runtime_error
+{
+   public:
+    using std::runtime_error::runtime_error;
+};
+
+/// One rendered view image and its display/observation metadata. Debug
+/// overlays are only present when `debug_overlay` is true (developer view).
+struct RenderedImage
+{
+    core::ViewKind view = core::ViewKind::kDeveloper;
+    int width = 0;
+    int height = 0;
+    core::PixelFormat pixel_format = core::PixelFormat::kRgb8;
+    std::vector<std::uint8_t> pixels;  // row-major RGB8
+    core::TimeNs world_time_ns = 0;
+    core::CameraPose camera_pose{};
+    bool debug_overlay = false;
+    bool algorithm_input_allowed = false;
+    bool optics_calibrated = false;
+    std::uint64_t frame_id = 0;
+
+    auto byte_size() const noexcept -> std::size_t
+    {
+        return pixels.size();
+    }
+};
+
+/// Renderer configuration. Camera mounts, display timing, screen-capture
+/// optics and fog parameters are experimental/uncalibrated assumptions.
+struct RendererConfig
+{
+    int view_width = 720;
+    int view_height = 540;
+    double vertical_fov_deg = 60.0;
+    std::array<std::uint8_t, 3> background_rgb{25, 80, 190};
+
+    /// Free/debug camera used for the developer view.
+    core::CameraPose developer_camera{};
+    /// Referee camera (virtual scene, no debug overlays).
+    core::CameraPose referee_camera{};
+    /// Vehicle-mounted camera geometry (uncalibrated defaults).
+    core::VehicleCameraMount vehicle_camera{};
+
+    /// Fixed-resolution virtual competition display (experimental timing/layout).
+    core::DisplayConfig display{};
+    /// Experimental screen-capture camera (exposure/readout/distortion).
+    core::ScreenCaptureCameraConfig capture{};
+    /// Experimental fog-zone optics.
+    core::FogOpticalConfig fog{};
+
+    /// QR texture assets keyed by `qr_marker` entity label.
+    std::map<std::string, std::string, std::less<>> qr_assets{};
+
+    /// Hidden host window size. Fixed view resolutions never depend on it.
+    int hidden_window_width = 64;
+    int hidden_window_height = 64;
+};
+
+/// Optional formal renderer. Consumes immutable WorldSnapshot values only and
+/// never advances or mutates authoritative world state. raylib/OpenGL types are
+/// hidden behind this PIMPL interface.
+class WorldRenderer
+{
+   public:
+    explicit WorldRenderer(RendererConfig config);
+    ~WorldRenderer();
+
+    WorldRenderer(WorldRenderer const&) = delete;
+    auto operator=(WorldRenderer const&) -> WorldRenderer& = delete;
+
+    auto config() const noexcept -> RendererConfig const&;
+
+    /// Renders one view at its fixed resolution. Competition display output is
+    /// composed into the virtual display resolution; other views use
+    /// view_width x view_height.
+    auto render_view(core::WorldSnapshot const& snapshot, core::ViewKind view,
+                     core::TimeNs capture_time_ns, std::uint64_t frame_id = 0) -> RenderedImage;
+
+    /// Renders the competition display camera into the virtual display buffer
+    /// and records it in the bounded display refresh history.
+    void refresh_display(core::WorldSnapshot const& snapshot, core::TimeNs refresh_time_ns);
+
+    /// Captures the display through the experimental screen-capture camera.
+    /// Requires at least one prior refresh_display() call.
+    auto capture_observation(std::uint64_t frame_id, std::uint64_t generation,
+                             core::TimeNs exposure_start_ns) -> core::Frame;
+
+    /// Latest cached view/display images for workbench presentation. Pointers
+    /// remain valid until the next render call; may be null.
+    auto latest_view_image(core::ViewKind view) const noexcept -> RenderedImage const*;
+    auto latest_display_image() const noexcept -> RenderedImage const*;
+    auto display_history_size() const noexcept -> std::size_t;
+
+    /// Convenience save helpers (PNG via raylib image writer).
+    static void write_rgb8_png(std::filesystem::path const& path, int width, int height,
+                               std::span<std::uint8_t const> pixels);
+
+   private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+/// Writes a RenderedImage as PNG.
+void write_png(std::filesystem::path const& path, RenderedImage const& image);
+
+}  // namespace fogrescue::render

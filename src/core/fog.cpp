@@ -23,8 +23,8 @@ void validate_config(FogOpticalConfig const& config)
     if (!finite(config.density_per_m) || config.density_per_m < 0.0) {
         throw std::invalid_argument("fog density_per_m must be finite and non-negative");
     }
-    if (!finite(config.fully_obscured_transmittance) ||
-        config.fully_obscured_transmittance < 0.0 || config.fully_obscured_transmittance > 1.0) {
+    if (!finite(config.fully_obscured_transmittance) || config.fully_obscured_transmittance < 0.0 ||
+        config.fully_obscured_transmittance > 1.0) {
         throw std::invalid_argument("fog fully_obscured_transmittance must be in [0, 1]");
     }
     if (!finite(config.max_path_m) || config.max_path_m < 0.0) {
@@ -32,7 +32,8 @@ void validate_config(FogOpticalConfig const& config)
     }
     for (auto const& item : config.zone_density_overrides) {
         if (!finite(item.second) || item.second < 0.0) {
-            throw std::invalid_argument("fog zone density override must be finite and non-negative");
+            throw std::invalid_argument(
+                "fog zone density override must be finite and non-negative");
         }
     }
 }
@@ -76,8 +77,7 @@ auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 
     const double dir_x = target_m.x - origin_m.x;
     const double dir_y = target_m.y - origin_m.y;
     const double dir_z = target_m.z - origin_m.z;
-    const double segment_length =
-        std::sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
+    const double segment_length = std::sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z);
     if (!(segment_length > 0.0)) {
         return 0.0;
     }
@@ -117,7 +117,7 @@ auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 
 }
 
 auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene,
-                            FogOpticalConfig const& config) -> FogAttenuation
+                             FogOpticalConfig const& config) -> FogAttenuation
 {
     validate_config(config);
     if (!finite_vec(origin_m) || !finite_vec(target_m)) {
@@ -132,8 +132,7 @@ auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const
         const Vec3 box_min{position.x - entity.extent_x_m * 0.5,
                            position.y - entity.extent_y_m * 0.5, position.z};
         const Vec3 box_max{position.x + entity.extent_x_m * 0.5,
-                           position.y + entity.extent_y_m * 0.5,
-                           position.z + entity.extent_z_m};
+                           position.y + entity.extent_y_m * 0.5, position.z + entity.extent_z_m};
         const double segment = fog_ray_box_path_length(origin_m, target_m, box_min, box_max);
         if (!(segment > 0.0)) {
             continue;
@@ -155,9 +154,7 @@ auto apply_fog_to_color(std::array<std::uint8_t, 3> color, double transmittance,
                         std::array<std::uint8_t, 3> fog_color) noexcept
     -> std::array<std::uint8_t, 3>
 {
-    const double t = std::isfinite(transmittance)
-                         ? std::clamp(transmittance, 0.0, 1.0)
-                         : 0.0;
+    const double t = std::isfinite(transmittance) ? std::clamp(transmittance, 0.0, 1.0) : 0.0;
     std::array<std::uint8_t, 3> blended{};
     for (std::size_t index = 0; index < 3U; ++index) {
         const double value = static_cast<double>(color[index]) * t +

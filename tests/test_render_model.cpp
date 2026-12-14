@@ -4,8 +4,8 @@
 #include "check.hpp"
 #include "fogrescue/core/render_model.hpp"
 
-using fogrescue::core::EntityDefinition;
 using fogrescue::core::entity_visible_in_view;
+using fogrescue::core::EntityDefinition;
 using fogrescue::core::view_allows_debug_overlay;
 using fogrescue::core::view_applies_fog_optics;
 using fogrescue::core::view_is_algorithm_input;

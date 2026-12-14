@@ -34,20 +34,6 @@ bool throws_invalid_argument(Fn&& fn)
     }
 }
 
-RgbImage8 make_image(int width, int height, std::array<std::uint8_t, 3> rgb)
-{
-    RgbImage8 image;
-    image.width = width;
-    image.height = height;
-    image.pixels.reserve(static_cast<std::size_t>(width * height * 3));
-    for (int i = 0; i < width * height; ++i) {
-        image.pixels.push_back(rgb[0]);
-        image.pixels.push_back(rgb[1]);
-        image.pixels.push_back(rgb[2]);
-    }
-    return image;
-}
-
 std::array<std::uint8_t, 3> pixel_at(std::vector<std::uint8_t> const& pixels, int width, int x,
                                      int y)
 {
@@ -103,8 +89,8 @@ int main()
     source.width = 4;
     source.height = 2;
     source.pixels = {
-        255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0,     // row 0: red
-        0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0,     // row 1: green
+        255, 0,   0, 255, 0,   0, 255, 0,   0, 255, 0,   0,  // row 0: red
+        0,   255, 0, 0,   255, 0, 0,   255, 0, 0,   255, 0,  // row 1: green
     };
     DisplayConfig display;
     display.width = 4;
@@ -130,8 +116,7 @@ int main()
 
     // Exact 1:1 capture with zero distortion/readout and reference exposure.
     std::vector<std::uint8_t> display_pixels = {
-        10,  20,  30,  40,  50,  60,  70,  80,  90,
-        100, 110, 120, 130, 140, 150, 160, 170, 180,
+        10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180,
     };
     DisplayFrameView frame_view;
     frame_view.refresh_time_ns = 0;
@@ -264,9 +249,8 @@ int main()
         bad.max_exposure_gain = 1.0;
         (void)capture_screen_pixels(pattern_history, bad, 0);
     }));
-    FOGRE_CHECK(throws_invalid_argument([&] {
-        (void)capture_screen_pixels(pattern_history, capture, -1);
-    }));
+    FOGRE_CHECK(throws_invalid_argument(
+        [&] { (void)capture_screen_pixels(pattern_history, capture, -1); }));
 
     return fogrescue::test::summary("test_screen_camera");
 }

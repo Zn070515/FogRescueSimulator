@@ -31,8 +31,8 @@ void validate_source(RgbImage8 const& source)
     if (source.width <= 0 || source.height <= 0) {
         throw std::invalid_argument("source image dimensions must be positive");
     }
-    const std::size_t expected = static_cast<std::size_t>(source.width) *
-                                 static_cast<std::size_t>(source.height) * 3U;
+    const std::size_t expected =
+        static_cast<std::size_t>(source.width) * static_cast<std::size_t>(source.height) * 3U;
     if (source.pixels.size() != expected) {
         throw std::invalid_argument("source image pixel buffer size mismatch");
     }
@@ -44,10 +44,9 @@ auto fetch_pixel(std::uint8_t const* pixels, int width, int height, int x, int y
     if (x < 0 || y < 0 || x >= width || y >= height) {
         return false;
     }
-    const std::size_t offset =
-        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-         static_cast<std::size_t>(x)) *
-        3U;
+    const std::size_t offset = (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                                static_cast<std::size_t>(x)) *
+                               3U;
     out = {pixels[offset], pixels[offset + 1U], pixels[offset + 2U]};
     return true;
 }
@@ -181,9 +180,9 @@ auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display
     RgbImage8 output;
     output.width = display.width;
     output.height = display.height;
-    output.pixels.assign(static_cast<std::size_t>(display.width) *
-                             static_cast<std::size_t>(display.height) * 3U,
-                         0U);
+    output.pixels.assign(
+        static_cast<std::size_t>(display.width) * static_cast<std::size_t>(display.height) * 3U,
+        0U);
 
     const double source_w = static_cast<double>(source.width);
     const double source_h = static_cast<double>(source.height);
@@ -191,9 +190,8 @@ auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display
     const double dest_h = static_cast<double>(display.height);
     const double scale_x = dest_w / source_w;
     const double scale_y = dest_h / source_h;
-    const double scale = display.fit == DisplayFitMode::kFill
-                             ? std::max(scale_x, scale_y)
-                             : std::min(scale_x, scale_y);
+    const double scale = display.fit == DisplayFitMode::kFill ? std::max(scale_x, scale_y)
+                                                              : std::min(scale_x, scale_y);
     const double scaled_w = source_w * scale;
     const double scaled_h = source_h * scale;
     const double offset_x = (dest_w - scaled_w) * 0.5;
@@ -256,16 +254,15 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
     ScreenCaptureResult result;
     result.width = config.width;
     result.height = config.height;
-    result.pixels.assign(static_cast<std::size_t>(config.width) *
-                             static_cast<std::size_t>(config.height) * 3U,
-                         0U);
+    result.pixels.assign(
+        static_cast<std::size_t>(config.width) * static_cast<std::size_t>(config.height) * 3U, 0U);
     result.exposure_start_ns = exposure_start_ns;
-    result.completed_time_ns = checked_row_time(exposure_start_ns, config.line_time_ns,
-                                                config.height - 1);
-    const double exposure_ratio = static_cast<double>(config.exposure_ns) /
-                                  static_cast<double>(config.reference_exposure_ns);
-    result.exposure_gain = std::clamp(exposure_ratio, config.min_exposure_gain,
-                                      config.max_exposure_gain);
+    result.completed_time_ns =
+        checked_row_time(exposure_start_ns, config.line_time_ns, config.height - 1);
+    const double exposure_ratio =
+        static_cast<double>(config.exposure_ns) / static_cast<double>(config.reference_exposure_ns);
+    result.exposure_gain =
+        std::clamp(exposure_ratio, config.min_exposure_gain, config.max_exposure_gain);
 
     const double focal = 0.5 * static_cast<double>(std::max(config.width, config.height));
     const double center_x = static_cast<double>(config.width) * 0.5;
@@ -273,8 +270,7 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
     DisplayFrameView const* previous_frame = nullptr;
 
     for (int y = 0; y < config.height; ++y) {
-        const TimeNs row_time =
-            checked_row_time(exposure_start_ns, config.line_time_ns, y);
+        const TimeNs row_time = checked_row_time(exposure_start_ns, config.line_time_ns, y);
         DisplayFrameView const* chosen = nullptr;
         for (auto const* candidate : ordered) {
             if (candidate->refresh_time_ns <= row_time) {
@@ -299,16 +295,16 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
             const double distortion = 1.0 + config.k1 * r2 + config.k2 * r2 * r2;
             const double distorted_x = nx * distortion;
             const double distorted_y = ny * distortion;
-            const double px = static_cast<double>(chosen->width) * 0.5 +
-                              distorted_x * focal *
-                                  (static_cast<double>(chosen->width) /
-                                   static_cast<double>(config.width)) -
-                              0.5;
-            const double py = static_cast<double>(chosen->height) * 0.5 +
-                              distorted_y * focal *
-                                  (static_cast<double>(chosen->height) /
-                                   static_cast<double>(config.height)) -
-                              0.5;
+            const double px =
+                static_cast<double>(chosen->width) * 0.5 +
+                distorted_x * focal *
+                    (static_cast<double>(chosen->width) / static_cast<double>(config.width)) -
+                0.5;
+            const double py =
+                static_cast<double>(chosen->height) * 0.5 +
+                distorted_y * focal *
+                    (static_cast<double>(chosen->height) / static_cast<double>(config.height)) -
+                0.5;
             const auto color = sample_bilinear(*chosen, px, py, config.background_rgb);
             const std::size_t offset =
                 (static_cast<std::size_t>(y) * static_cast<std::size_t>(config.width) +

@@ -41,7 +41,7 @@ auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 
 /// and extents (yaw is ignored by this experimental model). Throws
 /// std::invalid_argument for non-finite inputs or invalid configuration.
 auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene,
-                            FogOpticalConfig const& config) -> FogAttenuation;
+                             FogOpticalConfig const& config) -> FogAttenuation;
 
 /// Blends an entity colour toward the fog colour using transmittance in [0, 1].
 auto apply_fog_to_color(std::array<std::uint8_t, 3> color, double transmittance,

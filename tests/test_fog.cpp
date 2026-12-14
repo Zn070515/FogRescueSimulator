@@ -10,8 +10,8 @@ using fogrescue::core::apply_fog_to_color;
 using fogrescue::core::compute_fog_attenuation;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityKind;
-using fogrescue::core::FogOpticalConfig;
 using fogrescue::core::fog_ray_box_path_length;
+using fogrescue::core::FogOpticalConfig;
 using fogrescue::core::SceneDefinition;
 using fogrescue::core::Vec3;
 
@@ -78,8 +78,7 @@ int main()
     // One fog zone between camera and target.
     SceneDefinition scene;
     scene.entities.push_back(make_fog_zone("zone_a", Vec3{1, 1, 0}, Vec3{2, 2, 2}));
-    const auto foggy =
-        compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
+    const auto foggy = compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
     FOGRE_CHECK_NEAR(foggy.optical_path_m, 2.0, 1e-12);
     FOGRE_CHECK_NEAR(foggy.optical_depth, 1.0, 1e-12);
     FOGRE_CHECK_NEAR(foggy.transmittance, std::exp(-1.0), 1e-12);
@@ -92,22 +91,19 @@ int main()
 
     // max_path_m clamps the integrated path.
     config.max_path_m = 1.0;
-    const auto clamped =
-        compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
+    const auto clamped = compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
     FOGRE_CHECK_NEAR(clamped.optical_path_m, 1.0, 1e-12);
     FOGRE_CHECK_NEAR(clamped.transmittance, std::exp(-0.5), 1e-12);
 
     // Two overlapping fog zones accumulate optical path.
     config.max_path_m = 50.0;
     scene.entities.push_back(make_fog_zone("zone_b", Vec3{1, 1, 0}, Vec3{1, 2, 2}));
-    const auto overlapping =
-        compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
+    const auto overlapping = compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
     FOGRE_CHECK_NEAR(overlapping.optical_path_m, 3.0, 1e-12);
 
     // Per-zone density override.
     config.zone_density_overrides["zone_b"] = 0.0;
-    const auto overridden =
-        compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
+    const auto overridden = compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, scene, config);
     FOGRE_CHECK_NEAR(overridden.optical_path_m, 3.0, 1e-12);
     FOGRE_CHECK_NEAR(overridden.optical_depth, 1.0, 1e-12);
 

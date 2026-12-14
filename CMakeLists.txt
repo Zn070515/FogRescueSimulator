@@ -35,8 +35,16 @@ add_subdirectory(src/core)
 add_subdirectory(src/algorithms)
 add_subdirectory(poc/workbench_demo)
 
-# Optional W2 render-selection PoC (raylib fetched via FetchContent; off by default).
+# Optional formal renderer (raylib fetched via FetchContent; off by default).
+option(FOGRE_BUILD_RENDERER "Build formal optional renderer module (requires network for raylib)" OFF)
+# Optional W2 render-selection PoC; implies the formal renderer module.
 option(FOGRE_BUILD_RENDER_POC "Build raylib offscreen render PoC (requires network)" OFF)
+if(FOGRE_BUILD_RENDER_POC AND NOT FOGRE_BUILD_RENDERER)
+    set(FOGRE_BUILD_RENDERER ON CACHE BOOL "Build formal optional renderer module" FORCE)
+endif()
+if(FOGRE_BUILD_RENDERER)
+    add_subdirectory(src/renderer)
+endif()
 if(FOGRE_BUILD_RENDER_POC)
     add_subdirectory(poc/render_poc)
 endif()

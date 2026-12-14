@@ -1,4 +1,6 @@
-// W2/W3 closed-loop demo: scene JSON -> raylib offscreen observation frames ->
+// W2/W3 closed-loop demo using the formal renderer module:
+// scene JSON -> fixed-resolution virtual display (refreshed from WorldSnapshot) ->
+// experimental screen-capture camera -> ObservationSource full chain ->
 // SimulationRuntime (40 ms image delay + jitter) -> DemoVisionAlgorithm pixel
 // processing -> command channel (20 ms delay + jitter + Gaussian noise) ->
 // effective command CSV trace and debug output.
@@ -13,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,8 +27,8 @@
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/vehicle.hpp"
 #include "fogrescue/core/vehicle_camera.hpp"
-#include "raylib.h"
-#include "raymath.h"
+#include "fogrescue/render/observation_source.hpp"
+#include "fogrescue/render/renderer.hpp"
 
 namespace {
 
@@ -33,15 +36,9 @@ using fogrescue::algorithms::DemoVisionAlgorithm;
 using fogrescue::core::camera_pose_from_vehicle_pose;
 using fogrescue::core::CameraPose;
 using fogrescue::core::CommandNoiseConfig;
-using fogrescue::core::DurationNs;
-using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityKind;
-using fogrescue::core::EntityShape;
-using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::load_scene_from_file;
-using fogrescue::core::ObservationSource;
-using fogrescue::core::PixelFormat;
 using fogrescue::core::Pose2D;
 using fogrescue::core::RuntimeConfig;
 using fogrescue::core::SceneDefinition;
@@ -52,134 +49,11 @@ using fogrescue::core::TestVehicleStubConfig;
 using fogrescue::core::TimeNs;
 using fogrescue::core::Vec3;
 using fogrescue::core::VehicleCameraMount;
-
-constexpr int kOutputWidth = 720;
-constexpr int kOutputHeight = 540;
-constexpr float kFovYDeg = 60.0f;
-
-Vector3 to_render(Vec3 world)
-{
-    return Vector3{static_cast<float>(world.x), static_cast<float>(world.z),
-                   static_cast<float>(-world.y)};
-}
-
-Camera3D make_raylib_camera(Vec3 position, Vec3 target)
-{
-    Camera3D cam{};
-    cam.position = to_render(position);
-    cam.target = to_render(target);
-    cam.up = Vector3{0.0f, 1.0f, 0.0f};
-    cam.fovy = kFovYDeg;
-    cam.projection = CAMERA_PERSPECTIVE;
-    return cam;
-}
-
-Camera3D make_raylib_camera(CameraPose const& pose)
-{
-    const Vec3 target{pose.position_m.x + pose.forward.x, pose.position_m.y + pose.forward.y,
-                      pose.position_m.z + pose.forward.z};
-    return make_raylib_camera(pose.position_m, target);
-}
-
-Color color_for(EntityKind kind)
-{
-    switch (kind) {
-        case EntityKind::kRoad:
-            return Color{245, 245, 245, 255};
-        case EntityKind::kBoundary:
-            return Color{245, 210, 40, 255};
-        case EntityKind::kRealObstacle:
-            return DARKGRAY;
-        case EntityKind::kVirtualEntity:
-            return RED;
-        case EntityKind::kSign:
-            return Color{40, 180, 90, 255};
-        case EntityKind::kFogZone:
-            return Color{220, 230, 240, 70};
-        case EntityKind::kQrMarker:
-            return WHITE;
-    }
-    return WHITE;
-}
-
-void draw_entity(EntityDefinition const& entity, Model& sign_model)
-{
-    if (!entity.visible || !entity.observation_visible) {
-        return;
-    }
-    const Color color = color_for(entity.kind);
-    const Vec3& position = entity.placement.position_m;
-
-    if (entity.kind == EntityKind::kQrMarker) {
-        const Vec3 center{position.x, position.y, position.z + entity.extent_z_m * 0.5};
-        const Vector3 pos = to_render(center);
-        sign_model.transform =
-            MatrixMultiply(MatrixRotateZ(90.0f * DEG2RAD), MatrixTranslate(pos.x, pos.y, pos.z));
-        DrawModel(sign_model, Vector3{0.0f, 0.0f, 0.0f}, 1.0f, WHITE);
-        return;
-    }
-
-    if (entity.shape == EntityShape::kCylinder) {
-        const float radius = static_cast<float>(entity.extent_x_m * 0.5);
-        DrawCylinder(to_render(position), radius, radius, static_cast<float>(entity.extent_z_m), 24,
-                     color);
-        return;
-    }
-
-    const Vec3 center{position.x, position.y, position.z + entity.extent_z_m * 0.5};
-    const Vector3 pos = to_render(center);
-    const auto sx = static_cast<float>(entity.extent_x_m);
-    const auto sy = static_cast<float>(entity.extent_z_m);
-    const auto sz = static_cast<float>(entity.extent_y_m);
-    if (entity.kind == EntityKind::kFogZone) {
-        DrawCubeWires(pos, sx, sy, sz, Color{230, 240, 250, 255});
-        return;
-    }
-    DrawCube(pos, sx, sy, sz, color);
-}
-
-void draw_scene(SceneDefinition const& scene, Model& sign_model)
-{
-    for (auto const& entity : scene.entities) {
-        draw_entity(entity, sign_model);
-    }
-}
-
-Frame capture_frame(RenderTexture2D target, Camera3D cam, SceneDefinition const& scene,
-                    Model& sign_model, std::uint64_t frame_id, std::uint64_t generation,
-                    TimeNs capture_time_ns, std::filesystem::path const& png_path)
-{
-    BeginTextureMode(target);
-    ClearBackground(Color{25, 80, 190, 255});
-    BeginMode3D(cam);
-    draw_scene(scene, sign_model);
-    EndMode3D();
-    EndTextureMode();
-
-    Image image = LoadImageFromTexture(target.texture);
-    ImageFlipVertical(&image);
-
-    std::vector<std::uint8_t> rgb;
-    rgb.reserve(static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
-                3U);
-    for (int y = 0; y < image.height; ++y) {
-        for (int x = 0; x < image.width; ++x) {
-            const Color c = GetImageColor(image, x, y);
-            rgb.push_back(c.r);
-            rgb.push_back(c.g);
-            rgb.push_back(c.b);
-        }
-    }
-
-    ExportImage(image, png_path.string().c_str());
-    const int width = image.width;
-    const int height = image.height;
-    UnloadImage(image);
-
-    return Frame(1, frame_id, generation, capture_time_ns, capture_time_ns,
-                 ObservationSource::kVirtualCamera, width, height, PixelFormat::kRgb8,
-                 std::move(rgb));
-}
+using fogrescue::render::ObservationChainMode;
+using fogrescue::render::RendererConfig;
+using fogrescue::render::RenderObservationSource;
+using fogrescue::render::RenderObservationSourceConfig;
+using fogrescue::render::WorldRenderer;
 
 std::string steering_kind_name(fogrescue::core::SteeringKind kind)
 {
@@ -241,72 +115,89 @@ int main(int argc, char** argv)
     runtime_config.vehicle = &vehicle;
     VehicleCameraMount camera_mount;  // defaults reproduce the original front camera
 
-    DemoVisionAlgorithm algorithm;
-    SimulationRuntime runtime(runtime_config, algorithm);
-
-    SetTraceLogLevel(LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_HIDDEN);
-    InitWindow(window_w, window_h, "FogRescue Closed Loop Demo");
-    BeginDrawing();
-    ClearBackground(BLACK);
-    EndDrawing();
-
-    Image qr_image = LoadImage(qr_path.string().c_str());
-    if (qr_image.data == nullptr) {
-        std::fprintf(stderr, "failed to load QR image %s\n", qr_path.string().c_str());
-        CloseWindow();
-        return 1;
-    }
-    Texture2D qr_texture = LoadTextureFromImage(qr_image);
-    UnloadImage(qr_image);
-    SetTextureFilter(qr_texture, TEXTURE_FILTER_POINT);
-
-    float qr_size = 0.45f;
+    RendererConfig render_config;
+    render_config.view_width = 720;
+    render_config.view_height = 540;
+    render_config.vertical_fov_deg = 60.0;
+    render_config.developer_camera =
+        CameraPose::look_at(Vec3{0.2, 1.2, 2.4}, Vec3{1.9, 1.2, 0.2}, Vec3{0, 0, 1});
+    render_config.referee_camera =
+        CameraPose::look_at(Vec3{1.6, 3.2, 3.0}, Vec3{1.6, 1.2, 0.0}, Vec3{0, 0, 1});
+    render_config.vehicle_camera = camera_mount;
+    render_config.display.width = 720;
+    render_config.display.height = 540;
+    render_config.display.refresh_interval_ns = 20'000'000;
+    render_config.display.refresh_phase_ns = 0;
+    render_config.capture.width = 720;
+    render_config.capture.height = 540;
+    render_config.capture.exposure_ns = 10'000'000;
+    render_config.capture.reference_exposure_ns = 10'000'000;
+    render_config.capture.line_time_ns = 0;
+    render_config.capture.k1 = 0.0;
+    render_config.capture.k2 = 0.0;
+    render_config.hidden_window_width = window_w;
+    render_config.hidden_window_height = window_h;
     for (auto const& entity : scene->entities) {
         if (entity.kind == EntityKind::kQrMarker) {
-            qr_size = static_cast<float>(std::max(entity.extent_y_m, entity.extent_z_m));
-            break;
+            render_config.qr_assets[entity.label] = qr_path.string();
         }
     }
-    Mesh plane = GenMeshPlane(qr_size, qr_size, 1, 1);
-    Model sign_model = LoadModelFromMesh(plane);
-    sign_model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = qr_texture;
 
-    RenderTexture2D target = LoadRenderTexture(kOutputWidth, kOutputHeight);
+    DemoVisionAlgorithm algorithm;
+    SimulationRuntime runtime(runtime_config, algorithm);
+    std::unique_ptr<WorldRenderer> renderer;
+    try {
+        renderer = std::make_unique<WorldRenderer>(render_config);
+    } catch (std::exception const& error) {
+        std::fprintf(stderr, "renderer init error: %s\n", error.what());
+        return 1;
+    }
 
-    constexpr DurationNs capture_interval_ns = 20'000'000;  // 50 Hz
-    constexpr TimeNs capture_stop_ns = 200'000'000;
+    RenderObservationSourceConfig source_config;
+    source_config.mode = ObservationChainMode::kScreenCapture;
+    source_config.capture_period_ns = 20'000'000;
+    source_config.capture_phase_ns = 0;
+    source_config.start_time_ns = 0;
+    source_config.stop_time_ns = 200'000'000;
+    RenderObservationSource source(*renderer, source_config);
+
     constexpr int total_steps = 120;  // 300 ms at 2.5 ms steps
     std::uint64_t frames_rendered = 0;
     std::uint64_t submit_rejected = 0;
     std::vector<std::array<double, 8>> pose_trace;
 
-    auto capture_and_submit = [&]() {
-        ++frames_rendered;
-        char name[64] = {};
-        std::snprintf(name, sizeof(name), "frame_%04llu.png",
-                      static_cast<unsigned long long>(frames_rendered));
-        const Pose2D pose = runtime.current_snapshot()->physical.vehicle_pose;
-        const CameraPose camera_pose = camera_pose_from_vehicle_pose(pose, camera_mount);
-        pose_trace.push_back(std::array<double, 8>{
-            static_cast<double>(frames_rendered), static_cast<double>(runtime.now_ns()), pose.x_m,
-            pose.y_m, pose.yaw_rad, camera_pose.position_m.x, camera_pose.position_m.y,
-            camera_pose.position_m.z});
-        Frame frame =
-            capture_frame(target, make_raylib_camera(camera_pose), *scene, sign_model,
-                          frames_rendered, runtime.generation(), runtime.now_ns(), out_dir / name);
-        if (runtime.submit_frame(frame) != FrameSubmissionResult::kAccepted) {
-            ++submit_rejected;
+    auto process_due_captures = [&]() {
+        auto frames =
+            source.advance(runtime.current_snapshot(), runtime.now_ns(), runtime.generation());
+        for (auto const& frame : frames) {
+            const Pose2D pose = runtime.current_snapshot()->physical.vehicle_pose;
+            const CameraPose camera_pose = camera_pose_from_vehicle_pose(pose, camera_mount);
+            pose_trace.push_back(std::array<double, 8>{
+                static_cast<double>(frame.frame_id()), static_cast<double>(runtime.now_ns()),
+                pose.x_m, pose.y_m, pose.yaw_rad, camera_pose.position_m.x,
+                camera_pose.position_m.y, camera_pose.position_m.z});
+            char name[64] = {};
+            std::snprintf(name, sizeof(name), "frame_%04llu.png",
+                          static_cast<unsigned long long>(frame.frame_id()));
+            WorldRenderer::write_rgb8_png(
+                out_dir / name, frame.width(), frame.height(),
+                std::span<std::uint8_t const>(frame.data(), frame.byte_size()));
+            ++frames_rendered;
+            if (runtime.submit_frame(frame) != FrameSubmissionResult::kAccepted) {
+                ++submit_rejected;
+            }
         }
     };
 
-    capture_and_submit();  // capture at t = 0
-    for (int step = 0; step < total_steps; ++step) {
-        runtime.step_physics();
-        const TimeNs now = runtime.now_ns();
-        if (now < capture_stop_ns && now % capture_interval_ns == 0) {
-            capture_and_submit();
+    try {
+        process_due_captures();  // display refresh + capture at t = 0
+        for (int step = 0; step < total_steps; ++step) {
+            runtime.step_physics();
+            process_due_captures();
         }
+    } catch (std::exception const& error) {
+        std::fprintf(stderr, "render/capture error: %s\n", error.what());
+        return 1;
     }
 
     // Persist vehicle/camera pose trace, command provenance CSV and debug output.
@@ -358,7 +249,7 @@ int main(int argc, char** argv)
         "closed_loop scene=%s window=%dx%d frames_rendered=%llu submit_rejected=%llu "
         "observations_delivered=%zu debug_outputs=%zu commands_submitted=%llu "
         "commands_effective=%zu errors=%zu healthy=%d vehicle_model=%s calibrated=%d "
-        "final_pose=(%.4f,%.4f,%.4f)\n",
+        "optics_calibrated=0 final_pose=(%.4f,%.4f,%.4f)\n",
         scene->id.c_str(), window_w, window_h, static_cast<unsigned long long>(frames_rendered),
         static_cast<unsigned long long>(submit_rejected), runtime.delivered_observations().size(),
         runtime.debug_outputs().size(),
@@ -383,9 +274,5 @@ int main(int argc, char** argv)
     }
     std::fflush(stdout);
 
-    UnloadRenderTexture(target);
-    UnloadModel(sign_model);
-    UnloadTexture(qr_texture);
-    CloseWindow();
     return runtime.is_healthy() && runtime.error_count() == 0 ? 0 : 1;
 }
