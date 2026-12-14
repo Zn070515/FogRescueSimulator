@@ -23,6 +23,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 #   workbench / cli compose services. Core must not depend on GPU, UI or inference.
 # Only the W0 build-chain skeleton exists at the moment.
 add_subdirectory(src/core)
+add_subdirectory(src/algorithms)
 
 # Optional W2 render-selection PoC (raylib fetched via FetchContent; off by default).
 option(FOGRE_BUILD_RENDER_POC "Build raylib offscreen render PoC (requires network)" OFF)
