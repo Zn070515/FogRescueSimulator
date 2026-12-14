@@ -1,0 +1,89 @@
+# 问题审阅架构（Review Architecture）
+
+本文件把历史审阅报告中发现的问题抽象为可复用的审阅类别、规则与 CI 门禁，避免同类问题在后续提交中回归。审阅架构不是“禁止底层/激进写法”，而是借鉴 `tools/lint_cpp.py` 的策略：
+
+- 结构性或安全性不变量由自动规则检查；
+- 允许有意的替代实现，但必须在源码同一行或上一行写明后果处理：
+  `// fogre-review: allow <rule-id[,rule-id...]>: <原因>`；
+- 每个豁免都会在门禁输出中打印为 `REVIEWED`，仍需通过测试、Sanitizer 与人工审阅；
+- 不能自动检查的真实性/标定问题保留在人工审阅清单中，不用规则数量冒充真实性。
+
+## 1. 审阅类别
+
+| 类别 | 关注的问题（来自审阅报告） | 自动规则 |
+|---|---|---|
+| `causality` | 控制指令不得改变过去物理区间；步进事务顺序；不变量回归测试 | RA-003、RA-010 |
+| `world` | 双世界实体归属与交互语义：虚拟道路/标牌/行人/雾区不得归入物理世界，虚拟实体不得物理碰撞 | RA-001 |
+| `memory` | Runtime 观测/调试/指令/时序/错误历史、MissionEngine 事件保留必须有界 | RA-002 |
+| `concurrency` | 异步 worker 执行与动态库热重载/卸载的生命周期同步 | RA-006 |
+| `control` | NaN/Inf/非法指令拒绝、乱序旧指令丢弃、转向噪声按语义分单位 | RA-004 |
+| `numeric` | SimClock/任务超时溢出；量化先浮点限幅再取整；模型非有限输出拒绝 | RA-005、RA-007 |
+| `isolation` | 正式算法/C ABI 边界只接收合规观测，不访问场景/世界真值/运行时快照/历史 | RA-008 |
+| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板 | RA-009、RA-011 |
+
+## 2. 自动规则清单
+
+`tools/review/check_review_rules.py` 是规则注册表与执行器（仅标准库）：
+
+| 规则 ID | 类别 | 检查内容 |
+|---|---|---|
+| RA-001 | world | 校验 `config/scenes/*.json`：kind/layer 归属、`collidable` 仅物理层、布尔交互字段、QR 标牌 label |
+| RA-002 | memory | `RuntimeHistoryConfig` 容量契约、`runtime.cpp` 历史向量必须经 `push_bounded`、MissionEngine 保留事件上限 |
+| RA-003 | causality | `SimulationRuntime::step_physics` 事务顺序：`vehicle_->step` → `step_physics_with_state` → `poll_delivered` → `collect_effective` |
+| RA-004 | control | `CommandChannel::submit` 非有限值拒绝、`collect_effective` 乱序拒绝与 `SteeringKind` 传入噪声模型、三类转向噪声 sigma |
+| RA-005 | numeric | `SimClock::step/advance_to` 溢出检查、`now_ns` 非未检查乘法、MissionEngine 超时/停留安全差值 |
+| RA-006 | concurrency | `DynamicAlgorithm` 生命周期回调/`reload`/`library_path` 持有互斥；`library_path` 返回副本 |
+| RA-007 | numeric | TFLite 输入量化浮点限幅后 `llround`；分类/检测/ YOLO 解码非有限输出拒绝 |
+| RA-008 | isolation | `algorithms/` 与 C ABI 头文件不得出现场景/世界真值/运行时快照/历史访问；`IAlgorithm::on_init()` 无场景参数 |
+| RA-009 | ci | Workflow 的 `uses` 40 位 SHA + `# v...` 注释、顶层 `permissions`、`concurrency` 含 `github.workflow`、每个 job `timeout-minutes`、禁止 `pull_request_target`；`ci.yml` 可复用并运行 review gate；`workflow-lint.yml` 运行 `--category ci` 并固定 actionlint 版本 |
+| RA-010 | causality | 审阅修复对应的关键不变量测试锚点仍存在（因果边界、NaN 指令、有界历史、任务集成、跨会话回放、相机位姿、并发热重载、双世界交互、转向噪声、量化非有限输出等） |
+| RA-011 | ci | `docs/REVIEW_ARCHITECTURE.md`、PR 模板门禁命令、`.github/ISSUE_TEMPLATE/review_finding.md` 与文档索引保持完整 |
+
+## 3. 使用方式与 CI 接入
+
+```powershell
+# 运行全部审阅规则
+uv run --no-sync python tools/review/check_review_rules.py
+
+# 查看规则目录 / 按类别运行 / 机器可读输出
+uv run --no-sync python tools/review/check_review_rules.py --list
+uv run --no-sync python tools/review/check_review_rules.py --category ci
+python tools/review/check_review_rules.py --json
+
+# 门禁自身回归测试
+python tools/review/test_check_review_rules.py -v
+```
+
+- `.github/workflows/ci.yml` 的 `baseline` job 在文档门禁后运行全部规则；
+- `.github/workflows/workflow-lint.yml` 在 actionlint 前运行 `--category ci`，把 workflow 策略检查纳入 workflow lint；
+- 本地与 PR 模板要求记录该门禁命令的执行结果。
+
+## 4. 声明豁免（受控但不僵化）
+
+仅在自动规则误报或存在等价且有充分测试/论证的替代实现时使用：
+
+```cpp
+// fogre-review: allow RA-008: debug-only projection adapter never reads world truth
+```
+
+- 规则 ID 可逗号分隔；原因必须非空；
+- 仅对 C/C++ 源码行（当前行或上一行）生效；配置文件/测试锚点不允许通过注释绕过；
+- 规则执行器输出 `REVIEWED path:line: [RA-xxx] <reason>`，审阅者需在 PR 中确认。
+
+## 5. 新增规则流程
+
+1. 在 `tools/review/check_review_rules.py` 的 `RULES` 中注册规则函数；
+2. 在本文件类别与规则表补充说明；
+3. 若规则约束运行时不变量，在对应测试中保留可检查的测试锚点（RA-010）；
+4. 本地运行 `python tools/review/check_review_rules.py --list` 与全量门禁，并在 PR 验证记录中填写结果；
+5. 如规则需要临时豁免，按第 4 节写明原因并同步 ADR/报告。
+
+## 6. 仍需人工审阅的高阶真实性项（不做自动规则替代）
+
+以下问题来自审阅报告，但目前无法用静态规则证明，保留为 PR/阶段审阅清单：
+
+- 光学与传感器链路真实性：独立虚拟摄像机、显示屏刷新、拍屏相机、曝光/畸变/摩尔纹、真实雾区遮挡与采样时钟；
+- 随机过程真实性：OU/共享协方差/固定偏置/随机游走/周期扰动是否真正接入执行器、环境与观测，采样频率是否独立于 UI 帧率；
+- 车辆动力学与标定：车辆参数、轴距、舵机映射、指令语义未确认时，A11/A12 必须保持 BLOCKED，`TestVehicleStub` 仅为未标定替身；
+- 图形化工作台/场景/模型工作区的可用性与错误反馈是否真实、无假 UI/假推理；
+- 官方规则、计分、HIL 协议与实测标定证据的来源、版本与适用范围。

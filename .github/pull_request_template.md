@@ -21,6 +21,7 @@
 | Sanitizer（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize` | |
 | 基线校验 | `uv run python tools/verify_baseline.py` | |
 | 文档门禁 | `uv run python tools/check_docs.py` | |
+| 审阅架构门禁 | `uv run --no-sync python tools/review/check_review_rules.py` | |
 | 其他（PoC / 手工验证） | | |
 
 ## 检查清单
@@ -30,6 +31,8 @@
 - [ ] 没有引入数据集管理、标注、训练、模型转换或量化生产功能；YOLO 不是中心依赖
 - [ ] 未确认的车辆/指令/规则仍显式标记为未标定或实验假设，没有伪装成官方规则
 - [ ] 底层/激进写法已用 `// fogre-lint: handled <rule>: <处理方式>` 说明后果处理，并通过 sanitizer/测试
+- [ ] 审阅架构门禁通过；任何 `// fogre-review: allow <rule>: <原因>` 豁免都有测试/论证支撑
+- [ ] 涉及世界/时间/并发/模型/指令边界的改动已按 `docs/REVIEW_ARCHITECTURE.md` 类别自查并补充对应不变量测试
 - [ ] 真实模型推理、测试替身与未标定仿真相分离，报告中没有混淆
 - [ ] 技术选型或基线变化已记录 ADR；脚本/报告不包含本机路径或个人信息
 - [ ] 若为 PoC，已记录真实命令、数据与已知不足（未捏造结果）

@@ -13,6 +13,7 @@
 | [`07_STACK_AND_ADR.md`](07_STACK_AND_ADR.md) | 技术栈候选、PoC Gate、模块依赖结构、ADR 状态 |
 | [`08_DELIVERY_AND_TESTS.md`](08_DELIVERY_AND_TESTS.md) | 工作包 W0–W7、验收矩阵 A01–A14、示例实验场景 S01–S06 |
 | [`09_OPEN_QUESTIONS.md`](09_OPEN_QUESTIONS.md) | 待决事项与规则变更管理 |
+| [`REVIEW_ARCHITECTURE.md`](REVIEW_ARCHITECTURE.md) | 问题审阅架构：审阅类别、自动规则、受控豁免与 CI/工作流接入 |
 
 ## 架构决策记录（ADR）
 
@@ -57,6 +58,7 @@
 - [`reports/2026-12-14-w5-detection-tflite-algorithm.md`](reports/2026-12-14-w5-detection-tflite-algorithm.md) — ModelProfile v2 检测/letterbox、YOLO 解码/NMS 与 TfliteModelAlgorithm 验证
 - [`reports/2026-12-14-w6-w7-vehicle-mission-slice.md`](reports/2026-12-14-w6-w7-vehicle-mission-slice.md) — W6 车辆边界/未标定替身与 W7 实验任务事件规则验证（A11/A12 仍 BLOCKED）
 - [`reports/2026-12-14-world-integration-fidelity-sprint.md`](reports/2026-12-14-world-integration-fidelity-sprint.md) — 世界集成冲刺：因果步进、场景语义、任务/相机集成、历史有界化与安全修复验证
+- [`reports/2026-12-14-review-architecture-ci-gate.md`](reports/2026-12-14-review-architecture-ci-gate.md) — 问题审阅架构（RA 规则）、CI/workflow lint 接入与模板加固验证
 - [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 
 ## 基线与配置
