@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "fog_rescue_observation_lab",
+  "status": "experimental_not_official",
+  "seed": 42,
+  "arena": {
+    "width_m": 3.2,
+    "height_m": 2.4,
+    "source": "prior_rules_research_verify_R2"
+  },
+  "vehicle": {
+    "provider": "test_pose_provider",
+    "calibrated": false
+  },
+  "clock": {
+    "physics_step_ns": 2500000,
+    "decision_hz": 50,
+    "camera_hz": 30
+  },
+  "observation": {
+    "fpv_width_px": 720,
+    "fpv_height_px": 540,
+    "allow_algorithm_top_view": false,
+    "image_delay_ms": 40,
+    "image_delay_jitter_std_ms": 5
+  },
+  "command": {
+    "steering_kind": "FRONT_WHEEL_RAD",
+    "contract_status": "test_only_unconfirmed",
+    "delay_ms": 20,
+    "speed_noise_std_mps": 0.05,
+    "steering_noise_std_rad": 0.008726646,
+    "noise_sample_on": "command_update"
+  },
+  "mission": {
+    "mode": "experimental",
+    "qr_payload": "ES1-142-B-P4",
+    "qr_semantics": null
+  },
+  "parameter_status": "example values except arena dimensions and team frequency references; verify all before calibration"
+}

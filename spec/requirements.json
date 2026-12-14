@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "baseline": "2026-12-14",
+  "requirements": [
+    {
+      "id": "R01",
+      "name": "world_fidelity",
+      "status": "required"
+    },
+    {
+      "id": "R02",
+      "name": "adjustable_image_control_delay_gaussian_command_noise",
+      "status": "required"
+    },
+    {
+      "id": "R03",
+      "name": "real_vision_code_integration",
+      "status": "required"
+    },
+    {
+      "id": "R04",
+      "name": "motion_command_closed_loop",
+      "status": "blocked_pending_vehicle_contract"
+    },
+    {
+      "id": "R05",
+      "name": "import_model_real_inference_visualization",
+      "status": "required"
+    },
+    {
+      "id": "R06",
+      "name": "causality_stochastic_fidelity_calibration",
+      "status": "required"
+    },
+    {
+      "id": "R07",
+      "name": "dataset_training_quantization_production",
+      "status": "excluded"
+    },
+    {
+      "id": "R08",
+      "name": "specific_vehicle_model",
+      "status": "deferred"
+    },
+    {
+      "id": "R09",
+      "name": "lightweight_as_design_constraint_or_yolo_centric",
+      "status": "rejected"
+    }
+  ]
+}

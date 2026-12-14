@@ -1,0 +1,81 @@
+{
+  "baseline": "2026-12-14",
+  "distribution": "public-sanitized",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "bytes": 3342,
+      "sha256": "25670fd85a634590afbc4e61d6a35228f58ac05c308cd0aebfc33aca66bb45c6"
+    },
+    {
+      "path": "docs/01_SCOPE.md",
+      "bytes": 2036,
+      "sha256": "6bb949c6dd9c04e078c58f70e1488bc88ac9ce0f791677ea6d06c3cb6dc6ed09"
+    },
+    {
+      "path": "docs/02_EVIDENCE.md",
+      "bytes": 4166,
+      "sha256": "081ad969f4c82a06af41dfc850469431e9a91d1a8a93d96c71f3a05aa2066090"
+    },
+    {
+      "path": "docs/03_WORLD.md",
+      "bytes": 3193,
+      "sha256": "f1cbaef746a8777f82f8440a45d70c4a128329d2afb83dc5f2b8ab402ae5cbaa"
+    },
+    {
+      "path": "docs/04_TIME_AND_FIDELITY.md",
+      "bytes": 4698,
+      "sha256": "79d5926477c191f2fdbafc3ea3a7651d6a572d58db1924b447de4e7447281b64"
+    },
+    {
+      "path": "docs/05_INTEGRATION.md",
+      "bytes": 4013,
+      "sha256": "b5dbd79efa769043415926b196d80bd81aa0ead6dca35c94edff5c00c74a3f7e"
+    },
+    {
+      "path": "docs/06_WORKBENCH.md",
+      "bytes": 1963,
+      "sha256": "502f66736ee231614409a89069768738c4daa55716be1be36612811bd3689eda"
+    },
+    {
+      "path": "docs/07_STACK_AND_ADR.md",
+      "bytes": 3225,
+      "sha256": "4d952b068bccda0b63a98ebdad5a81aabbec708198f9378f9acfe507602093d1"
+    },
+    {
+      "path": "docs/08_DELIVERY_AND_TESTS.md",
+      "bytes": 3868,
+      "sha256": "e05a6eed79f50bd8e3ab7e0a25bcad5619798a8e89612ff03b76a13fa71b2305"
+    },
+    {
+      "path": "docs/09_OPEN_QUESTIONS.md",
+      "bytes": 1537,
+      "sha256": "f74292c254b5d383a34029f556ce1c409aea11c28aa04c8873f7d810542fd630"
+    },
+    {
+      "path": "spec/README.md",
+      "bytes": 449,
+      "sha256": "52990d8c9021bb6ce2bfeca9d57ba42a512d646607f8049bdd426256ad34d4ec"
+    },
+    {
+      "path": "spec/calibration.example.json",
+      "bytes": 476,
+      "sha256": "7acfe312e4531f2c1c75989a012730490523f9e57064821396aa382c62b7288a"
+    },
+    {
+      "path": "spec/model_profile.example.json",
+      "bytes": 474,
+      "sha256": "91782e1021c68f5a6f7eb68f032fd257ede4fc29b102dfd1b2b8aaa6895aeef6"
+    },
+    {
+      "path": "spec/requirements.json",
+      "bytes": 1108,
+      "sha256": "afd30e4cefec7c7fea60fcf0de40a69bdf3cc7bbf5e8881c49184787dd40b36c"
+    },
+    {
+      "path": "spec/scenario.example.json",
+      "bytes": 1051,
+      "sha256": "d856b1a1b5e648e549e1ae41de1b0824743f2bbd9f00b38c0a61fe5ed04b2bd7"
+    }
+  ]
+}

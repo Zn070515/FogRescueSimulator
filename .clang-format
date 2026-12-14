@@ -1,0 +1,20 @@
+# Initial formatting baseline; team code style still pending confirmation
+# (based on the team coding conventions; internal notes are not distributed).
+---
+Language: Cpp
+BasedOnStyle: Google
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+PointerAlignment: Left
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: true
+  AfterStruct: true
+  AfterNamespace: false
+  AfterControlStatement: Never
+  BeforeElse: false
+AllowShortFunctionsOnASingleLine: Empty
+SortIncludes: CaseSensitive
+...

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "status": "illustrative_not_runnable",
+  "backend": "onnxruntime_cpu",
+  "model_path": null,
+  "task": "raw_tensor",
+  "input": {
+    "name": null,
+    "shape": null,
+    "layout": null,
+    "color": null,
+    "resize": null,
+    "normalization": null
+  },
+  "output": {
+    "names": null,
+    "postprocess": null
+  },
+  "runtime": {
+    "threads": 1
+  },
+  "notes": "Fill in actual model metadata and preprocessing; do not assume YOLO output."
+}

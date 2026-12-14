@@ -1,0 +1,9 @@
+[project]
+name = "fogrescue-simulator-tools"
+version = "0.1.0"
+description = "Repository tooling for FogRescueSimulator (research and helper scripts; not required by the C++ core)"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false

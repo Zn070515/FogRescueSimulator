@@ -1,0 +1,19 @@
+add_library(fogrescue_core STATIC
+    version.cpp
+)
+add_library(FogRescue::Core ALIAS fogrescue_core)
+
+target_include_directories(fogrescue_core
+    PUBLIC
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+)
+
+target_compile_features(fogrescue_core PUBLIC cxx_std_20)
+
+if(MSVC)
+    target_compile_options(fogrescue_core PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
+
+target_compile_definitions(fogrescue_core PRIVATE FOGRE_VERSION="${PROJECT_VERSION}")

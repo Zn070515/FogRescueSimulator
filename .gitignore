@@ -1,0 +1,29 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+compile_commands.json
+
+# IDE / editor state
+.vs/
+.idea/
+.vscode/
+CMakeUserPresets.json
+
+# Python (research / test scripts only; not required by the C++ core)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Internal raw materials — kept local only; never commit to public repositories.
+# Raw meeting notes, chat screenshots, videos and keyframes are not distributed.
+/references/
+
+# Local run artifacts
+logs/
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

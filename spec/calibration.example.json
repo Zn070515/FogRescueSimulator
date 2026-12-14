@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "device_id": "unconfirmed_servo",
+  "status": "uncalibrated",
+  "parameters": [
+    {
+      "name": "response_time_s",
+      "value": null,
+      "unit": "s",
+      "source_type": "pending_measurement",
+      "evidence": null,
+      "uncertainty": null
+    },
+    {
+      "name": "steering_bias_rad",
+      "value": null,
+      "unit": "rad",
+      "source_type": "pending_measurement",
+      "evidence": null,
+      "uncertainty": null
+    }
+  ]
+}

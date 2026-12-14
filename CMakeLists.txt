@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(FogRescueSimulator
+    VERSION 0.1.0
+    DESCRIPTION "High-fidelity virtual-physical driving simulator for the Fog Rescue competition"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+# Emit compile_commands.json for clangd / IDEs.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Planned module graph (docs/07_STACK_AND_ADR.md):
+#   sim_core <- world / mission / vehicle_interface / observation
+#   renderer consumes snapshots; runtime consumes observations and emits commands;
+#   workbench / cli compose services. Core must not depend on GPU, UI or inference.
+# Only the W0 build-chain skeleton exists at the moment.
+add_subdirectory(src/core)
+
+enable_testing()
+add_subdirectory(tests)
