@@ -428,6 +428,51 @@ auto SimulationRuntime::algorithm_timings() const noexcept
     return algorithm_timings_;
 }
 
+auto SimulationRuntime::observation_pending_count() const noexcept -> std::size_t
+{
+    return observation_pipeline_ ? observation_pipeline_->pending_count() : 0U;
+}
+
+auto SimulationRuntime::observation_rejected_full_count() const noexcept -> std::uint64_t
+{
+    return observation_pipeline_ ? observation_pipeline_->rejected_full_count() : 0U;
+}
+
+auto SimulationRuntime::observation_dropped_count() const noexcept -> std::uint64_t
+{
+    return observation_pipeline_ ? observation_pipeline_->dropped_count() : 0U;
+}
+
+auto SimulationRuntime::observation_stale_rejected_count() const noexcept -> std::uint64_t
+{
+    return observation_pipeline_ ? observation_pipeline_->stale_rejected_count() : 0U;
+}
+
+auto SimulationRuntime::observation_stale_discarded_count() const noexcept -> std::uint64_t
+{
+    return observation_pipeline_ ? observation_pipeline_->stale_discarded_count() : 0U;
+}
+
+auto SimulationRuntime::command_pending_count() const noexcept -> std::size_t
+{
+    return command_channel_ ? command_channel_->pending_count() : 0U;
+}
+
+auto SimulationRuntime::command_rejected_full_count() const noexcept -> std::uint64_t
+{
+    return command_channel_ ? command_channel_->rejected_full_count() : 0U;
+}
+
+auto SimulationRuntime::command_dropped_count() const noexcept -> std::uint64_t
+{
+    return command_channel_ ? command_channel_->dropped_count() : 0U;
+}
+
+auto SimulationRuntime::command_stale_rejected_count() const noexcept -> std::uint64_t
+{
+    return command_channel_ ? command_channel_->stale_rejected_count() : 0U;
+}
+
 void SimulationRuntime::rebuild_io()
 {
     observation_pipeline_ = std::make_unique<ObservationPipeline>(

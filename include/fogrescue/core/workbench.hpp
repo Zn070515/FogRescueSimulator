@@ -1,0 +1,142 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+
+#include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/runtime.hpp"
+
+namespace fogrescue::core {
+
+/// Descriptive metadata saved with an experiment log (no personal data).
+struct WorkbenchMetadata
+{
+    std::string scenario_id;
+    std::string scenario_json;
+    std::string algorithm_id;
+    std::string algorithm_version;
+    std::string model_id;
+};
+
+struct WorkbenchConfig
+{
+    RuntimeConfig runtime{};
+    ExperimentRecorderConfig log{};
+    /// When true, delivered observation pixel bytes are base64-encoded into the
+    /// observation event up to max_recorded_frame_bytes; further frames omit pixels.
+    bool record_frame_pixels = false;
+    std::size_t max_recorded_frame_bytes = 8U * 1024U * 1024U;
+    WorkbenchMetadata metadata{};
+};
+
+/// Visible telemetry snapshot for workbench display/export (docs/06_WORKBENCH.md).
+struct WorkbenchTelemetry
+{
+    TimeNs sim_time_ns = 0;
+    std::uint64_t generation = 0;
+    bool paused = false;
+    bool healthy = false;
+
+    std::size_t observation_pending = 0;
+    std::uint64_t observation_rejected_full = 0;
+    std::uint64_t observation_dropped = 0;
+    std::uint64_t observation_stale_rejected = 0;
+    std::uint64_t observation_stale_discarded = 0;
+
+    std::size_t command_pending = 0;
+    std::uint64_t command_rejected_full = 0;
+    std::uint64_t command_dropped = 0;
+    std::uint64_t command_stale_rejected = 0;
+
+    std::uint64_t submitted_commands = 0;
+    std::uint64_t delivered_observations = 0;
+    std::uint64_t effective_commands = 0;
+    std::uint64_t algorithm_errors = 0;
+    std::uint64_t dropped_algorithm_jobs = 0;
+    std::uint64_t stale_algorithm_results = 0;
+
+    std::uint64_t recorded_events = 0;
+    std::uint64_t dropped_events = 0;
+    bool frame_pixels_truncated = false;
+
+    std::optional<DurationNs> latest_frame_age_ns;
+    std::optional<DurationNs> latest_observation_latency_ns;
+    std::optional<DurationNs> latest_observation_lag_ns;
+    std::optional<std::uint64_t> last_algorithm_wall_duration_ns;
+    std::optional<TimeNs> last_algorithm_application_time_ns;
+};
+
+/// Headless W4 workbench controller: run/pause/single-step, parameter-change
+/// events, visible telemetry, bounded experiment logging (JSON/CSV) and reset with
+/// generation isolation. Composes SimulationRuntime without modifying world state
+/// from the workbench layer. The referenced algorithm must outlive the controller.
+class WorkbenchController
+{
+   public:
+    WorkbenchController(WorkbenchConfig config, IAlgorithm& algorithm);
+    ~WorkbenchController();
+
+    WorkbenchController(WorkbenchController const&) = delete;
+    auto operator=(WorkbenchController const&) -> WorkbenchController& = delete;
+
+    auto runtime() noexcept -> SimulationRuntime&;
+    auto runtime() const noexcept -> SimulationRuntime const&;
+    auto config() const noexcept -> WorkbenchConfig const&;
+
+    void pause() noexcept;
+    void resume() noexcept;
+    auto is_paused() const noexcept -> bool;
+
+    /// Runs one physics step only while not paused; returns false when paused.
+    auto run_step() -> bool;
+
+    /// Advances exactly one physics step even when paused, preserving pause state.
+    auto step_once() -> bool;
+
+    /// Runs fixed steps while not paused until the next step exceeds target_ns.
+    auto advance_to(TimeNs target_ns) -> std::int64_t;
+
+    /// Starts a new session generation while keeping the experiment event log
+    /// (records a session_reset event) and resetting runtime telemetry counters.
+    void reset(TimeNs start_ns = 0);
+
+    auto submit_frame(Frame const& frame) -> FrameSubmissionResult;
+
+    /// Records a parameter-change event at current simulation time and optionally
+    /// invokes the supplied apply callback (e.g. mutating algorithm parameters).
+    void apply_parameter_change(std::string const& name, std::string const& value_json,
+                                std::function<void()> apply = {});
+
+    auto telemetry() const -> WorkbenchTelemetry;
+
+    auto recorder() noexcept -> ExperimentRecorder&;
+    auto recorder() const noexcept -> ExperimentRecorder const&;
+    auto export_json(int indent = 2) const -> std::string;
+    auto export_csv() const -> std::string;
+    void save_experiment_json(std::filesystem::path const& path, int indent = 2) const;
+    void save_experiment_csv(std::filesystem::path const& path) const;
+
+   private:
+    void capture_runtime_events();
+    void record_observation(TimeNs event_time_ns, DeliveredObservation const& observation);
+    void record_debug_output(TimeNs event_time_ns, DebugOutput const& debug);
+    void record_timing(TimeNs event_time_ns, AlgorithmTimingRecord const& timing);
+    void record_command(TimeNs event_time_ns, AppliedCommand const& command);
+
+    WorkbenchConfig config_;
+    SimulationRuntime runtime_;
+    ExperimentRecorder recorder_;
+    std::size_t seen_observations_ = 0;
+    std::size_t seen_debug_outputs_ = 0;
+    std::size_t seen_effective_commands_ = 0;
+    std::size_t seen_algorithm_timings_ = 0;
+    std::size_t seen_errors_ = 0;
+    std::size_t recorded_frame_bytes_ = 0;
+    bool frame_pixels_truncated_ = false;
+};
+
+}  // namespace fogrescue::core

@@ -33,6 +33,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Only the W0 build-chain skeleton exists at the moment.
 add_subdirectory(src/core)
 add_subdirectory(src/algorithms)
+add_subdirectory(poc/workbench_demo)
 
 # Optional W2 render-selection PoC (raylib fetched via FetchContent; off by default).
 option(FOGRE_BUILD_RENDER_POC "Build raylib offscreen render PoC (requires network)" OFF)

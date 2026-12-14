@@ -132,6 +132,19 @@ class SimulationRuntime
     auto dropped_algorithm_jobs() const noexcept -> std::uint64_t;
     auto algorithm_timings() const noexcept -> std::vector<AlgorithmTimingRecord> const&;
 
+    /// Observation pipeline queue/counter telemetry (workbench W4).
+    auto observation_pending_count() const noexcept -> std::size_t;
+    auto observation_rejected_full_count() const noexcept -> std::uint64_t;
+    auto observation_dropped_count() const noexcept -> std::uint64_t;
+    auto observation_stale_rejected_count() const noexcept -> std::uint64_t;
+    auto observation_stale_discarded_count() const noexcept -> std::uint64_t;
+
+    /// Command channel queue/counter telemetry (workbench W4).
+    auto command_pending_count() const noexcept -> std::size_t;
+    auto command_rejected_full_count() const noexcept -> std::uint64_t;
+    auto command_dropped_count() const noexcept -> std::uint64_t;
+    auto command_stale_rejected_count() const noexcept -> std::uint64_t;
+
    private:
     struct Worker;
 

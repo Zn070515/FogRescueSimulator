@@ -4,6 +4,7 @@ add_library(fogrescue_core STATIC
     command_channel.cpp
     dynamic_algorithm.cpp
     event_scheduler.cpp
+    experiment_log.cpp
     image_preprocess.cpp
     litert_model.cpp
     model_profile.cpp
@@ -17,6 +18,7 @@ add_library(fogrescue_core STATIC
     session.cpp
     time.cpp
     version.cpp
+    workbench.cpp
 )
 add_library(FogRescue::Core ALIAS fogrescue_core)
 

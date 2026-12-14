@@ -30,6 +30,7 @@
 - [`adr/010-async-algorithm-worker.md`](adr/010-async-algorithm-worker.md) — 异步算法 Worker 模式、latest-wins 队列、生命周期隔离与耗时记录
 - [`adr/011-litert-tflite-backend.md`](adr/011-litert-tflite-backend.md) — LiteRT（TFLite）动态加载后端与复杂 INT8 检测模型原始推理
 - [`adr/012-litert-arbitrary-legal-models.md`](adr/012-litert-arbitrary-legal-models.md) — 任意合法 TFLite 模型不因形状/IO 形态被拒绝；多 IO、动态 shape resize 与就绪状态
+- [`adr/013-workbench-core-experiment-log.md`](adr/013-workbench-core-experiment-log.md) — W4 无头工作台核心、遥测、实验记录与回放
 
 ## 验证报告
 
@@ -49,6 +50,7 @@
 - [`reports/2026-12-14-w2-w3-async-algorithm-mode.md`](reports/2026-12-14-w2-w3-async-algorithm-mode.md) — 异步算法 Worker 模式与耗时记录验证
 - [`reports/2026-12-14-w5-litert-tflite-model.md`](reports/2026-12-14-w5-litert-tflite-model.md) — 复杂 INT8 TFLite 模型（mybike 5 类）LiteRT 后端导入与推理验证
 - [`reports/2026-12-14-w5-litert-arbitrary-models.md`](reports/2026-12-14-w5-litert-arbitrary-models.md) — 任意合法 TFLite 模型导入、多输入多输出与动态形状推理验证
+- [`reports/2026-12-14-w4-workbench-core.md`](reports/2026-12-14-w4-workbench-core.md) — W4 无头工作台核心、遥测、实验记录/回放与无头演示验证
 - [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 
 ## 基线与配置

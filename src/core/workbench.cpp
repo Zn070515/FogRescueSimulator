@@ -1,0 +1,483 @@
+#include "fogrescue/core/workbench.hpp"
+
+#include <cstdint>
+#include <nlohmann/json.hpp>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "fogrescue/core/version.hpp"
+
+namespace fogrescue::core {
+namespace {
+
+using Json = nlohmann::json;
+
+auto overflow_policy_name(OverflowPolicy policy) -> char const*
+{
+    return policy == OverflowPolicy::kDropOldest ? "drop_oldest" : "reject_new";
+}
+
+auto algorithm_mode_name(AlgorithmExecutionMode mode) -> char const*
+{
+    return mode == AlgorithmExecutionMode::kAsynchronousWorker ? "asynchronous_worker"
+                                                               : "deterministic_synchronous";
+}
+
+auto steering_kind_name(SteeringKind kind) -> char const*
+{
+    switch (kind) {
+        case SteeringKind::kFrontWheelRad:
+            return "front_wheel_rad";
+        case SteeringKind::kYawRateRadPerS:
+            return "yaw_rate_rad_s";
+        case SteeringKind::kServoShafRad:
+            return "servo_shaft_rad";
+    }
+    return "unknown";
+}
+
+auto pixel_format_name(PixelFormat format) -> char const*
+{
+    switch (format) {
+        case PixelFormat::kRgb8:
+            return "rgb8";
+        case PixelFormat::kBgr8:
+            return "bgr8";
+        case PixelFormat::kGray8:
+            return "gray8";
+    }
+    return "unknown";
+}
+
+auto observation_source_name(ObservationSource source) -> char const*
+{
+    switch (source) {
+        case ObservationSource::kVirtualCamera:
+            return "virtual_camera";
+        case ObservationSource::kScreenCapture:
+            return "screen_capture";
+    }
+    return "unknown";
+}
+
+auto submission_result_name(FrameSubmissionResult result) -> char const*
+{
+    switch (result) {
+        case FrameSubmissionResult::kAccepted:
+            return "accepted";
+        case FrameSubmissionResult::kRejectedFull:
+            return "rejected_full";
+        case FrameSubmissionResult::kStaleGeneration:
+            return "stale_generation";
+    }
+    return "unknown";
+}
+
+auto build_metadata_json(WorkbenchConfig const& config) -> std::string
+{
+    Json metadata = Json::object();
+    metadata["scenario_id"] = config.metadata.scenario_id;
+    metadata["scenario_json"] = config.metadata.scenario_json;
+    metadata["algorithm_id"] = config.metadata.algorithm_id;
+    metadata["algorithm_version"] = config.metadata.algorithm_version;
+    metadata["model_id"] = config.metadata.model_id;
+    metadata["build_version"] = std::string(version());
+
+    Json run = Json::object();
+    run["physics_step_ns"] = config.runtime.session.physics_step_ns;
+    run["master_seed"] = config.runtime.session.master_seed;
+    run["scene_id"] = config.runtime.session.scene ? config.runtime.session.scene->id : "";
+    run["scene_status"] = config.runtime.session.scene ? config.runtime.session.scene->status : "";
+    run["algorithm_mode"] = algorithm_mode_name(config.runtime.algorithm_mode);
+
+    Json observation = Json::object();
+    observation["base_delay_ns"] = config.runtime.observation.base_delay_ns;
+    observation["max_jitter_ns"] = config.runtime.observation.max_jitter_ns;
+    observation["capacity"] = config.runtime.observation.capacity;
+    observation["overflow"] = overflow_policy_name(config.runtime.observation.overflow);
+    run["observation"] = std::move(observation);
+
+    Json command = Json::object();
+    command["base_delay_ns"] = config.runtime.command.base_delay_ns;
+    command["max_jitter_ns"] = config.runtime.command.max_jitter_ns;
+    command["capacity"] = config.runtime.command.capacity;
+    command["overflow"] = overflow_policy_name(config.runtime.command.overflow);
+    command["speed_sigma_mps"] = config.runtime.command.noise.speed_sigma_mps;
+    command["steering_sigma_rad"] = config.runtime.command.noise.steering_sigma_rad;
+    run["command"] = std::move(command);
+    metadata["run_config"] = std::move(run);
+
+    Json recording = Json::object();
+    recording["record_frame_pixels"] = config.record_frame_pixels;
+    recording["max_recorded_frame_bytes"] = config.max_recorded_frame_bytes;
+    recording["max_events"] = config.log.max_events;
+    metadata["recording"] = std::move(recording);
+    metadata["determinism"] =
+        "fixed-seed synchronous simulation is deterministic in simulation time; "
+        "wall-clock durations and asynchronous worker scheduling are non-deterministic";
+    return metadata.dump();
+}
+
+}  // namespace
+
+WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& algorithm)
+    : config_(std::move(config)),
+      runtime_(config_.runtime, algorithm),
+      recorder_(config_.log, build_metadata_json(config_))
+{
+    Json payload = Json::object();
+    payload["generation"] = runtime_.generation();
+    payload["start_ns"] = runtime_.now_ns();
+    recorder_.record(runtime_.now_ns(), "session_start", payload.dump());
+}
+
+WorkbenchController::~WorkbenchController() = default;
+
+auto WorkbenchController::runtime() noexcept -> SimulationRuntime&
+{
+    return runtime_;
+}
+
+auto WorkbenchController::runtime() const noexcept -> SimulationRuntime const&
+{
+    return runtime_;
+}
+
+auto WorkbenchController::config() const noexcept -> WorkbenchConfig const&
+{
+    return config_;
+}
+
+void WorkbenchController::pause() noexcept
+{
+    runtime_.pause();
+}
+
+void WorkbenchController::resume() noexcept
+{
+    runtime_.resume();
+}
+
+auto WorkbenchController::is_paused() const noexcept -> bool
+{
+    return runtime_.is_paused();
+}
+
+auto WorkbenchController::run_step() -> bool
+{
+    if (!runtime_.step_physics()) {
+        return false;
+    }
+    capture_runtime_events();
+    return true;
+}
+
+auto WorkbenchController::step_once() -> bool
+{
+    const bool was_paused = runtime_.is_paused();
+    if (!was_paused) {
+        return run_step();
+    }
+    runtime_.resume();
+    const bool stepped = runtime_.step_physics();
+    runtime_.pause();
+    if (stepped) {
+        capture_runtime_events();
+    }
+    return stepped;
+}
+
+auto WorkbenchController::advance_to(TimeNs target_ns) -> std::int64_t
+{
+    if (runtime_.is_paused() || target_ns <= runtime_.now_ns()) {
+        return 0;
+    }
+    const DurationNs step_ns = config_.runtime.session.physics_step_ns;
+    std::int64_t steps = 0;
+    while (target_ns - runtime_.now_ns() >= step_ns) {
+        if (!runtime_.step_physics()) {
+            break;
+        }
+        capture_runtime_events();
+        ++steps;
+    }
+    return steps;
+}
+
+void WorkbenchController::reset(TimeNs start_ns)
+{
+    const std::uint64_t old_generation = runtime_.generation();
+    runtime_.reset(start_ns);
+    seen_observations_ = 0;
+    seen_debug_outputs_ = 0;
+    seen_effective_commands_ = 0;
+    seen_algorithm_timings_ = 0;
+    seen_errors_ = 0;
+
+    Json payload = Json::object();
+    payload["old_generation"] = old_generation;
+    payload["new_generation"] = runtime_.generation();
+    payload["start_ns"] = start_ns;
+    recorder_.record(start_ns, "session_reset", payload.dump());
+}
+
+auto WorkbenchController::submit_frame(Frame const& frame) -> FrameSubmissionResult
+{
+    const FrameSubmissionResult result = runtime_.submit_frame(frame);
+    Json payload = Json::object();
+    payload["result"] = submission_result_name(result);
+    payload["frame_id"] = frame.frame_id();
+    payload["session_generation"] = frame.session_generation();
+    payload["capture_time_ns"] = frame.capture_time_ns();
+    payload["delivery_time_ns"] = frame.delivery_time_ns();
+    payload["width"] = frame.width();
+    payload["height"] = frame.height();
+    payload["pixel_format"] = pixel_format_name(frame.pixel_format());
+    payload["channels"] = frame.channels();
+    payload["byte_size"] = frame.byte_size();
+    recorder_.record(runtime_.now_ns(), "frame_submit", payload.dump());
+    return result;
+}
+
+void WorkbenchController::apply_parameter_change(std::string const& name,
+                                                 std::string const& value_json,
+                                                 std::function<void()> apply)
+{
+    if (name.empty()) {
+        throw ExperimentLogError("parameter name must not be empty");
+    }
+    Json value;
+    try {
+        value = Json::parse(value_json);
+    } catch (Json::exception const& error) {
+        throw ExperimentLogError(std::string("invalid parameter value JSON: ") + error.what());
+    }
+    const bool applied = apply != nullptr;
+    if (apply) {
+        apply();
+    }
+    Json payload = Json::object();
+    payload["name"] = name;
+    payload["value"] = std::move(value);
+    payload["applied"] = applied;
+    recorder_.record(runtime_.now_ns(), "parameter_change", payload.dump());
+}
+
+auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
+{
+    WorkbenchTelemetry telemetry;
+    telemetry.sim_time_ns = runtime_.now_ns();
+    telemetry.generation = runtime_.generation();
+    telemetry.paused = runtime_.is_paused();
+    telemetry.healthy = runtime_.is_healthy();
+
+    telemetry.observation_pending = runtime_.observation_pending_count();
+    telemetry.observation_rejected_full = runtime_.observation_rejected_full_count();
+    telemetry.observation_dropped = runtime_.observation_dropped_count();
+    telemetry.observation_stale_rejected = runtime_.observation_stale_rejected_count();
+    telemetry.observation_stale_discarded = runtime_.observation_stale_discarded_count();
+
+    telemetry.command_pending = runtime_.command_pending_count();
+    telemetry.command_rejected_full = runtime_.command_rejected_full_count();
+    telemetry.command_dropped = runtime_.command_dropped_count();
+    telemetry.command_stale_rejected = runtime_.command_stale_rejected_count();
+
+    telemetry.submitted_commands = runtime_.submitted_command_count();
+    telemetry.delivered_observations = runtime_.delivered_observations().size();
+    telemetry.effective_commands = runtime_.effective_commands().size();
+    telemetry.algorithm_errors = runtime_.error_count();
+    telemetry.dropped_algorithm_jobs = runtime_.dropped_algorithm_jobs();
+    telemetry.stale_algorithm_results = runtime_.stale_algorithm_results();
+
+    telemetry.recorded_events = recorder_.events().size();
+    telemetry.dropped_events = recorder_.dropped_events();
+    telemetry.frame_pixels_truncated = frame_pixels_truncated_;
+
+    const auto& observations = runtime_.delivered_observations();
+    if (!observations.empty()) {
+        const DeliveredObservation& latest = observations.back();
+        const TimeNs age = runtime_.now_ns() - latest.frame.capture_time_ns();
+        if (age >= 0) {
+            telemetry.latest_frame_age_ns = age;
+        }
+        const DurationNs latency = latest.actual_delivery_time_ns - latest.frame.capture_time_ns();
+        if (latency >= 0) {
+            telemetry.latest_observation_latency_ns = latency;
+        }
+        const DurationNs lag = latest.actual_delivery_time_ns - latest.target_delivery_time_ns;
+        telemetry.latest_observation_lag_ns = lag;
+    }
+    const auto& timings = runtime_.algorithm_timings();
+    if (!timings.empty()) {
+        telemetry.last_algorithm_wall_duration_ns = timings.back().wall_duration_ns;
+        telemetry.last_algorithm_application_time_ns = timings.back().application_time_ns;
+    }
+    return telemetry;
+}
+
+auto WorkbenchController::recorder() noexcept -> ExperimentRecorder&
+{
+    return recorder_;
+}
+
+auto WorkbenchController::recorder() const noexcept -> ExperimentRecorder const&
+{
+    return recorder_;
+}
+
+auto WorkbenchController::export_json(int indent) const -> std::string
+{
+    return recorder_.export_json(indent);
+}
+
+auto WorkbenchController::export_csv() const -> std::string
+{
+    return recorder_.export_csv();
+}
+
+void WorkbenchController::save_experiment_json(std::filesystem::path const& path, int indent) const
+{
+    recorder_.save_json(path, indent);
+}
+
+void WorkbenchController::save_experiment_csv(std::filesystem::path const& path) const
+{
+    recorder_.save_csv(path);
+}
+
+void WorkbenchController::capture_runtime_events()
+{
+    const TimeNs now = runtime_.now_ns();
+    const auto& observations = runtime_.delivered_observations();
+    while (seen_observations_ < observations.size()) {
+        record_observation(now, observations[seen_observations_]);
+        ++seen_observations_;
+    }
+    const auto& debug_outputs = runtime_.debug_outputs();
+    while (seen_debug_outputs_ < debug_outputs.size()) {
+        record_debug_output(now, debug_outputs[seen_debug_outputs_]);
+        ++seen_debug_outputs_;
+    }
+    const auto& timings = runtime_.algorithm_timings();
+    while (seen_algorithm_timings_ < timings.size()) {
+        record_timing(now, timings[seen_algorithm_timings_]);
+        ++seen_algorithm_timings_;
+    }
+    const auto& commands = runtime_.effective_commands();
+    while (seen_effective_commands_ < commands.size()) {
+        record_command(now, commands[seen_effective_commands_]);
+        ++seen_effective_commands_;
+    }
+    const std::size_t error_count = runtime_.error_count();
+    if (error_count > seen_errors_) {
+        Json payload = Json::object();
+        payload["new_errors"] = error_count - seen_errors_;
+        payload["total_errors"] = error_count;
+        payload["message"] = runtime_.last_error();
+        recorder_.record(now, "error", payload.dump());
+        seen_errors_ = error_count;
+    }
+}
+
+void WorkbenchController::record_observation(TimeNs event_time_ns,
+                                             DeliveredObservation const& observation)
+{
+    Json payload = Json::object();
+    payload["frame_id"] = observation.frame_id;
+    payload["session_generation"] = observation.session_generation;
+    payload["capture_time_ns"] = observation.capture_time_ns;
+    payload["target_delivery_time_ns"] = observation.target_delivery_time_ns;
+    payload["actual_delivery_time_ns"] = observation.actual_delivery_time_ns;
+    payload["source"] = observation_source_name(observation.frame.source());
+    payload["width"] = observation.frame.width();
+    payload["height"] = observation.frame.height();
+    payload["pixel_format"] = pixel_format_name(observation.frame.pixel_format());
+    payload["channels"] = observation.frame.channels();
+    payload["stride"] = observation.frame.stride();
+    payload["byte_size"] = observation.frame.byte_size();
+
+    bool recorded_pixels = false;
+    if (config_.record_frame_pixels) {
+        const std::size_t bytes = observation.frame.byte_size();
+        const std::size_t available = recorded_frame_bytes_ <= config_.max_recorded_frame_bytes
+                                          ? config_.max_recorded_frame_bytes - recorded_frame_bytes_
+                                          : 0U;
+        if (bytes <= available) {
+            const std::span<const std::uint8_t> pixels =
+                bytes == 0U ? std::span<const std::uint8_t>{}
+                            : std::span<const std::uint8_t>(observation.frame.data(), bytes);
+            payload["frame_pixels_base64"] = base64_encode(pixels);
+            payload["frame_pixels_recorded"] = true;
+            recorded_frame_bytes_ += bytes;
+            recorded_pixels = true;
+        }
+        if (!recorded_pixels) {
+            payload["frame_pixels_recorded"] = false;
+            payload["frame_pixels_omitted_reason"] = "byte_budget";
+            frame_pixels_truncated_ = true;
+        }
+    } else {
+        payload["frame_pixels_recorded"] = false;
+        payload["frame_pixels_omitted_reason"] = "disabled";
+    }
+    recorder_.record(event_time_ns, "observation", payload.dump());
+}
+
+void WorkbenchController::record_debug_output(TimeNs event_time_ns, DebugOutput const& debug)
+{
+    Json payload = Json::object();
+    payload["source_frame_id"] = debug.source_frame_id;
+    payload["session_generation"] = debug.session_generation;
+    Json texts = Json::array();
+    for (auto const& text : debug.texts) {
+        texts.push_back(text);
+    }
+    payload["texts"] = std::move(texts);
+    Json detections = Json::array();
+    for (auto const& detection : debug.detections) {
+        Json item = Json::object();
+        item["label"] = detection.label;
+        item["confidence"] = detection.confidence;
+        item["x_px"] = detection.x_px;
+        item["y_px"] = detection.y_px;
+        item["width_px"] = detection.width_px;
+        item["height_px"] = detection.height_px;
+        detections.push_back(std::move(item));
+    }
+    payload["detections"] = std::move(detections);
+    recorder_.record(event_time_ns, "debug_output", payload.dump());
+}
+
+void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRecord const& timing)
+{
+    Json payload = Json::object();
+    payload["frame_id"] = timing.frame_id;
+    payload["session_generation"] = timing.generation;
+    payload["observation_time_ns"] = timing.observation_time_ns;
+    payload["application_time_ns"] = timing.application_time_ns;
+    payload["wall_duration_ns"] = timing.wall_duration_ns;
+    payload["applied"] = timing.applied;
+    recorder_.record(event_time_ns, "algorithm_timing", payload.dump());
+}
+
+void WorkbenchController::record_command(TimeNs event_time_ns, AppliedCommand const& command)
+{
+    Json payload = Json::object();
+    payload["steering_kind"] = steering_kind_name(command.steering_kind);
+    payload["command_sequence"] = command.command_sequence;
+    payload["session_generation"] = command.session_generation;
+    payload["issued_time_ns"] = command.issued_time_ns;
+    payload["target_effective_time_ns"] = command.target_effective_time_ns;
+    payload["actual_effective_time_ns"] = command.actual_effective_time_ns;
+    payload["original_speed_mps"] = command.original_speed_mps;
+    payload["original_steering_value"] = command.original_steering_value;
+    payload["speed_noise_delta_mps"] = command.speed_noise_delta_mps;
+    payload["steering_noise_delta"] = command.steering_noise_delta;
+    payload["effective_speed_mps"] = command.effective_speed_mps;
+    payload["effective_steering_value"] = command.effective_steering_value;
+    recorder_.record(event_time_ns, "effective_command", payload.dump());
+}
+
+}  // namespace fogrescue::core

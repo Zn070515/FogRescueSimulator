@@ -1,0 +1,8 @@
+add_executable(fogrescue_workbench_demo workbench_demo.cpp)
+target_link_libraries(fogrescue_workbench_demo PRIVATE FogRescue::Core FogRescue::Algorithms)
+target_compile_features(fogrescue_workbench_demo PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(fogrescue_workbench_demo PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_workbench_demo PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()

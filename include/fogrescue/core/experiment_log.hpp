@@ -1,0 +1,108 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "fogrescue/core/time.hpp"
+
+namespace fogrescue::core {
+
+class ExperimentLogError : public std::runtime_error
+{
+   public:
+    using std::runtime_error::runtime_error;
+};
+
+/// One recorded experiment event in strict recording order.
+struct ExperimentEvent
+{
+    std::uint64_t sequence = 0;
+    TimeNs sim_time_ns = 0;
+    std::string kind;
+    std::string payload_json;  // JSON value, usually an object
+};
+
+struct ExperimentRecorderConfig
+{
+    /// Bounded event log capacity. When full, newest events are dropped and counted.
+    std::size_t max_events = 4096;
+};
+
+/// Bounded in-memory experiment event recorder with JSON/CSV export.
+/// Metadata is a JSON value (object recommended) describing scenario/config/seed/
+/// algorithm/model/build. Event payloads must be valid JSON so exports stay valid.
+class ExperimentRecorder
+{
+   public:
+    ExperimentRecorder(ExperimentRecorderConfig config, std::string metadata_json);
+
+    void record(TimeNs sim_time_ns, std::string kind, std::string payload_json);
+
+    auto events() const noexcept -> std::vector<ExperimentEvent> const&;
+    auto dropped_events() const noexcept -> std::uint64_t;
+    auto metadata_json() const noexcept -> std::string const&;
+    auto config() const noexcept -> ExperimentRecorderConfig const&;
+
+    auto export_json(int indent = 2) const -> std::string;
+    auto export_csv() const -> std::string;
+    void save_json(std::filesystem::path const& path, int indent = 2) const;
+    void save_csv(std::filesystem::path const& path) const;
+
+   private:
+    ExperimentRecorderConfig config_;
+    std::string metadata_json_;
+    std::vector<ExperimentEvent> events_;
+    std::uint64_t dropped_events_ = 0;
+};
+
+/// Parsed experiment log for replay/inspection.
+struct ExperimentLog
+{
+    int schema_version = 1;
+    std::string metadata_json;
+    std::uint64_t dropped_events = 0;
+    std::vector<ExperimentEvent> events;
+};
+
+/// Parses and validates an experiment log JSON document. Throws ExperimentLogError
+/// with field context for malformed JSON, unknown/missing fields or invalid values.
+auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog;
+auto load_experiment_log_from_file(std::filesystem::path const& path) -> ExperimentLog;
+
+/// Sequential replay cursor preserving recorded event order (A13).
+class ExperimentReplay
+{
+   public:
+    explicit ExperimentReplay(ExperimentLog log);
+
+    auto log() const noexcept -> ExperimentLog const&;
+    auto remaining() const noexcept -> std::size_t;
+    auto current_index() const noexcept -> std::size_t;
+    auto next_time_ns() const noexcept -> std::optional<TimeNs>;
+
+    /// Pops the next recorded event regardless of timestamp.
+    auto pop_next() -> std::optional<ExperimentEvent>;
+
+    /// Pops leading events with sim_time_ns <= sim_time_ns, preserving stored order.
+    /// For logs spanning a reset (simulation time rewinds), use pop_next().
+    auto pop_until(TimeNs target_ns) -> std::vector<ExperimentEvent>;
+
+    /// Rewinds the replay cursor to the first event.
+    void reset() noexcept;
+
+   private:
+    ExperimentLog log_;
+    std::size_t index_ = 0;
+};
+
+auto base64_encode(std::span<const std::uint8_t> bytes) -> std::string;
+auto base64_decode(std::string_view text) -> std::vector<std::uint8_t>;
+
+}  // namespace fogrescue::core

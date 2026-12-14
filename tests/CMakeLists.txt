@@ -31,6 +31,9 @@ target_compile_definitions(test_runtime PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOUR
 fogrescue_add_test(test_runtime_async test_runtime_async.cpp core.runtime_async)
 fogrescue_add_test(test_demo_vision test_demo_vision.cpp core.demo_vision)
 target_link_libraries(test_demo_vision PRIVATE FogRescue::Algorithms)
+fogrescue_add_test(test_workbench test_workbench.cpp core.workbench)
+target_compile_definitions(test_workbench PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(test_workbench PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 fogrescue_add_test(test_c_algorithm_adapter test_c_algorithm_adapter.cpp core.c_algorithm_adapter)
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
