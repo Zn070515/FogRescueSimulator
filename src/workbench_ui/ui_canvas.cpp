@@ -148,12 +148,13 @@ void TextureSlot::clear()
     height_ = 0;
 }
 
-void TextureSlot::update(int width, int height, std::uint8_t const* rgb8)
+void TextureSlot::update(int width, int height, std::uint8_t const* rgb8, bool point_filter)
 {
     if (width <= 0 || height <= 0 || rgb8 == nullptr) {
         return;
     }
     if (valid() && width_ == width && height_ == height) {
+        SetTextureFilter(texture_, point_filter ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
         UpdateTexture(texture_, rgb8);
         return;
     }
@@ -168,7 +169,7 @@ void TextureSlot::update(int width, int height, std::uint8_t const* rgb8)
     if (loaded.id == 0U) {
         return;
     }
-    SetTextureFilter(loaded, TEXTURE_FILTER_BILINEAR);
+    SetTextureFilter(loaded, point_filter ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
     texture_ = loaded;
     width_ = width;
     height_ = height;

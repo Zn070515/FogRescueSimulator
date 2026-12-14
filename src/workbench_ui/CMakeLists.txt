@@ -1,6 +1,7 @@
 # Optional graphical workbench main workspace (requires FOGRE_BUILD_RENDERER).
 add_executable(fogrescue_workbench_gui
     main.cpp
+    model_workspace.cpp
     ui_canvas.cpp
     workbench_session.cpp
 )

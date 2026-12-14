@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,7 @@
 
 #include "fogrescue/core/render_model.hpp"
 #include "fogrescue/render/renderer.hpp"
+#include "model_workspace.hpp"
 #include "raylib.h"
 #include "ui_canvas.hpp"
 #include "workbench_session.hpp"
@@ -58,6 +60,11 @@ using fogrescue::workbench_ui::kColorPurple;
 using fogrescue::workbench_ui::kColorRed;
 using fogrescue::workbench_ui::kColorText;
 using fogrescue::workbench_ui::kColorYellow;
+using fogrescue::workbench_ui::ModelBackend;
+using fogrescue::workbench_ui::ModelPreviewImage;
+using fogrescue::workbench_ui::ModelWorkspace;
+using fogrescue::workbench_ui::ModelWorkspaceConfig;
+using fogrescue::workbench_ui::ModelWorkspaceState;
 using fogrescue::workbench_ui::PlotPoint;
 using fogrescue::workbench_ui::PlotSeries;
 using fogrescue::workbench_ui::RectF;
@@ -96,6 +103,13 @@ struct CliOptions
     int initial_tab = 0;
     std::string screenshot_path;
     bool hidden = false;
+
+    std::string model_backend;
+    std::filesystem::path model_profile_path;
+    std::filesystem::path model_path;
+    std::filesystem::path ort_library_path;
+    std::filesystem::path litert_library_path;
+    std::string page = "main";
 };
 
 struct TimelineEntry
@@ -140,6 +154,15 @@ struct UiState
     ViewKey aux_key{};
     bool have_obs_key = false;
     ViewKey obs_key{};
+
+    int page = 0;  // 0 main workspace, 1 model workspace
+    bool model_auto_run = false;
+    bool have_model_preview = false;
+    std::uint64_t model_preview_success_count = 0;
+    std::uint64_t model_preview_frame_id = 0;
+    std::uint64_t model_preview_generation = 0;
+    std::uint64_t model_auto_frame_id = 0;
+    std::uint64_t model_auto_generation = 0;
 };
 
 struct UiActions
@@ -154,6 +177,10 @@ struct UiActions
     bool has_param = false;
     std::string param_name;
     double param_value = 0.0;
+    bool toggle_page = false;
+    bool model_run = false;
+    bool model_reload = false;
+    bool model_toggle_auto = false;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -286,6 +313,25 @@ CliOptions parse_args(int argc, char** argv)
             }
         } else if (arg.rfind("--screenshot=", 0) == 0) {
             options.screenshot_path = arg.substr(13U);
+        } else if (arg.rfind("--model-backend=", 0) == 0) {
+            options.model_backend = arg.substr(16U);
+            if (options.model_backend != "onnx" && options.model_backend != "tflite") {
+                throw std::invalid_argument("unsupported --model-backend: " +
+                                            options.model_backend);
+            }
+        } else if (arg.rfind("--model-profile=", 0) == 0) {
+            options.model_profile_path = arg.substr(16U);
+        } else if (arg.rfind("--model-path=", 0) == 0) {
+            options.model_path = arg.substr(13U);
+        } else if (arg.rfind("--ort-library=", 0) == 0) {
+            options.ort_library_path = arg.substr(14U);
+        } else if (arg.rfind("--litert-library=", 0) == 0) {
+            options.litert_library_path = arg.substr(17U);
+        } else if (arg.rfind("--page=", 0) == 0) {
+            options.page = arg.substr(7U);
+            if (options.page != "main" && options.page != "model") {
+                throw std::invalid_argument("--page must be main or model");
+            }
         } else if (arg.rfind("--", 0) == 0) {
             throw std::invalid_argument("unknown option: " + arg);
         } else {
@@ -329,6 +375,26 @@ auto pixel_format_name(fogrescue::core::PixelFormat format) -> char const*
     return "unknown";
 }
 
+auto model_task_name(fogrescue::core::ModelTask task) -> char const*
+{
+    return task == fogrescue::core::ModelTask::kClassification ? "classification" : "detection";
+}
+
+auto model_layout_name(fogrescue::core::TensorLayout layout) -> char const*
+{
+    return layout == fogrescue::core::TensorLayout::kNchw ? "nchw" : "nhwc";
+}
+
+auto model_color_name(fogrescue::core::ColorOrder order) -> char const*
+{
+    return order == fogrescue::core::ColorOrder::kRgb ? "rgb" : "bgr";
+}
+
+auto model_resize_name(fogrescue::core::ResizeMode mode) -> char const*
+{
+    return mode == fogrescue::core::ResizeMode::kNearest ? "nearest" : "bilinear";
+}
+
 auto steering_kind_name(fogrescue::core::SteeringKind kind) -> char const*
 {
     switch (kind) {
@@ -351,6 +417,131 @@ auto trim_to_width(Font font, std::string text, float size, float max_width) -> 
         text.pop_back();
     }
     return text + "...";
+}
+
+auto wrap_text(Font font, std::string const& text, float size, float max_width)
+    -> std::vector<std::string>
+{
+    std::vector<std::string> lines;
+    if (text.empty()) {
+        return lines;
+    }
+    std::istringstream stream(text);
+    std::string word;
+    std::string current;
+    while (stream >> word) {
+        const std::string candidate = current.empty() ? word : current + " " + word;
+        if (text_width(font, candidate, size) <= max_width) {
+            current = candidate;
+            continue;
+        }
+        if (!current.empty()) {
+            lines.push_back(current);
+            current.clear();
+        }
+        if (text_width(font, word, size) <= max_width) {
+            current = word;
+            continue;
+        }
+        for (char character : word) {
+            const std::string next = current + character;
+            if (text_width(font, next, size) > max_width && !current.empty()) {
+                lines.push_back(current);
+                current.assign(1, character);
+            } else {
+                current = next;
+            }
+        }
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+auto getenv_path(std::string const& name) -> std::filesystem::path
+{
+    std::string value;
+#if defined(_MSC_VER)
+    char* raw = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&raw, &length, name.c_str()) == 0 && raw != nullptr) {
+        value = raw;
+        // fogre-lint: handled c-alloc: _dupenv_s buffer copied then released immediately
+        std::free(raw);
+    }
+#else
+    char const* raw = std::getenv(name.c_str());
+    if (raw != nullptr) {
+        value = raw;
+    }
+#endif
+    if (value.empty()) {
+        return {};
+    }
+    return std::filesystem::path(value);
+}
+
+auto build_model_config(CliOptions const& options) -> ModelWorkspaceConfig
+{
+    ModelWorkspaceConfig config;
+    if (options.model_backend == "onnx") {
+        config.backend = ModelBackend::kOnnx;
+    } else if (options.model_backend == "tflite") {
+        config.backend = ModelBackend::kTflite;
+    } else {
+        config.backend = ModelBackend::kNone;
+    }
+    config.profile_path = options.model_profile_path;
+    config.model_path = options.model_path;
+    if (config.backend == ModelBackend::kOnnx) {
+        config.runtime_library_path = !options.ort_library_path.empty()
+                                          ? options.ort_library_path
+                                          : getenv_path("FOGRE_ORT_LIBRARY");
+    } else if (config.backend == ModelBackend::kTflite) {
+        config.runtime_library_path = !options.litert_library_path.empty()
+                                          ? options.litert_library_path
+                                          : getenv_path("FOGRE_LITERT_LIBRARY");
+    }
+    config.supplied_any_option = !options.model_backend.empty() ||
+                                 !options.model_profile_path.empty() ||
+                                 !options.model_path.empty() || !options.ort_library_path.empty() ||
+                                 !options.litert_library_path.empty();
+    return config;
+}
+
+void update_model_preview_texture(ModelWorkspace const* workspace, UiState& state,
+                                  TextureSlot& preview_tex)
+{
+    if (workspace == nullptr) {
+        if (preview_tex.valid()) {
+            preview_tex.clear();
+        }
+        state.have_model_preview = false;
+        return;
+    }
+    const ModelWorkspaceState& model_state = workspace->state();
+    const bool has_preview = model_state.has_result && model_state.preview.width > 0 &&
+                             model_state.preview.height > 0 && !model_state.preview.rgb.empty();
+    if (!has_preview) {
+        if (preview_tex.valid()) {
+            preview_tex.clear();
+        }
+        state.have_model_preview = false;
+        return;
+    }
+    const bool changed = !state.have_model_preview ||
+                         state.model_preview_success_count != model_state.success_count ||
+                         state.model_preview_frame_id != model_state.result_frame_id ||
+                         state.model_preview_generation != model_state.result_generation;
+    if (changed) {
+        preview_tex.update(model_state.preview.width, model_state.preview.height,
+                           model_state.preview.rgb.data(), true);
+        state.model_preview_success_count = model_state.success_count;
+        state.model_preview_frame_id = model_state.result_frame_id;
+        state.model_preview_generation = model_state.result_generation;
+        state.have_model_preview = preview_tex.valid();
+    }
 }
 
 auto summarize_event(std::string const& kind, std::string const& payload_json) -> std::string
@@ -482,34 +673,36 @@ auto tab_to_direct_view(int tab) -> std::optional<ViewKind>
 void update_visuals(WorkbenchSession& session, UiState& state, TextureSlot& view_tex,
                     TextureSlot& obs_tex, double now_seconds, bool force_direct)
 {
-    if (auto kind = tab_to_direct_view(state.active_tab); kind.has_value()) {
-        const bool due =
-            force_direct || state.force_direct_render || !state.direct_rendered ||
-            (now_seconds - state.last_direct_render_seconds) >= kDirectViewIntervalSeconds;
-        if (due) {
-            RenderedImage const& image = session.render_direct_view(*kind);
-            view_tex.update(image.width, image.height, image.pixels.data());
-            state.last_direct_render_seconds = now_seconds;
-            state.direct_rendered = true;
-            state.force_direct_render = false;
-        }
-    } else if (state.active_tab == 2) {
-        if (RenderedImage const* display = session.latest_display_image(); display != nullptr) {
-            const ViewKey key{2, session.runtime().generation(),
-                              static_cast<std::uint64_t>(display->world_time_ns)};
-            if (!state.have_aux_key || !(key == state.aux_key)) {
-                view_tex.update(display->width, display->height, display->pixels.data());
-                state.aux_key = key;
-                state.have_aux_key = true;
+    if (state.page == 0) {
+        if (auto kind = tab_to_direct_view(state.active_tab); kind.has_value()) {
+            const bool due =
+                force_direct || state.force_direct_render || !state.direct_rendered ||
+                (now_seconds - state.last_direct_render_seconds) >= kDirectViewIntervalSeconds;
+            if (due) {
+                RenderedImage const& image = session.render_direct_view(*kind);
+                view_tex.update(image.width, image.height, image.pixels.data());
+                state.last_direct_render_seconds = now_seconds;
+                state.direct_rendered = true;
+                state.force_direct_render = false;
             }
-        }
-    } else if (state.active_tab == 4) {
-        if (Frame const* captured = session.latest_captured_frame(); captured != nullptr) {
-            const ViewKey key{4, captured->session_generation(), captured->frame_id()};
-            if (!state.have_aux_key || !(key == state.aux_key)) {
-                view_tex.update(captured->width(), captured->height(), captured->data());
-                state.aux_key = key;
-                state.have_aux_key = true;
+        } else if (state.active_tab == 2) {
+            if (RenderedImage const* display = session.latest_display_image(); display != nullptr) {
+                const ViewKey key{2, session.runtime().generation(),
+                                  static_cast<std::uint64_t>(display->world_time_ns)};
+                if (!state.have_aux_key || !(key == state.aux_key)) {
+                    view_tex.update(display->width, display->height, display->pixels.data());
+                    state.aux_key = key;
+                    state.have_aux_key = true;
+                }
+            }
+        } else if (state.active_tab == 4) {
+            if (Frame const* captured = session.latest_captured_frame(); captured != nullptr) {
+                const ViewKey key{4, captured->session_generation(), captured->frame_id()};
+                if (!state.have_aux_key || !(key == state.aux_key)) {
+                    view_tex.update(captured->width(), captured->height(), captured->data());
+                    state.aux_key = key;
+                    state.have_aux_key = true;
+                }
             }
         }
     }
@@ -866,31 +1059,34 @@ void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, R
     float x = content.x;
     const float y = content.y;
     const float h = 26.0f;
-    const float gap = 5.0f;
+    const float gap = 4.0f;
     auto next_button = [&](float width) -> RectF {
         RectF r{x, y, width, h};
         x += width + gap;
         return r;
     };
-    if (draw_button(font, next_button(64.0f), state.running ? "Pause" : "Run", state.running, true,
+    if (draw_button(font, next_button(56.0f), state.running ? "Pause" : "Run", state.running, true,
                     interactive, kColorGreen)) {
         actions.toggle_run = true;
     }
-    if (draw_button(font, next_button(50.0f), "Step", false, true, interactive, kColorAccent)) {
+    if (draw_button(font, next_button(44.0f), "Step", false, true, interactive, kColorAccent)) {
         actions.step = true;
     }
-    if (draw_button(font, next_button(54.0f), "Reset", false, true, interactive, kColorRed)) {
+    if (draw_button(font, next_button(48.0f), "Reset", false, true, interactive, kColorRed)) {
         actions.reset = true;
     }
-    if (draw_button(font, next_button(78.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
+    if (draw_button(font, next_button(70.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
                     false, true, interactive, kColorPurple)) {
         actions.cycle_speed = true;
     }
-    if (draw_button(font, next_button(78.0f), "Save JSON", false, true, interactive)) {
+    if (draw_button(font, next_button(70.0f), "Save JSON", false, true, interactive)) {
         actions.save_json = true;
     }
-    if (draw_button(font, next_button(74.0f), "Save CSV", false, true, interactive)) {
+    if (draw_button(font, next_button(66.0f), "Save CSV", false, true, interactive)) {
         actions.save_csv = true;
+    }
+    if (draw_button(font, next_button(58.0f), "Model", false, true, interactive, kColorOrange)) {
+        actions.toggle_page = true;
     }
 
     const auto config = session.algorithm_config();
@@ -925,9 +1121,371 @@ void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, R
                "demo_vision.steering_gain_rad", config.steering_gain_rad, 0.05);
 }
 
+void draw_model_controls_panel(Font font, ModelWorkspace const* workspace, UiState& state,
+                               RectF rect, bool interactive, UiActions& actions)
+{
+    RectF const content = draw_panel(font, rect, "MODEL WORKSPACE");
+    float x = content.x;
+    const float y = content.y;
+    const float h = 26.0f;
+    auto next_button = [&](float width) -> RectF {
+        RectF r{x, y, width, h};
+        x += width + 5.0f;
+        return r;
+    };
+    if (draw_button(font, next_button(62.0f), "Main", false, true, interactive, kColorAccent)) {
+        actions.toggle_page = true;
+    }
+    if (draw_button(font, next_button(76.0f), "Reload", false, true, interactive, kColorYellow)) {
+        actions.model_reload = true;
+    }
+    const bool ready = workspace != nullptr && workspace->state().status == "ready";
+    if (draw_button(font, next_button(56.0f), "Run", false, ready, interactive, kColorGreen)) {
+        actions.model_run = true;
+    }
+    if (draw_button(font, next_button(96.0f), state.model_auto_run ? "Auto: ON" : "Auto: OFF",
+                    state.model_auto_run, true, interactive, kColorPurple)) {
+        actions.model_toggle_auto = true;
+    }
+    draw_text(font,
+              trim_to_width(font,
+                            "F7 Run | F8 Reload | M Main/Model | inspection only; runtime "
+                            "algorithm remains DemoVisionAlgorithm",
+                            11.0f, content.w),
+              content.x, content.y + 32.0f, 11.0f, kColorMuted);
+}
+
+void draw_model_source_panel(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
+                             TextureSlot const& obs_tex, RectF rect)
+{
+    RectF const content =
+        draw_panel(font, rect, "MODEL INPUT FRAME (latest delivered observation)");
+    const auto observation = session.latest_delivered_observation();
+    if (!observation.has_value()) {
+        draw_text(font, "waiting for delivered observation...", content.x + 6.0f, content.y + 6.0f,
+                  14.0f, kColorMuted);
+        return;
+    }
+    const Frame& frame = observation->frame;
+    const float info_h = 20.0f;
+    const RectF image_area{content.x, content.y, content.w, std::max(40.0f, content.h - info_h)};
+    const ImagePlacement placement = draw_image_fit(
+        obs_tex.texture(), obs_tex.width(), obs_tex.height(), image_area, Color{8, 10, 14, 255});
+    const ModelWorkspaceState* model_state = workspace != nullptr ? &workspace->state() : nullptr;
+    bool matched = false;
+    bool stale = false;
+    if (model_state != nullptr && model_state->has_result) {
+        matched = model_state->result_frame_id == frame.frame_id() &&
+                  model_state->result_generation == frame.session_generation();
+        stale = !matched;
+        if (matched) {
+            draw_detections(font, placement, frame.width(), frame.height(), model_state->detections,
+                            12.0f);
+        }
+    }
+    const std::string info =
+        fmt("frame #%llu gen %llu | %s | %dx%d", static_cast<unsigned long long>(frame.frame_id()),
+            static_cast<unsigned long long>(frame.session_generation()),
+            source_name(frame.source()), frame.width(), frame.height());
+    draw_text(font, trim_to_width(font, info, 12.0f, content.w), content.x,
+              image_area.bottom() + 3.0f, 12.0f, kColorAccent);
+    if (placement.valid) {
+        std::string status;
+        Color status_color = kColorMuted;
+        if (matched) {
+            status = "overlay: model detections matched to this frame";
+            status_color = kColorGreen;
+        } else if (stale && model_state != nullptr) {
+            status = fmt("stale: result bound to frame #%llu gen %llu (not overlaid)",
+                         static_cast<unsigned long long>(model_state->result_frame_id),
+                         static_cast<unsigned long long>(model_state->result_generation));
+            status_color = kColorYellow;
+        } else {
+            status = "no matching model result for this frame";
+        }
+        const float strip_h = 22.0f;
+        DrawRectangleRec(Rectangle{placement.image_rect.x, placement.image_rect.bottom() - strip_h,
+                                   placement.image_rect.w, strip_h},
+                         Color{10, 13, 18, 215});
+        draw_text(font, trim_to_width(font, status, 12.0f, placement.image_rect.w - 10.0f),
+                  placement.image_rect.x + 5.0f, placement.image_rect.bottom() - strip_h + 5.0f,
+                  12.0f, status_color);
+    }
+}
+
+void draw_model_preview_panel(Font font, ModelWorkspace const* workspace, UiState const& state,
+                              TextureSlot const& preview_tex, RectF rect)
+{
+    RectF const content =
+        draw_panel(font, rect, "PREPROCESSED INPUT TENSOR (actual tensor preview)");
+    const ModelWorkspaceState* model_state = workspace != nullptr ? &workspace->state() : nullptr;
+    if (model_state == nullptr || !model_state->has_result || !state.have_model_preview ||
+        !preview_tex.valid()) {
+        std::string note = "no inference preview yet";
+        if (model_state != nullptr) {
+            if (!model_state->preview_note.empty()) {
+                note = model_state->preview_note;
+            } else if (!model_state->run_error.empty()) {
+                note = "run error: " + model_state->run_error;
+            }
+        }
+        const auto lines = wrap_text(font, note, 13.0f, content.w);
+        float y = content.y;
+        for (auto const& line_text : lines) {
+            if (y + 14.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x, y, 13.0f, kColorMuted);
+            y += 16.0f;
+        }
+        return;
+    }
+    const float info_h = 18.0f;
+    const RectF image_area{content.x, content.y, content.w, std::max(40.0f, content.h - info_h)};
+    (void)draw_image_fit(preview_tex.texture(), preview_tex.width(), preview_tex.height(),
+                         image_area, Color{8, 10, 14, 255});
+    const auto& profile = model_state->profile;
+    const std::string info =
+        fmt("%dx%d | layout=%s color=%s resize=%s scale=%.6g | not source image",
+            preview_tex.width(), preview_tex.height(), model_layout_name(profile.layout),
+            model_color_name(profile.color_order), model_resize_name(profile.resize),
+            profile.normalize.scale);
+    draw_text(font, trim_to_width(font, info, 12.0f, content.w), content.x,
+              image_area.bottom() + 3.0f, 12.0f, kColorMuted);
+}
+
+void draw_model_info_panel(Font font, ModelWorkspace const* workspace, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "MODEL INFO / STATUS");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    const ModelWorkspaceState* model_state = workspace != nullptr ? &workspace->state() : nullptr;
+    float y = content.y;
+    const float line_h = 16.0f;
+    auto draw_line = [&](std::string const& text, Color color = kColorText, float size = 13.0f) {
+        if (y + size + 1.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, size, content.w), content.x, y, size, color);
+        y += line_h;
+    };
+    auto draw_wrapped = [&](std::string const& text, Color color, float size = 12.0f) {
+        for (auto const& line_text : wrap_text(font, text, size, content.w)) {
+            if (y + size + 1.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x, y, size, color);
+            y += size + 3.0f;
+        }
+    };
+    if (model_state == nullptr) {
+        draw_line("model workspace unavailable", kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    if (model_state->status == "ready") {
+        draw_line("STATUS: READY  (real backend loaded)", kColorGreen);
+    } else if (model_state->status == "error") {
+        draw_line("STATUS: ERROR  (model not runnable)", kColorRed);
+    } else {
+        draw_line("STATUS: NOT CONFIGURED", kColorYellow);
+    }
+    draw_line("inspection only; runtime algorithm remains DemoVisionAlgorithm", kColorMuted, 11.0f);
+    if (model_state->configured) {
+        draw_line(
+            fmt("backend: %s | runtime: %s", model_state->backend_name.c_str(),
+                model_state->runtime_version.empty() ? "-" : model_state->runtime_version.c_str()));
+        draw_line(fmt("profile: %s",
+                      model_state->profile_file.empty() ? "-" : model_state->profile_file.c_str()),
+                  kColorMuted);
+        draw_line(fmt("model: %s",
+                      model_state->model_file.empty() ? "-" : model_state->model_file.c_str()),
+                  kColorMuted);
+        if (model_state->has_profile) {
+            const auto& profile = model_state->profile;
+            draw_line(fmt("id: %s [%s] schema v%d", profile.id.c_str(),
+                          model_task_name(profile.task), profile.schema_version));
+            std::string shape_text = "[";
+            for (std::size_t i = 0; i < profile.input_shape.size(); ++i) {
+                if (i != 0U) {
+                    shape_text += ", ";
+                }
+                shape_text += std::to_string(profile.input_shape[static_cast<std::size_t>(i)]);
+            }
+            shape_text += "]";
+            draw_line(fmt("input: %s %s %s/%s/%s", shape_text.c_str(),
+                          model_layout_name(profile.layout), model_color_name(profile.color_order),
+                          model_resize_name(profile.resize),
+                          profile.letterbox.enabled ? "letterbox" : "stretch"));
+            std::string labels;
+            for (std::size_t i = 0; i < profile.labels.size() && i < 12U; ++i) {
+                if (i != 0U) {
+                    labels += ", ";
+                }
+                labels += profile.labels[i];
+            }
+            if (profile.labels.size() > 12U) {
+                labels += ", ...";
+            }
+            draw_line(fmt("labels(%zu): %s", profile.labels.size(), labels.c_str()));
+            draw_line(fmt("threshold=%.2f letterbox=%d pad=%d", profile.confidence_threshold,
+                          profile.letterbox.enabled ? 1 : 0, profile.letterbox.pad_value));
+            if (profile.task == fogrescue::core::ModelTask::kDetection) {
+                draw_line(
+                    fmt("yolo_grid anchors=%zu obj=%.2f nms=%.2f max=%d",
+                        profile.detection.anchors.size(), profile.detection.objectness_threshold,
+                        profile.detection.nms_iou_threshold, profile.detection.max_detections));
+            }
+        }
+        for (auto const& tensor_line : model_state->tensor_info_lines) {
+            draw_line(tensor_line, kColorMuted, 12.0f);
+        }
+        draw_line(fmt("reloads=%llu attempts=%llu successes=%llu",
+                      static_cast<unsigned long long>(model_state->reload_count),
+                      static_cast<unsigned long long>(model_state->attempt_count),
+                      static_cast<unsigned long long>(model_state->success_count)),
+                  kColorMuted, 12.0f);
+    }
+    if (!model_state->error_message.empty()) {
+        y += 2.0f;
+        draw_wrapped("LOAD ERROR: " + model_state->error_message, kColorRed, 12.0f);
+    }
+    if (model_state->status == "not_configured") {
+        draw_wrapped(
+            "No model configured. Pass --model-backend=onnx|tflite --model-profile=<json> "
+            "--model-path=<model> [--ort-library=... | --litert-library=...].",
+            kColorMuted, 12.0f);
+    }
+    EndScissorMode();
+}
+
+void draw_model_result_panel(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
+                             RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "MODEL RESULT");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    const ModelWorkspaceState* model_state = workspace != nullptr ? &workspace->state() : nullptr;
+    float y = content.y;
+    auto draw_line = [&](std::string const& text, Color color = kColorText, float size = 13.0f) {
+        if (y + size + 1.0f > content.bottom()) {
+            return;
+        }
+        draw_text(font, trim_to_width(font, text, size, content.w), content.x, y, size, color);
+        y += size + 4.0f;
+    };
+    auto draw_wrapped = [&](std::string const& text, Color color, float size = 12.0f) {
+        for (auto const& line_text : wrap_text(font, text, size, content.w)) {
+            if (y + size + 1.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x, y, size, color);
+            y += size + 3.0f;
+        }
+    };
+    if (model_state == nullptr) {
+        draw_line("model workspace unavailable", kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    if (!model_state->run_error.empty()) {
+        draw_wrapped("RUN ERROR: " + model_state->run_error, kColorRed, 12.0f);
+        y += 2.0f;
+    }
+    if (!model_state->has_result) {
+        if (model_state->status == "error") {
+            draw_line("model load failed; no inference result available", kColorRed);
+        } else if (model_state->status == "not_configured") {
+            draw_line("no model configured", kColorMuted);
+        } else if (model_state->run_error.empty()) {
+            draw_line("no successful inference yet (press Run / F7)", kColorMuted);
+        }
+        EndScissorMode();
+        return;
+    }
+    const auto observation = session.latest_delivered_observation();
+    const bool stale = workspace->is_result_stale(
+        observation.has_value(), observation.has_value() ? observation->frame_id : 0U,
+        observation.has_value() ? observation->session_generation : 0U);
+    draw_line(fmt("result frame #%llu gen %llu | wall %.3f ms (PC) | stale=%s",
+                  static_cast<unsigned long long>(model_state->result_frame_id),
+                  static_cast<unsigned long long>(model_state->result_generation),
+                  model_state->wall_ms, stale ? "YES" : "NO"),
+              stale ? kColorYellow : kColorGreen);
+    for (auto const& text : model_state->texts) {
+        draw_wrapped("- " + text, kColorText, 12.0f);
+    }
+    if (model_state->has_probabilities) {
+        draw_line("probabilities (real softmax):", kColorAccent, 12.0f);
+        for (auto const& item : model_state->probabilities) {
+            if (y + 16.0f > content.bottom()) {
+                break;
+            }
+            const float bar_x = content.x + 190.0f;
+            const float bar_w = std::max(20.0f, content.w - 260.0f);
+            const float fill = bar_w * static_cast<float>(std::clamp(item.second, 0.0, 1.0));
+            DrawRectangleRec(Rectangle{bar_x, y + 2.0f, bar_w, 10.0f}, Color{36, 42, 54, 255});
+            DrawRectangleRec(Rectangle{bar_x, y + 2.0f, fill, 10.0f}, kColorAccent);
+            draw_text(font, fmt("%s %.4f", item.first.c_str(), item.second), content.x, y, 12.0f,
+                      kColorText);
+            y += 16.0f;
+        }
+    }
+    if (!model_state->detections.empty()) {
+        draw_line(fmt("detections (%zu):", model_state->detections.size()), kColorAccent, 12.0f);
+        for (auto const& detection : model_state->detections) {
+            draw_line(fmt("box %s conf=%.3f (%.1f,%.1f %.1fx%.1f)", detection.label.c_str(),
+                          detection.confidence, detection.x_px, detection.y_px, detection.width_px,
+                          detection.height_px),
+                      kColorGreen, 12.0f);
+        }
+    }
+    if (!model_state->preview_note.empty()) {
+        draw_wrapped(model_state->preview_note, kColorMuted, 11.0f);
+    }
+    EndScissorMode();
+}
+
+void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
+                     UiState& state, TextureSlot const& obs_tex, TextureSlot const& preview_tex,
+                     float width, float height, float top_h, float bottom_h, float margin,
+                     bool interactive, UiActions& actions)
+{
+    const float content_y = top_h + margin;
+    const float content_h = height - top_h - bottom_h - margin * 2.0f;
+    const float usable_w = width - margin * 3.0f;
+    const float left_w = usable_w * 0.62f;
+    const float right_w_col = usable_w - left_w;
+    const float left_x = margin;
+    const float right_x = margin * 2.0f + left_w;
+    if (content_h < 120.0f || usable_w < 320.0f) {
+        draw_text(font, "window too small", margin, content_y, 14.0f, kColorRed);
+        return;
+    }
+    const float left_top_h = content_h * 0.55f;
+    const float lower_y = content_y + left_top_h + margin;
+    const float lower_h = content_h - left_top_h - margin;
+    draw_model_source_panel(font, session, workspace, obs_tex,
+                            RectF{left_x, content_y, left_w, left_top_h});
+    draw_model_preview_panel(font, workspace, state, preview_tex,
+                             RectF{left_x, lower_y, left_w, lower_h});
+
+    const float controls_h = 86.0f;
+    const float info_h = content_h * 0.46f;
+    const float result_h = std::max(70.0f, content_h - controls_h - info_h - margin * 2.0f);
+    float ry = content_y;
+    draw_model_controls_panel(font, workspace, state, RectF{right_x, ry, right_w_col, controls_h},
+                              interactive, actions);
+    ry += controls_h + margin;
+    draw_model_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
+    ry += info_h + margin;
+    draw_model_result_panel(font, session, workspace, RectF{right_x, ry, right_w_col, result_h});
+}
+
 void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, UiState& state,
-                    TextureSlot const& view_tex, TextureSlot const& obs_tex, int width, int height,
-                    bool interactive, UiActions& actions)
+                    TextureSlot const& view_tex, TextureSlot const& obs_tex,
+                    TextureSlot const& model_preview_tex, ModelWorkspace const* model_workspace,
+                    int width, int height, bool interactive, UiActions& actions)
 {
     const Font font = font_handle.get();
     const float top_h = 46.0f;
@@ -982,32 +1540,38 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         return;
     }
 
-    const float left_top_h = content_h * 0.58f;
-    const float lower_y = content_y + left_top_h + margin;
-    const float lower_h = content_h - left_top_h - margin;
-    const float obs_w = left_w * 0.57f;
-    const float timeline_w = left_w - obs_w - margin;
+    if (state.page == 1) {
+        draw_model_page(font, session, model_workspace, state, obs_tex, model_preview_tex,
+                        static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
+                        margin, interactive, actions);
+    } else {
+        const float left_top_h = content_h * 0.58f;
+        const float lower_y = content_y + left_top_h + margin;
+        const float lower_h = content_h - left_top_h - margin;
+        const float obs_w = left_w * 0.57f;
+        const float timeline_w = left_w - obs_w - margin;
 
-    draw_view_panel(font, session, state, view_tex, RectF{left_x, content_y, left_w, left_top_h},
-                    interactive, actions);
-    draw_observation_panel(font, session, obs_tex, RectF{left_x, lower_y, obs_w, lower_h});
-    draw_timeline_panel(font, state, RectF{left_x + obs_w + margin, lower_y, timeline_w, lower_h},
-                        interactive);
+        draw_view_panel(font, session, state, view_tex,
+                        RectF{left_x, content_y, left_w, left_top_h}, interactive, actions);
+        draw_observation_panel(font, session, obs_tex, RectF{left_x, lower_y, obs_w, lower_h});
+        draw_timeline_panel(
+            font, state, RectF{left_x + obs_w + margin, lower_y, timeline_w, lower_h}, interactive);
 
-    const float controls_h = std::min(118.0f, content_h * 0.20f);
-    const float telemetry_h = content_h * 0.26f;
-    const float command_h = content_h * 0.18f;
-    const float plots_h =
-        std::max(60.0f, content_h - controls_h - telemetry_h - command_h - margin * 3.0f);
-    float ry = content_y;
-    draw_controls_panel(font, session, state, RectF{right_x, ry, right_w_col, controls_h},
-                        interactive, actions);
-    ry += controls_h + margin;
-    draw_telemetry_panel(font, session, RectF{right_x, ry, right_w_col, telemetry_h});
-    ry += telemetry_h + margin;
-    draw_command_panel(font, session, RectF{right_x, ry, right_w_col, command_h});
-    ry += command_h + margin;
-    draw_plots_panel(font, session, RectF{right_x, ry, right_w_col, plots_h});
+        const float controls_h = std::min(118.0f, content_h * 0.20f);
+        const float telemetry_h = content_h * 0.26f;
+        const float command_h = content_h * 0.18f;
+        const float plots_h =
+            std::max(60.0f, content_h - controls_h - telemetry_h - command_h - margin * 3.0f);
+        float ry = content_y;
+        draw_controls_panel(font, session, state, RectF{right_x, ry, right_w_col, controls_h},
+                            interactive, actions);
+        ry += controls_h + margin;
+        draw_telemetry_panel(font, session, RectF{right_x, ry, right_w_col, telemetry_h});
+        ry += telemetry_h + margin;
+        draw_command_panel(font, session, RectF{right_x, ry, right_w_col, command_h});
+        ry += command_h + margin;
+        draw_plots_panel(font, session, RectF{right_x, ry, right_w_col, plots_h});
+    }
 
     DrawRectangleRec(
         Rectangle{0.0f, static_cast<float>(height) - bottom_h, static_cast<float>(width), bottom_h},
@@ -1017,7 +1581,10 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                kColorBorder);
     draw_text(font, state.status_message, margin, static_cast<float>(height) - bottom_h + 7.0f,
               13.0f, state.status_error ? kColorRed : kColorText);
-    const std::string hint = "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  Esc Quit";
+    const std::string hint =
+        state.page == 1 ? "M Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
+                        : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  "
+                          "Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
     draw_text(font, hint, static_cast<float>(width) - hint_w - margin,
               static_cast<float>(height) - bottom_h + 8.0f, 12.0f, kColorMuted);
@@ -1041,7 +1608,7 @@ auto save_experiments(WorkbenchSession& session, CliOptions const& options, bool
 }
 
 void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& actions,
-                   CliOptions const& options)
+                   CliOptions const& options, ModelWorkspace* model_workspace)
 {
     if (actions.select_tab >= 0 && actions.select_tab < kTabCount &&
         actions.select_tab != state.active_tab) {
@@ -1050,6 +1617,56 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         state.have_aux_key = false;
         state.force_direct_render = true;
         state.status_message = fmt("View: %s", kTabNames[state.active_tab]);
+        state.status_error = false;
+    }
+    if (actions.toggle_page) {
+        state.page = state.page == 0 ? 1 : 0;
+        if (state.page == 0) {
+            state.direct_rendered = false;
+            state.force_direct_render = true;
+        }
+        state.status_message =
+            state.page == 1 ? "Model workspace (inspection only)" : "Main workspace";
+        state.status_error = false;
+    }
+    if (actions.model_reload && model_workspace != nullptr) {
+        model_workspace->reload();
+        state.have_model_preview = false;
+        const auto& model_state = model_workspace->state();
+        if (model_state.status == "ready") {
+            state.status_message = fmt("Model reloaded: %s [%s]", model_state.profile.id.c_str(),
+                                       model_state.backend_name.c_str());
+            state.status_error = false;
+        } else if (model_state.status == "not_configured") {
+            state.status_message = "Model not configured";
+            state.status_error = false;
+        } else {
+            state.status_message = "Model reload error: " + model_state.error_message;
+            state.status_error = true;
+        }
+    }
+    if (actions.model_run && model_workspace != nullptr) {
+        const auto observation = session.latest_delivered_observation();
+        if (!observation.has_value()) {
+            state.status_message = "Model run failed: no delivered observation frame yet";
+            state.status_error = true;
+        } else {
+            const bool success = model_workspace->run_on_frame(observation->frame);
+            if (success) {
+                state.status_message = fmt("Model inference frame #%llu: %.3f ms (PC)",
+                                           static_cast<unsigned long long>(observation->frame_id),
+                                           model_workspace->state().wall_ms);
+                state.status_error = false;
+            } else {
+                state.status_message = "Model run error: " + model_workspace->state().run_error;
+                state.status_error = true;
+            }
+        }
+    }
+    if (actions.model_toggle_auto) {
+        state.model_auto_run = !state.model_auto_run;
+        state.status_message =
+            state.model_auto_run ? "Model Auto-run enabled" : "Model Auto-run disabled";
         state.status_error = false;
     }
     if (actions.toggle_run) {
@@ -1150,11 +1767,13 @@ auto build_session_config(CliOptions const& options,
 }
 
 auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& fonts,
-                   TextureSlot& view_tex, TextureSlot& obs_tex, CliOptions const& options) -> int
+                   TextureSlot& view_tex, TextureSlot& obs_tex, TextureSlot& model_preview_tex,
+                   ModelWorkspace& model_workspace, CliOptions const& options) -> int
 {
     session.set_paused(false);
     state.running = false;
     state.active_tab = options.initial_tab;
+    state.page = options.page == "model" ? 1 : 0;
     const int param_step = options.auto_steps > 0 ? options.auto_steps / 2 : 0;
     for (int step = 0; step < options.auto_steps; ++step) {
         if (step == param_step) {
@@ -1179,6 +1798,15 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     state.running = false;
     update_timeline(session, state);
     update_visuals(session, state, view_tex, obs_tex, 0.0, true);
+    if (state.page == 1) {
+        // Exercise the reload path, then run real inference on the latest delivered frame.
+        model_workspace.reload();
+        const auto observation = session.latest_delivered_observation();
+        if (model_workspace.state().status == "ready" && observation.has_value()) {
+            (void)model_workspace.run_on_frame(observation->frame);
+        }
+    }
+    update_model_preview_texture(&model_workspace, state, model_preview_tex);
 
     const int width = options.window_width;
     const int height = options.window_height;
@@ -1190,7 +1818,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     UiActions actions;
     BeginTextureMode(target);
     ClearBackground(kColorBackground);
-    draw_workbench(fonts, session, state, view_tex, obs_tex, width, height, false, actions);
+    draw_workbench(fonts, session, state, view_tex, obs_tex, model_preview_tex, &model_workspace,
+                   width, height, false, actions);
     EndTextureMode();
 
     Image image = LoadImageFromTexture(target.texture);
@@ -1233,6 +1862,20 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
                 throw std::runtime_error("failed to write workbench_state.json");
             }
         }
+        {
+            const auto latest_observation = session.latest_delivered_observation();
+            std::ofstream model_file(options.out_dir / "model_state.json");
+            model_file << model_workspace.state_json(
+                              latest_observation.has_value(),
+                              latest_observation.has_value() ? latest_observation->frame_id : 0U,
+                              latest_observation.has_value()
+                                  ? latest_observation->session_generation
+                                  : 0U)
+                       << '\n';
+            if (!model_file) {
+                throw std::runtime_error("failed to write model_state.json");
+            }
+        }
         const std::string save_error = save_experiments(session, options, true, true);
         if (!save_error.empty()) {
             throw std::runtime_error("failed to save experiment: " + save_error);
@@ -1250,6 +1893,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
               << " commands=" << telemetry.effective_commands
               << " events=" << session.events().size() << " screenshot=" << screenshot_path.string()
               << " state_json=" << (options.out_dir / "workbench_state.json").string()
+              << " model_state=" << (options.out_dir / "model_state.json").string()
+              << " model_status=" << model_workspace.state().status
               << " calibrated=0 optics_calibrated=0\n";
     return 0;
 }
@@ -1309,6 +1954,7 @@ int main(int argc, char** argv)
 
     TextureSlot view_tex;
     TextureSlot obs_tex;
+    TextureSlot model_preview_tex;
     std::unique_ptr<WorkbenchSession> session;
     try {
         session =
@@ -1317,19 +1963,35 @@ int main(int argc, char** argv)
         std::cerr << "workbench session error: " << error.what() << '\n';
         view_tex.clear();
         obs_tex.clear();
+        model_preview_tex.clear();
         fonts.unload();
+        CloseWindow();
+        return 1;
+    }
+    std::unique_ptr<ModelWorkspace> model_workspace;
+    try {
+        model_workspace = std::make_unique<ModelWorkspace>(build_model_config(options));
+    } catch (std::exception const& error) {
+        std::cerr << "model workspace init error: " << error.what() << '\n';
+        view_tex.clear();
+        obs_tex.clear();
+        model_preview_tex.clear();
+        fonts.unload();
+        session.reset();
         CloseWindow();
         return 1;
     }
 
     UiState state;
     state.active_tab = options.initial_tab;
+    state.page = options.page == "model" ? 1 : 0;
     state.running = false;
     session->set_paused(true);
 
     int exit_code = 0;
     if (auto_mode) {
-        exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, options);
+        exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex,
+                                  *model_workspace, options);
     } else {
         auto last_wall = std::chrono::steady_clock::now();
         while (!WindowShouldClose()) {
@@ -1377,7 +2039,16 @@ int main(int argc, char** argv)
             if (IsKeyPressed(KEY_F6)) {
                 actions.save_csv = true;
             }
-            apply_actions(*session, state, actions, options);
+            if (IsKeyPressed(KEY_M)) {
+                actions.toggle_page = true;
+            }
+            if (IsKeyPressed(KEY_F7)) {
+                actions.model_run = true;
+            }
+            if (IsKeyPressed(KEY_F8)) {
+                actions.model_reload = true;
+            }
+            apply_actions(*session, state, actions, options, model_workspace.get());
 
             if (state.running && !session->is_paused()) {
                 const double step_seconds =
@@ -1398,27 +2069,46 @@ int main(int argc, char** argv)
                 }
             }
 
+            if (state.page == 1 && state.model_auto_run &&
+                model_workspace->state().status == "ready") {
+                const auto observation = session->latest_delivered_observation();
+                if (observation.has_value() &&
+                    (observation->frame_id != state.model_auto_frame_id ||
+                     observation->session_generation != state.model_auto_generation)) {
+                    state.model_auto_frame_id = observation->frame_id;
+                    state.model_auto_generation = observation->session_generation;
+                    if (!model_workspace->run_on_frame(observation->frame)) {
+                        state.status_message =
+                            "Model auto-run error: " + model_workspace->state().run_error;
+                        state.status_error = true;
+                    }
+                }
+            }
+
             update_timeline(*session, state);
             const double now_seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
                     .count();
             update_visuals(*session, state, view_tex, obs_tex, now_seconds, false);
+            update_model_preview_texture(model_workspace.get(), state, model_preview_tex);
 
             const int screen_w = GetScreenWidth();
             const int screen_h = GetScreenHeight();
             UiActions mouse_actions;
             BeginDrawing();
             ClearBackground(kColorBackground);
-            draw_workbench(fonts, *session, state, view_tex, obs_tex, screen_w, screen_h, true,
-                           mouse_actions);
+            draw_workbench(fonts, *session, state, view_tex, obs_tex, model_preview_tex,
+                           model_workspace.get(), screen_w, screen_h, true, mouse_actions);
             EndDrawing();
-            apply_actions(*session, state, mouse_actions, options);
+            apply_actions(*session, state, mouse_actions, options, model_workspace.get());
         }
     }
 
     view_tex.clear();
     obs_tex.clear();
+    model_preview_tex.clear();
     fonts.unload();
+    model_workspace.reset();
     session.reset();
     CloseWindow();
     return exit_code;

@@ -86,7 +86,7 @@ class TextureSlot
     auto operator=(TextureSlot const&) -> TextureSlot& = delete;
 
     void clear();
-    void update(int width, int height, std::uint8_t const* rgb8);
+    void update(int width, int height, std::uint8_t const* rgb8, bool point_filter = false);
     auto valid() const noexcept -> bool
     {
         return texture_.id != 0U && width_ > 0 && height_ > 0;

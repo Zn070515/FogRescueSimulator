@@ -1,0 +1,506 @@
+#include "model_workspace.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "fogrescue/core/image_preprocess.hpp"
+#include "fogrescue/core/model_profile.hpp"
+
+namespace fogrescue::workbench_ui {
+namespace {
+
+using Json = nlohmann::json;
+
+auto shape_to_string(std::vector<std::int64_t> const& shape) -> std::string
+{
+    std::string text = "[";
+    for (std::size_t i = 0; i < shape.size(); ++i) {
+        if (i != 0U) {
+            text += ", ";
+        }
+        text += std::to_string(shape[i]);
+    }
+    text += "]";
+    return text;
+}
+
+auto dtype_name(fogrescue::core::TensorDataType dtype) -> char const*
+{
+    switch (dtype) {
+        case fogrescue::core::TensorDataType::kFloat32:
+            return "float32";
+        case fogrescue::core::TensorDataType::kInt32:
+            return "int32";
+        case fogrescue::core::TensorDataType::kUInt8:
+            return "uint8";
+        case fogrescue::core::TensorDataType::kInt64:
+            return "int64";
+        case fogrescue::core::TensorDataType::kInt8:
+            return "int8";
+        case fogrescue::core::TensorDataType::kFloat16:
+            return "float16";
+        case fogrescue::core::TensorDataType::kBool:
+            return "bool";
+        case fogrescue::core::TensorDataType::kString:
+            return "string";
+        case fogrescue::core::TensorDataType::kInt16:
+            return "int16";
+        default:
+            return "other";
+    }
+}
+
+auto quantization_name(fogrescue::core::TensorQuantizationKind kind) -> char const*
+{
+    switch (kind) {
+        case fogrescue::core::TensorQuantizationKind::kNone:
+            return "none";
+        case fogrescue::core::TensorQuantizationKind::kPerTensor:
+            return "per_tensor";
+        case fogrescue::core::TensorQuantizationKind::kPerChannel:
+            return "per_channel";
+        case fogrescue::core::TensorQuantizationKind::kBlockWise:
+            return "block_wise";
+        case fogrescue::core::TensorQuantizationKind::kUnsupported:
+            return "unsupported";
+    }
+    return "unknown";
+}
+
+auto layout_name(fogrescue::core::TensorLayout layout) -> char const*
+{
+    return layout == fogrescue::core::TensorLayout::kNchw ? "nchw" : "nhwc";
+}
+
+auto color_order_name(fogrescue::core::ColorOrder order) -> char const*
+{
+    return order == fogrescue::core::ColorOrder::kRgb ? "rgb" : "bgr";
+}
+
+auto resize_name(fogrescue::core::ResizeMode mode) -> char const*
+{
+    return mode == fogrescue::core::ResizeMode::kNearest ? "nearest" : "bilinear";
+}
+
+auto task_name(fogrescue::core::ModelTask task) -> char const*
+{
+    return task == fogrescue::core::ModelTask::kClassification ? "classification" : "detection";
+}
+
+auto clamp_channel(double value) noexcept -> std::uint8_t
+{
+    if (!std::isfinite(value) || value <= 0.0) {
+        return 0U;
+    }
+    if (value >= 255.0) {
+        return 255U;
+    }
+    return static_cast<std::uint8_t>(std::lround(value));
+}
+
+auto elapsed_ms(std::chrono::steady_clock::time_point start,
+                std::chrono::steady_clock::time_point end) noexcept -> double
+{
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
+}  // namespace
+
+auto model_backend_name(ModelBackend backend) noexcept -> char const*
+{
+    switch (backend) {
+        case ModelBackend::kNone:
+            return "none";
+        case ModelBackend::kOnnx:
+            return "onnx";
+        case ModelBackend::kTflite:
+            return "tflite";
+    }
+    return "unknown";
+}
+
+ModelWorkspace::ModelWorkspace(ModelWorkspaceConfig config) : config_(std::move(config))
+{
+    if (config_.supplied_any_option) {
+        reload();
+    }
+}
+
+ModelWorkspace::~ModelWorkspace()
+{
+    clear_backend();
+}
+
+auto ModelWorkspace::config() const noexcept -> ModelWorkspaceConfig const&
+{
+    return config_;
+}
+
+auto ModelWorkspace::state() const noexcept -> ModelWorkspaceState const&
+{
+    return state_;
+}
+
+void ModelWorkspace::clear_backend()
+{
+    if (onnx_) {
+        onnx_->on_shutdown();
+        onnx_.reset();
+    }
+    if (tflite_) {
+        tflite_->on_shutdown();
+        tflite_.reset();
+    }
+}
+
+void ModelWorkspace::clear_results()
+{
+    state_.has_result = false;
+    state_.result_frame_id = 0;
+    state_.result_generation = 0;
+    state_.wall_ms = 0.0;
+    state_.texts.clear();
+    state_.detections.clear();
+    state_.has_probabilities = false;
+    state_.probabilities.clear();
+    state_.preview = ModelPreviewImage{};
+    state_.preview_note.clear();
+    state_.run_error.clear();
+}
+
+void ModelWorkspace::reload()
+{
+    clear_backend();
+    clear_results();
+    ++state_.reload_count;
+    state_.error_message.clear();
+    state_.has_profile = false;
+    state_.profile = fogrescue::core::ModelProfile{};
+    state_.tensor_info_lines.clear();
+    state_.runtime_version.clear();
+    state_.profile_file = config_.profile_path.filename().string();
+    state_.model_file = config_.model_path.filename().string();
+    state_.runtime_file = config_.runtime_library_path.filename().string();
+    state_.backend_name = model_backend_name(config_.backend);
+    state_.configured = config_.supplied_any_option;
+
+    if (!config_.supplied_any_option) {
+        state_.status = "not_configured";
+        return;
+    }
+
+    auto fail = [&](std::string message) {
+        state_.status = "error";
+        state_.error_message = std::move(message);
+        clear_backend();
+    };
+
+    if (config_.backend == ModelBackend::kNone) {
+        fail("model backend not specified (use --model-backend=onnx|tflite)");
+        return;
+    }
+    if (config_.profile_path.empty()) {
+        fail("missing --model-profile=<json>");
+        return;
+    }
+    if (config_.model_path.empty()) {
+        fail("missing --model-path=<model>");
+        return;
+    }
+    if (config_.runtime_library_path.empty()) {
+        fail(std::string("missing runtime library for ") + model_backend_name(config_.backend) +
+             " (use --ort-library/--litert-library or FOGRE_ORT_LIBRARY/FOGRE_LITERT_LIBRARY)");
+        return;
+    }
+
+    try {
+        state_.profile =
+            fogrescue::core::load_model_profile_from_file(config_.profile_path.string());
+        state_.has_profile = true;
+    } catch (std::exception const& error) {
+        fail(std::string("profile load error: ") + error.what());
+        return;
+    }
+
+    try {
+        if (config_.backend == ModelBackend::kOnnx) {
+            if (state_.profile.task != fogrescue::core::ModelTask::kClassification) {
+                fail("ONNX backend supports classification only; profile task '" +
+                     std::string(task_name(state_.profile.task)) + "' is unsupported");
+                return;
+            }
+            auto algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
+                state_.profile, config_.runtime_library_path, config_.model_path);
+            if (algorithm->on_init() != fogrescue::core::AlgorithmStatus::kOk) {
+                fail("ONNX algorithm initialization failed");
+                return;
+            }
+            state_.runtime_version = algorithm->runtime_version();
+            state_.tensor_info_lines.push_back("input: " + state_.profile.input_name + " " +
+                                               shape_to_string(state_.profile.input_shape) +
+                                               " float32");
+            state_.tensor_info_lines.push_back("output: " + state_.profile.output_name + " [1, " +
+                                               std::to_string(state_.profile.labels.size()) +
+                                               "] float32");
+            onnx_ = std::move(algorithm);
+        } else {
+            auto algorithm = std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
+                state_.profile, config_.runtime_library_path, config_.model_path);
+            if (algorithm->on_init() != fogrescue::core::AlgorithmStatus::kOk) {
+                fail("TFLite algorithm initialization failed");
+                return;
+            }
+            state_.runtime_version = "LiteRT (dynamic)";
+            auto const& model = algorithm->model();
+            for (std::size_t i = 0; i < model.input_count(); ++i) {
+                auto const& info = model.input_info(i);
+                state_.tensor_info_lines.push_back(
+                    "in[" + std::to_string(i) + "]: " + info.name + " " +
+                    shape_to_string(info.shape) + " " + dtype_name(info.dtype) +
+                    " quant=" + quantization_name(info.quantization.kind));
+            }
+            for (std::size_t i = 0; i < model.output_count(); ++i) {
+                auto const& info = model.output_info(i);
+                state_.tensor_info_lines.push_back(
+                    "out[" + std::to_string(i) + "]: " + info.name + " " +
+                    shape_to_string(info.shape) + " " + dtype_name(info.dtype) +
+                    " quant=" + quantization_name(info.quantization.kind));
+            }
+            tflite_ = std::move(algorithm);
+        }
+    } catch (std::exception const& error) {
+        fail(std::string("model load error: ") + error.what());
+        return;
+    }
+    state_.status = "ready";
+}
+
+auto ModelWorkspace::build_preview(fogrescue::core::Frame const& frame,
+                                   fogrescue::core::ModelProfile const& profile,
+                                   ModelPreviewImage& out) const -> std::string
+{
+    std::vector<float> tensor;
+    try {
+        tensor = fogrescue::core::preprocess_frame(frame, profile);
+    } catch (std::exception const& error) {
+        return std::string("preview unavailable: ") + error.what();
+    }
+    const int width = profile.input_width();
+    const int height = profile.input_height();
+    if (width <= 0 || height <= 0 || profile.input_channels() != 3) {
+        return "preview unavailable: unsupported input shape";
+    }
+    const std::size_t plane = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (tensor.size() != plane * 3U) {
+        return "preview unavailable: tensor size mismatch";
+    }
+    if (!(profile.normalize.scale > 0.0)) {
+        return "preview unavailable: non-invertible normalization";
+    }
+    ModelPreviewImage preview;
+    preview.width = width;
+    preview.height = height;
+    preview.rgb.assign(plane * 3U, 0U);
+    const bool bgr = profile.color_order == fogrescue::core::ColorOrder::kBgr;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t pixel =
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                static_cast<std::size_t>(x);
+            double model_channels[3] = {0.0, 0.0, 0.0};
+            for (int channel = 0; channel < 3; ++channel) {
+                const std::size_t index = profile.layout == fogrescue::core::TensorLayout::kNchw
+                                              ? static_cast<std::size_t>(channel) * plane + pixel
+                                              : pixel * 3U + static_cast<std::size_t>(channel);
+                const double value = static_cast<double>(tensor[index]);
+                const auto c = static_cast<std::size_t>(channel);
+                model_channels[c] =
+                    (value * profile.normalize.stddev[c] + profile.normalize.mean[c]) /
+                    profile.normalize.scale;
+            }
+            const double r = bgr ? model_channels[2] : model_channels[0];
+            const double g = model_channels[1];
+            const double b = bgr ? model_channels[0] : model_channels[2];
+            preview.rgb[pixel * 3U] = clamp_channel(r);
+            preview.rgb[pixel * 3U + 1U] = clamp_channel(g);
+            preview.rgb[pixel * 3U + 2U] = clamp_channel(b);
+        }
+    }
+    out = std::move(preview);
+    return {};
+}
+
+auto ModelWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
+{
+    clear_results();
+    if (state_.status != "ready") {
+        state_.run_error = "model is not ready (status=" + state_.status + ")";
+        return false;
+    }
+    fogrescue::core::IAlgorithm* algorithm =
+        onnx_ ? static_cast<fogrescue::core::IAlgorithm*>(onnx_.get())
+              : static_cast<fogrescue::core::IAlgorithm*>(tflite_.get());
+    if (algorithm == nullptr) {
+        state_.run_error = "no model backend loaded";
+        return false;
+    }
+    ++state_.attempt_count;
+
+    fogrescue::core::ObservationBundle bundle;
+    bundle.session_generation = frame.session_generation();
+    bundle.frame = frame;
+    fogrescue::core::AlgorithmResult result;
+    const auto started = std::chrono::steady_clock::now();
+    try {
+        result = algorithm->on_step(bundle, frame.capture_time_ns());
+    } catch (std::exception const& error) {
+        state_.run_error = std::string("inference exception: ") + error.what();
+        return false;
+    } catch (...) {
+        state_.run_error = "inference exception: unknown";
+        return false;
+    }
+    const auto finished = std::chrono::steady_clock::now();
+    state_.wall_ms = elapsed_ms(started, finished);
+    if (result.status != fogrescue::core::AlgorithmStatus::kOk) {
+        std::string message = "inference failed";
+        if (!result.debug.texts.empty()) {
+            message = result.debug.texts.back();
+        }
+        state_.run_error = message;
+        return false;
+    }
+
+    state_.has_result = true;
+    ++state_.success_count;
+    state_.result_frame_id = frame.frame_id();
+    state_.result_generation = frame.session_generation();
+    state_.texts = result.debug.texts;
+    state_.detections = result.debug.detections;
+
+    if (onnx_) {
+        const auto& details = onnx_->last_classification();
+        if (details.has_value() && details->probabilities.size() == state_.profile.labels.size()) {
+            state_.has_probabilities = true;
+            state_.probabilities.reserve(state_.profile.labels.size());
+            for (std::size_t i = 0; i < state_.profile.labels.size(); ++i) {
+                state_.probabilities.emplace_back(state_.profile.labels[i],
+                                                  details->probabilities[i]);
+            }
+            std::stable_sort(
+                state_.probabilities.begin(), state_.probabilities.end(),
+                [](auto const& left, auto const& right) { return left.second > right.second; });
+        }
+    }
+
+    if (state_.has_profile) {
+        state_.preview_note = build_preview(frame, state_.profile, state_.preview);
+    }
+    return true;
+}
+
+auto ModelWorkspace::is_result_stale(bool has_latest, std::uint64_t latest_frame_id,
+                                     std::uint64_t latest_generation) const noexcept -> bool
+{
+    if (!state_.has_result) {
+        return false;
+    }
+    if (!has_latest) {
+        return true;
+    }
+    return state_.result_frame_id != latest_frame_id ||
+           state_.result_generation != latest_generation;
+}
+
+auto ModelWorkspace::state_json(bool has_latest, std::uint64_t latest_frame_id,
+                                std::uint64_t latest_generation) const -> std::string
+{
+    Json root = Json::object();
+    root["configured"] = state_.configured;
+    root["status"] = state_.status;
+    root["error"] = state_.error_message;
+    root["run_error"] = state_.run_error;
+    root["backend"] = state_.backend_name;
+    root["profile_file"] = state_.profile_file;
+    root["model_file"] = state_.model_file;
+    root["runtime_file"] = state_.runtime_file;
+    root["runtime_version"] = state_.runtime_version;
+    root["has_profile"] = state_.has_profile;
+    root["profile_path_configured"] = !config_.profile_path.empty();
+    root["model_path_configured"] = !config_.model_path.empty();
+    root["runtime_path_configured"] = !config_.runtime_library_path.empty();
+    if (state_.has_profile) {
+        const auto& profile = state_.profile;
+        Json p = Json::object();
+        p["id"] = profile.id;
+        p["schema_version"] = profile.schema_version;
+        p["task"] = task_name(profile.task);
+        p["input_name"] = profile.input_name;
+        p["output_name"] = profile.output_name;
+        p["input_shape"] = profile.input_shape;
+        p["layout"] = layout_name(profile.layout);
+        p["color_order"] = color_order_name(profile.color_order);
+        p["resize"] = resize_name(profile.resize);
+        p["input_width"] = profile.input_width();
+        p["input_height"] = profile.input_height();
+        p["labels"] = profile.labels;
+        p["confidence_threshold"] = profile.confidence_threshold;
+        p["letterbox_enabled"] = profile.letterbox.enabled;
+        p["letterbox_pad_value"] = profile.letterbox.pad_value;
+        p["normalize_scale"] = profile.normalize.scale;
+        root["profile"] = std::move(p);
+    } else {
+        root["profile"] = nullptr;
+    }
+    root["tensor_info"] = state_.tensor_info_lines;
+    root["reload_count"] = state_.reload_count;
+    root["attempt_count"] = state_.attempt_count;
+    root["success_count"] = state_.success_count;
+    root["has_result"] = state_.has_result;
+    root["result_frame_id"] = state_.result_frame_id;
+    root["result_generation"] = state_.result_generation;
+    root["result_stale"] = is_result_stale(has_latest, latest_frame_id, latest_generation);
+    root["latest_has_observation"] = has_latest;
+    root["latest_frame_id"] = has_latest ? latest_frame_id : 0;
+    root["latest_generation"] = has_latest ? latest_generation : 0;
+    root["wall_ms"] = state_.wall_ms;
+    root["texts"] = state_.texts;
+    Json detections = Json::array();
+    for (auto const& detection : state_.detections) {
+        Json item = Json::object();
+        item["label"] = detection.label;
+        item["confidence"] = detection.confidence;
+        item["x_px"] = detection.x_px;
+        item["y_px"] = detection.y_px;
+        item["width_px"] = detection.width_px;
+        item["height_px"] = detection.height_px;
+        detections.push_back(std::move(item));
+    }
+    root["detections"] = std::move(detections);
+    root["has_probabilities"] = state_.has_probabilities;
+    Json probabilities = Json::array();
+    for (auto const& item : state_.probabilities) {
+        Json entry = Json::object();
+        entry["label"] = item.first;
+        entry["probability"] = item.second;
+        probabilities.push_back(std::move(entry));
+    }
+    root["probabilities"] = std::move(probabilities);
+    Json preview = Json::object();
+    preview["available"] =
+        state_.preview.width > 0 && state_.preview.height > 0 && !state_.preview.rgb.empty();
+    preview["width"] = state_.preview.width;
+    preview["height"] = state_.preview.height;
+    preview["note"] = state_.preview_note;
+    root["preview"] = std::move(preview);
+    return root.dump(2);
+}
+
+}  // namespace fogrescue::workbench_ui
