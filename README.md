@@ -12,6 +12,7 @@
 - 版本化场景 JSON 加载（schema v1 严格校验与双世界示例场景）、针孔相机投影、不可变观察帧与调试隔离、观察帧延迟/抖动交付管线；
 - 运行时闭环（`IAlgorithm` 生命周期、帧→观察延迟→算法→指令扰动→生效指令、reset/generation 过滤与异常隔离）；
 - 算法 C ABI v1 适配层（纯 C 头文件 `fogrescue_algorithm.h` + `CAlgorithmAdapter`，外部 C/C++ 算法仅通过观测视图/调试 sink/命令结构接入，不暴露场景真值）与跨平台动态库加载/暂停期热重载（`DynamicAlgorithm`）；
+- 首版 ONNX 模型推理切片（`OnnxModel` 动态加载 ONNX Runtime C API，对固定单输入/输出 float32 模型执行真实推理并拒绝坏文件；未配置运行库时推理测试标记 `Skipped`）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）。
 
 **尚未完成**：正式比赛视觉算法、稳定 C ABI 与外部算法加载/热重载、真实模型推理后端、完整雾区/拍屏相机光学模型、车辆运动学与真实运动闭环（A11/A12 暂为 BLOCKED/未标定）。
@@ -71,6 +72,8 @@ build/render-poc/poc/render_poc/fogrescue_closed_loop_demo.exe config/scenes/dem
 uv run --extra poc python tools/poc/verify_closed_loop.py build/render_poc/closed_loop
 ```
 
+ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `onnxruntime.dll` / Linux `libonnxruntime.so`），通过 `-DFOGRE_ORT_LIBRARY=<path>` 或环境变量 `FOGRE_ORT_LIBRARY` 提供；未提供时 `core.onnx_model` 标记为 `Skipped`。测试模型可由 `python tools/poc/generate_tiny_onnx_model.py tests/models/tiny_add.onnx` 生成。
+
 ## 持续集成（GitHub Actions）
 
 `.github/workflows/ci.yml` 在推送到 `main` 与拉取请求时运行：
@@ -99,8 +102,8 @@ FogRescueSimulator/
 ├── include/fogrescue/     # 公共头文件（c_api / core / algorithms）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 演示级真实像素视觉算法（独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件（17 项）
-├── third_party/           # vendored 依赖（nlohmann/json 3.11.3，MIT）
+├── tests/                 # CTest 测试套件（18 项；ONNX 推理项在无运行库时 Skipped）
+├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API 头文件，MIT）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
 └── config/                # 运行时配置与示例场景

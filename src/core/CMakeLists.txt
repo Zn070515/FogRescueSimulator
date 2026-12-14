@@ -6,6 +6,7 @@ add_library(fogrescue_core STATIC
     event_scheduler.cpp
     observation.cpp
     observation_pipeline.cpp
+    onnx_model.cpp
     ou_noise.cpp
     random.cpp
     runtime.cpp
