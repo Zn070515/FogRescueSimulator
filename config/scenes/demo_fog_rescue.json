@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "id": "demo_fog_rescue",
+  "status": "experimental_not_official",
+  "arena": {
+    "width_m": 3.2,
+    "height_m": 2.4
+  },
+  "entities": [
+    {
+      "id": "road_main",
+      "layer": "physical",
+      "kind": "road",
+      "shape": "box",
+      "position_m": [1.6, 1.2, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [2.8, 1.2, 0.02],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "road"
+    },
+    {
+      "id": "boundary_left",
+      "layer": "physical",
+      "kind": "boundary",
+      "shape": "box",
+      "position_m": [1.6, 1.8, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [2.8, 0.05, 0.03],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "boundary"
+    },
+    {
+      "id": "boundary_right",
+      "layer": "physical",
+      "kind": "boundary",
+      "shape": "box",
+      "position_m": [1.6, 0.6, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [2.8, 0.05, 0.03],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "boundary"
+    },
+    {
+      "id": "qr_sign_1",
+      "layer": "physical",
+      "kind": "qr_marker",
+      "shape": "box",
+      "position_m": [2.0, 1.1, 0.25],
+      "yaw_rad": 0.0,
+      "extent_m": [0.04, 0.45, 0.45],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "ES1-142-B-P4"
+    },
+    {
+      "id": "obstacle_barrel_1",
+      "layer": "physical",
+      "kind": "real_obstacle",
+      "shape": "cylinder",
+      "position_m": [2.35, 1.55, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [0.4, 0.4, 0.5],
+      "collidable": true,
+      "visible": true,
+      "observation_visible": true,
+      "label": "barrel"
+    },
+    {
+      "id": "pedestrian_1",
+      "layer": "virtual",
+      "kind": "virtual_entity",
+      "shape": "box",
+      "position_m": [1.35, 0.85, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [0.25, 0.25, 0.6],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "pedestrian"
+    },
+    {
+      "id": "fog_zone_1",
+      "layer": "virtual",
+      "kind": "fog_zone",
+      "shape": "zone",
+      "position_m": [2.0, 1.2, 0.0],
+      "yaw_rad": 0.0,
+      "extent_m": [1.0, 1.4, 0.9],
+      "collidable": false,
+      "visible": true,
+      "observation_visible": true,
+      "label": "fog_zone"
+    }
+  ]
+}

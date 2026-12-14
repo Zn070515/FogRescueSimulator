@@ -1,14 +1,23 @@
-// W2 render-selection PoC: hidden-window raylib/OpenGL offscreen rendering,
-// fixed-resolution multi-view readback, and projection cross-check.
+// W2 render-selection PoC: loads a scene JSON through core::scene, renders it
+// offscreen with a hidden raylib/OpenGL window into fixed 720x540 targets,
+// reads back frames, builds immutable core::observation::Frame objects, and
+// cross-checks a projected marker against core::camera::PinholeCamera.
 //
-// Usage: fogrescue_render_poc <qr_png> <out_dir> <window_w> <window_h>
+// Usage: fogrescue_render_poc <scene_json> <qr_png> <out_dir> <window_w> <window_h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "fogrescue/core/camera.hpp"
+#include "fogrescue/core/observation.hpp"
+#include "fogrescue/core/scene.hpp"
 #include "raylib.h"
 #include "raymath.h"
 
@@ -16,22 +25,33 @@ namespace {
 
 using fogrescue::core::CameraIntrinsics;
 using fogrescue::core::CameraPose;
+using fogrescue::core::EntityDefinition;
+using fogrescue::core::EntityKind;
+using fogrescue::core::EntityShape;
+using fogrescue::core::Frame;
+using fogrescue::core::load_scene_from_file;
+using fogrescue::core::ObservationSource;
 using fogrescue::core::PinholeCamera;
+using fogrescue::core::PixelFormat;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::SceneLoadError;
 using fogrescue::core::Vec3;
+using fogrescue::core::WorldLayer;
 
 constexpr int kOutputWidth = 720;
 constexpr int kOutputHeight = 540;
 constexpr float kFovYDeg = 60.0f;
 
-const Vec3 kMarkerWorld{2.5, -0.3, 0.45};
+// Extra debug marker not part of the scene JSON (projection cross-check only).
+const Vec3 kMarkerWorld{1.7, 0.4, 0.3};
 constexpr float kMarkerRadius = 0.07f;
 
-const Vec3 kFrontPos{0.3, 0.0, 0.9};
-const Vec3 kFrontTarget{4.0, 0.0, 0.35};
-const Vec3 kSidePos{1.0, 2.6, 2.2};
-const Vec3 kSideTarget{4.0, 0.0, 0.2};
+const Vec3 kFrontPos{0.15, 1.2, 0.85};
+const Vec3 kFrontTarget{2.0, 1.2, 0.42};
+const Vec3 kSidePos{0.2, 1.2, 2.4};
+const Vec3 kSideTarget{1.9, 1.2, 0.2};
 
-// World (X/Y ground, Z up) -> raylib (X right/Y up/Z) with matching handedness.
+// World (X/Y ground, Z up) -> raylib (X/Y up/Z) with matching handedness.
 Vector3 to_render(Vec3 world)
 {
     return Vector3{static_cast<float>(world.x), static_cast<float>(world.z),
@@ -49,28 +69,68 @@ Camera3D make_raylib_camera(Vec3 position, Vec3 target)
     return cam;
 }
 
-void draw_scene(Model& sign_model)
+Color color_for(EntityKind kind)
 {
-    const Color kRoad{245, 245, 245, 255};
-    const Color kBoundary{245, 210, 40, 255};
+    switch (kind) {
+        case EntityKind::kRoad:
+            return Color{245, 245, 245, 255};
+        case EntityKind::kBoundary:
+            return Color{245, 210, 40, 255};
+        case EntityKind::kRealObstacle:
+            return DARKGRAY;
+        case EntityKind::kVirtualEntity:
+            return RED;
+        case EntityKind::kSign:
+            return Color{40, 180, 90, 255};
+        case EntityKind::kFogZone:
+            return Color{220, 230, 240, 70};
+        case EntityKind::kQrMarker:
+            return WHITE;
+    }
+    return WHITE;
+}
 
-    // Road: world X in [0.5, 8.0], Y in [-0.65, 0.65], Z ~ 0.
-    DrawCube(to_render(Vec3{4.25, 0.0, 0.01}), 7.5f, 0.02f, 1.3f, kRoad);
-    DrawCube(to_render(Vec3{4.25, 0.65, 0.02}), 7.5f, 0.03f, 0.05f, kBoundary);
-    DrawCube(to_render(Vec3{4.25, -0.65, 0.02}), 7.5f, 0.03f, 0.05f, kBoundary);
+void draw_entity(EntityDefinition const& entity, Model& sign_model)
+{
+    if (!entity.visible) {
+        return;
+    }
+    const Color color = color_for(entity.kind);
+    const Vec3& position = entity.placement.position_m;
 
-    // Real physical obstacle (cylinder) and virtual entity (floating red cube).
-    DrawCylinder(to_render(Vec3{4.3, 0.35, 0.02}), 0.25f, 0.25f, 0.55f, 24, DARKGRAY);
-    DrawCube(to_render(Vec3{5.2, -0.3, 0.35}), 0.3f, 0.3f, 0.3f, RED);
+    if (entity.kind == EntityKind::kQrMarker) {
+        const Vec3 center{position.x, position.y, position.z + entity.extent_z_m * 0.5};
+        const Vector3 pos = to_render(center);
+        sign_model.transform =
+            MatrixMultiply(MatrixRotateZ(90.0f * DEG2RAD), MatrixTranslate(pos.x, pos.y, pos.z));
+        DrawModel(sign_model, Vector3{0.0f, 0.0f, 0.0f}, 1.0f, WHITE);
+        return;
+    }
 
-    // QR sign: vertical plane facing -X (toward the front camera).
-    const Vec3 sign_center{3.4, 0.05, 0.55};
-    const Vector3 sign_pos = to_render(sign_center);
-    sign_model.transform = MatrixMultiply(MatrixRotateZ(90.0f * DEG2RAD),
-                                          MatrixTranslate(sign_pos.x, sign_pos.y, sign_pos.z));
-    DrawModel(sign_model, Vector3{0.0f, 0.0f, 0.0f}, 1.0f, WHITE);
+    if (entity.shape == EntityShape::kCylinder) {
+        const float radius = static_cast<float>(entity.extent_x_m * 0.5);
+        DrawCylinder(to_render(position), radius, radius, static_cast<float>(entity.extent_z_m), 24,
+                     color);
+        return;
+    }
 
-    // Magenta marker at a known world point for projection error measurement.
+    const Vec3 center{position.x, position.y, position.z + entity.extent_z_m * 0.5};
+    const Vector3 pos = to_render(center);
+    const auto sx = static_cast<float>(entity.extent_x_m);
+    const auto sy = static_cast<float>(entity.extent_z_m);
+    const auto sz = static_cast<float>(entity.extent_y_m);
+    if (entity.kind == EntityKind::kFogZone) {
+        DrawCubeWires(pos, sx, sy, sz, Color{230, 240, 250, 255});
+        return;
+    }
+    DrawCube(pos, sx, sy, sz, color);
+}
+
+void draw_scene(SceneDefinition const& scene, Model& sign_model)
+{
+    for (auto const& entity : scene.entities) {
+        draw_entity(entity, sign_model);
+    }
     DrawSphere(to_render(kMarkerWorld), kMarkerRadius, MAGENTA);
 }
 
@@ -84,10 +144,14 @@ struct RenderStats
     int marker_pixels = 0;
     double centroid_u = -1.0;
     double centroid_v = -1.0;
+    std::uint64_t frame_id = 0;
+    std::size_t frame_bytes = 0;
+    std::uint64_t frame_checksum = 0;
 };
 
-RenderStats render_view(RenderTexture2D target, Camera3D cam, Model& sign_model,
-                        std::filesystem::path const& out_path)
+RenderStats render_view(RenderTexture2D target, Camera3D cam, SceneDefinition const& scene,
+                        Model& sign_model, std::filesystem::path const& out_path,
+                        std::uint64_t frame_id)
 {
     RenderStats stats;
     stats.path = out_path.string();
@@ -96,7 +160,7 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, Model& sign_model,
     BeginTextureMode(target);
     ClearBackground(Color{25, 80, 190, 255});
     BeginMode3D(cam);
-    draw_scene(sign_model);
+    draw_scene(scene, sign_model);
     EndMode3D();
     EndTextureMode();
 
@@ -107,11 +171,17 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, Model& sign_model,
     stats.height = image.height;
     stats.format = static_cast<int>(image.format);
 
+    std::vector<std::uint8_t> rgb;
+    rgb.reserve(static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
+                3U);
     double sum_u = 0.0;
     double sum_v = 0.0;
     for (int y = 0; y < image.height; ++y) {
         for (int x = 0; x < image.width; ++x) {
             const Color c = GetImageColor(image, x, y);
+            rgb.push_back(c.r);
+            rgb.push_back(c.g);
+            rgb.push_back(c.b);
             if (c.r > 180 && c.b > 180 && c.g < 90) {
                 sum_u += static_cast<double>(x);
                 sum_v += static_cast<double>(y);
@@ -124,6 +194,17 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, Model& sign_model,
         stats.centroid_v = sum_v / stats.marker_pixels;
     }
 
+    const Frame frame(1, frame_id, 1, 0, 0, ObservationSource::kVirtualCamera, image.width,
+                      image.height, PixelFormat::kRgb8, std::move(rgb));
+    stats.frame_id = frame.frame_id();
+    stats.frame_bytes = frame.byte_size();
+    std::uint64_t checksum = 14695981039346656037ULL;
+    for (std::size_t i = 0; i < frame.byte_size(); ++i) {
+        checksum ^= static_cast<std::uint64_t>(frame.data()[i]);
+        checksum *= 1099511628211ULL;
+    }
+    stats.frame_checksum = checksum;
+
     ExportImage(image, out_path.string().c_str());
     UnloadImage(image);
     const auto finished = std::chrono::steady_clock::now();
@@ -135,19 +216,29 @@ RenderStats render_view(RenderTexture2D target, Camera3D cam, Model& sign_model,
 
 int main(int argc, char** argv)
 {
-    if (argc < 5) {
-        std::fprintf(stderr, "usage: %s <qr_png> <out_dir> <window_w> <window_h>\n", argv[0]);
+    if (argc < 6) {
+        std::fprintf(stderr, "usage: %s <scene_json> <qr_png> <out_dir> <window_w> <window_h>\n",
+                     argv[0]);
         return 2;
     }
-    const std::filesystem::path qr_path = argv[1];
-    const std::filesystem::path out_dir = argv[2];
-    const int window_w = std::atoi(argv[3]);
-    const int window_h = std::atoi(argv[4]);
+    const std::filesystem::path scene_path = argv[1];
+    const std::filesystem::path qr_path = argv[2];
+    const std::filesystem::path out_dir = argv[3];
+    const int window_w = std::atoi(argv[4]);
+    const int window_h = std::atoi(argv[5]);
     if (window_w <= 0 || window_h <= 0) {
         std::fprintf(stderr, "invalid window size\n");
         return 2;
     }
     std::filesystem::create_directories(out_dir);
+
+    SceneDefinition scene;
+    try {
+        scene = load_scene_from_file(scene_path.string());
+    } catch (SceneLoadError const& error) {
+        std::fprintf(stderr, "scene load error: %s\n", error.what());
+        return 1;
+    }
 
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
@@ -166,7 +257,14 @@ int main(int argc, char** argv)
     UnloadImage(qr_image);
     SetTextureFilter(qr_texture, TEXTURE_FILTER_POINT);
 
-    Mesh plane = GenMeshPlane(0.55f, 0.55f, 1, 1);
+    float qr_size = 0.45f;
+    for (auto const& entity : scene.entities) {
+        if (entity.kind == EntityKind::kQrMarker) {
+            qr_size = static_cast<float>(std::max(entity.extent_y_m, entity.extent_z_m));
+            break;
+        }
+    }
+    Mesh plane = GenMeshPlane(qr_size, qr_size, 1, 1);
     Model sign_model = LoadModelFromMesh(plane);
     sign_model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = qr_texture;
 
@@ -174,10 +272,11 @@ int main(int argc, char** argv)
 
     const Camera3D front_cam = make_raylib_camera(kFrontPos, kFrontTarget);
     const Camera3D side_cam = make_raylib_camera(kSidePos, kSideTarget);
-    const RenderStats front = render_view(target, front_cam, sign_model, out_dir / "front.png");
-    const RenderStats side = render_view(target, side_cam, sign_model, out_dir / "side.png");
+    const RenderStats front =
+        render_view(target, front_cam, scene, sign_model, out_dir / "front.png", 1);
+    const RenderStats side =
+        render_view(target, side_cam, scene, sign_model, out_dir / "side.png", 2);
 
-    // Analytic projection check against the core PinholeCamera.
     const CameraIntrinsics intrinsics =
         CameraIntrinsics::from_fov(kOutputWidth, kOutputHeight, kFovYDeg);
     const PinholeCamera analytic(intrinsics,
@@ -187,15 +286,27 @@ int main(int argc, char** argv)
                                                                  front.centroid_v - expected.v_px)
                                                     : -1.0;
 
-    std::printf("window=%dx%d output=%dx%d window_hidden=1\n", window_w, window_h, front.width,
-                front.height);
+    std::printf(
+        "scene id=%s entities=%zu physical=%zu virtual=%zu window=%dx%d output=%dx%d "
+        "window_hidden=1\n",
+        scene.id.c_str(), scene.entities.size(),
+        scene.entities_in_layer(WorldLayer::kPhysical).size(),
+        scene.entities_in_layer(WorldLayer::kVirtual).size(), window_w, window_h, front.width,
+        front.height);
     std::printf(
         "front path=%s format=%d marker_pixels=%d centroid=(%.2f,%.2f) "
-        "expected=(%.2f,%.2f) error_px=%.2f render_ms=%.2f\n",
+        "expected=(%.2f,%.2f) error_px=%.2f render_ms=%.2f frame_id=%llu "
+        "frame_bytes=%zu frame_checksum=%016llx\n",
         front.path.c_str(), front.format, front.marker_pixels, front.centroid_u, front.centroid_v,
-        expected.u_px, expected.v_px, error_px, front.render_ms);
-    std::printf("side path=%s format=%d render_ms=%.2f\n", side.path.c_str(), side.format,
-                side.render_ms);
+        expected.u_px, expected.v_px, error_px, front.render_ms,
+        static_cast<unsigned long long>(front.frame_id), front.frame_bytes,
+        static_cast<unsigned long long>(front.frame_checksum));
+    std::printf(
+        "side path=%s format=%d render_ms=%.2f frame_id=%llu frame_bytes=%zu "
+        "frame_checksum=%016llx\n",
+        side.path.c_str(), side.format, side.render_ms,
+        static_cast<unsigned long long>(side.frame_id), side.frame_bytes,
+        static_cast<unsigned long long>(side.frame_checksum));
     std::fflush(stdout);
 
     UnloadRenderTexture(target);

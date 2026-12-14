@@ -16,6 +16,7 @@ struct SessionConfig
     DurationNs physics_step_ns = kDefaultPhysicsStepNs;
     std::uint64_t master_seed = 0;
     std::size_t max_events_per_instant = 1024;
+    std::shared_ptr<const SceneDefinition> scene;
 };
 
 /// Owns the simulation clock, event scheduler, named RNG registry and

@@ -3,8 +3,9 @@
 面向第二十二届全国大学生智能汽车竞赛「雾镜驰援（龙芯）/ 雾境驰援」组的高保真虚实融合智能驾驶仿真平台。以世界状态、因果关系、观测与扰动真实性为核心，支持真实比赛代码接入、闭环验证与可重复实验。
 
 > **当前阶段：W2 进行中（2026-12-14）。** W1 仿真核心（时钟/事件/延迟/随机流/OU与共享源噪声/指令扰动通道/会话复位）已完成；
-> W2 已新增针孔相机投影、不可变观察帧/调试隔离类型，并完成 raylib/OpenGL 离屏渲染 PoC（多视角、读回、真实 QR 解码、投影误差 0.64 px）；
-> **场景加载、双世界完整实体、观测管线接线、算法运行时与车辆模型尚未完成**。
+> W2 已新增版本化场景 JSON 加载（schema v1 严格校验 + 示例双世界场景）、针孔相机投影、不可变观察帧/调试隔离类型，
+> 以及场景驱动的 raylib/OpenGL 离屏渲染 PoC（多视角读回、构造 RGB8 Frame、真实 QR 解码、投影误差 0.45 px）；
+> **观测管线接线、算法运行时、完整雾效/拍屏模型与车辆模型尚未完成**。
 > 需求基线来自 kickoff R1 包（公开脱敏版，见 [`docs/README.md`](docs/README.md) 与 [`MANIFEST.json`](MANIFEST.json)；脱敏说明见 [ADR-002](docs/adr/002-public-release-sanitization.md)）。
 
 ## 快速开始（Windows / MSVC）
@@ -62,12 +63,13 @@ FogRescueSimulator/
 │   └── reports/           # 工具链探测与构建验证记录
 ├── spec/                  # 机器可读需求索引与样例配置草案（未标定）
 ├── references/            # 原始研究资料（内部材料，已在 .gitignore 排除敏感/大文件）
-├── include/fogrescue/     # 公共头文件（core: time / event_scheduler / delay_queue / random / ou_noise / command_channel / camera / observation / world / session）
-├── src/core/              # W1/W2 核心实现（时钟、事件、延迟、随机流、相关噪声、指令通道、相机投影、观察帧、会话快照）
-├── tests/                 # CTest 测试（smoke + core.time / event_scheduler / delay_queue / random / session / ou_noise / command_channel / camera / observation）
+├── include/fogrescue/     # 公共头文件（core: time / event_scheduler / delay_queue / random / ou_noise / command_channel / camera / observation / scene / world / session）
+├── src/core/              # W1/W2 核心实现（时钟、事件、延迟、随机流、相关噪声、指令通道、相机投影、观察帧、场景加载、会话快照）
+├── tests/                 # CTest 测试（smoke + core.time / event_scheduler / delay_queue / random / session / ou_noise / command_channel / camera / observation / scene）
+├── third_party/           # vendored 第三方依赖（nlohmann/json 3.11.3 + MIT license）
 ├── tools/                 # build.ps1 / build-wsl.ps1 / probe_toolchain.ps1 / verify_baseline.py / poc/ 资源与验证脚本
 ├── poc/                   # 可选渲染 PoC（raylib 5.5，-DFOGRE_BUILD_RENDER_POC=ON，默认关闭）
-└── config/                # 后续运行时配置文件目录（当前仅说明）
+└── config/                # 运行时配置；config/scenes/ 示例场景（未标定实验场景）
 ```
 
 规划模块依赖（见 `docs/07_STACK_AND_ADR.md`）：

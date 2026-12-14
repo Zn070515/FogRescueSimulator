@@ -8,6 +8,7 @@ SimulationSession::SimulationSession(SessionConfig config)
     : config_(config), clock_(config.physics_step_ns), rng_(config.master_seed, 1)
 {
     state_.simulation_time_ns = clock_.now_ns();
+    state_.scene = config_.scene;
     state_.revision = 0;
     state_.session_generation = generation_;
     state_.competition.session_generation = generation_;
@@ -106,6 +107,7 @@ auto SimulationSession::reset(TimeNs start_ns) -> std::uint64_t
     rng_.reset();
     revision_ = 0;
     state_ = WorldState{};
+    state_.scene = config_.scene;
     state_.simulation_time_ns = start_ns;
     state_.revision = 0;
     state_.session_generation = generation_;

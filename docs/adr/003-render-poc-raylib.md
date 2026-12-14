@@ -42,3 +42,8 @@
 
 - 若 W2 继续采用 raylib/OpenGL：补充观测帧从渲染读回到 `core/observation::Frame` 的适配、双世界场景加载与遮挡/雾区实验配置，并记录 Linux/WSL 渲染验证或明确其阻塞。
 - 若后续工作台/物理/推理 PoC 证明其他方案更合适，另立 ADR 取代本 ADR 中渲染路径部分。
+
+## 后续更新
+
+- 2026-12-14：PoC 已改为通过 `load_scene_from_file` 读取 `config/scenes/demo_fog_rescue.json`（ADR-004）驱动场景，并在读回后构造 `core::observation::Frame`（RGB8，720×540）；更新后的实测数据见 `docs/reports/2026-12-14-w2-camera-observation-render-poc.md`（投影误差 0.45 px，其余结论不变）。
+

@@ -16,3 +16,4 @@
 | [001](001-python-and-linux-dev.md) | Python 工具链与 Linux（WSL）构建基线 | Accepted | 2026-12-14 | 根目录 uv `.venv`；Linux 预设与 `tools/build-wsl.ps1`（Ubuntu-24.04 / GCC 13.3） |
 | [002](002-public-release-sanitization.md) | 公开仓库脱敏与基线重建 | Accepted | 2026-12-14 | 删除内部资料与存档、姓名改角色，MANIFEST 重建为 15 个公开文件，清理初始提交历史 |
 | [003](003-render-poc-raylib.md) | 渲染选型 PoC（raylib/OpenGL）与 W2 初始渲染路径 | Accepted | 2026-12-14 | raylib 5.5 隐藏窗口离屏渲染 PoC：多视角/读回/QR 真实解码/投影误差/窗口无关性；仅 W2 初始渲染路径 |
+| [004](004-scene-json-and-nlohmann.md) | 版本化场景 JSON 与 vendored nlohmann/json 3.11.3 | Accepted | 2026-12-14 | 场景 schema v1 严格校验、SceneDefinition 绑定世界快照、示例场景、渲染 PoC 消费场景并构造观察帧 |

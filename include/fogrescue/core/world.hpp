@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/time.hpp"
 
 namespace fogrescue::core {
@@ -40,6 +41,7 @@ struct WorldState
     TimeNs simulation_time_ns = 0;
     std::uint64_t revision = 0;
     std::uint64_t session_generation = 0;
+    std::shared_ptr<const SceneDefinition> scene;
     PhysicalState physical{};
     VirtualState virtual_world{};
     CompetitionState competition{};
