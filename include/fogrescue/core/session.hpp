@@ -51,6 +51,10 @@ class SimulationSession
     /// Latest committed immutable world snapshot (never null).
     auto current_snapshot() const noexcept -> WorldSnapshot;
 
+    /// Commits a vehicle/projected pose into the authoritative physical state and
+    /// publishes a new immutable snapshot (used by runtime vehicle adapters).
+    void set_vehicle_pose(Pose2D pose);
+
     /// Rejects results/commands produced in a previous session generation.
     auto accepts_generation(std::uint64_t generation) const noexcept -> bool;
 

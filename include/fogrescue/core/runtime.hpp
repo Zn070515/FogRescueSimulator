@@ -12,6 +12,7 @@
 #include "fogrescue/core/observation_pipeline.hpp"
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/session.hpp"
+#include "fogrescue/core/vehicle.hpp"
 #include "fogrescue/core/world.hpp"
 
 namespace fogrescue::core {
@@ -76,6 +77,10 @@ struct RuntimeConfig
     ObservationPipelineConfig observation{};
     CommandChannelConfig command{};
     AlgorithmExecutionMode algorithm_mode = AlgorithmExecutionMode::kDeterministicSynchronous;
+    /// Optional vehicle/pose adapter. Must outlive the runtime; nullptr keeps the
+    /// default origin pose unchanged. TestPoseProvider/TestVehicleStub report
+    /// is_calibrated() == false and must not be treated as real vehicle dynamics.
+    IVehicleModel* vehicle = nullptr;
 };
 
 /// Wires the fixed-step session clock, observation delivery pipeline,
@@ -104,6 +109,11 @@ class SimulationRuntime
     void pause() noexcept;
     void resume() noexcept;
     auto current_snapshot() const noexcept -> WorldSnapshot;
+
+    /// Optional vehicle adapter accessors (W6 boundary; test stubs are uncalibrated).
+    auto vehicle_model() const noexcept -> IVehicleModel const*;
+    auto vehicle_calibrated() const noexcept -> bool;
+    auto active_vehicle_command() const noexcept -> std::optional<AppliedCommand> const&;
 
     auto is_healthy() const noexcept -> bool;
     auto error_count() const noexcept -> std::size_t;
@@ -157,6 +167,8 @@ class SimulationRuntime
 
     RuntimeConfig config_;
     IAlgorithm* algorithm_ = nullptr;
+    IVehicleModel* vehicle_ = nullptr;
+    std::optional<AppliedCommand> active_vehicle_command_;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;

@@ -117,6 +117,17 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     metadata["determinism"] =
         "fixed-seed synchronous simulation is deterministic in simulation time; "
         "wall-clock durations and asynchronous worker scheduling are non-deterministic";
+    Json vehicle = Json::object();
+    if (config.runtime.vehicle != nullptr) {
+        vehicle["model_id"] = std::string(config.runtime.vehicle->model_id());
+        vehicle["calibration_status"] = std::string(config.runtime.vehicle->calibration_status());
+        vehicle["calibrated"] = config.runtime.vehicle->is_calibrated();
+    } else {
+        vehicle["model_id"] = "";
+        vehicle["calibration_status"] = "NO_VEHICLE_MODEL";
+        vehicle["calibrated"] = true;
+    }
+    metadata["vehicle"] = std::move(vehicle);
     return metadata.dump();
 }
 
@@ -313,6 +324,11 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     if (!timings.empty()) {
         telemetry.last_algorithm_wall_duration_ns = timings.back().wall_duration_ns;
         telemetry.last_algorithm_application_time_ns = timings.back().application_time_ns;
+    }
+    if (auto const* vehicle = runtime_.vehicle_model(); vehicle != nullptr) {
+        telemetry.vehicle_model_id = std::string(vehicle->model_id());
+        telemetry.vehicle_calibration_status = std::string(vehicle->calibration_status());
+        telemetry.vehicle_calibrated = vehicle->is_calibrated();
     }
     return telemetry;
 }

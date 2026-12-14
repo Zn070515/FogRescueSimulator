@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-项目处于 **W1–W3 早期实现阶段**，已具备可运行、可测试的核心垂直切片：
+项目处于 **W1–W5 核心垂直切片与 W4/W6 边界/W7 实验切片阶段**，已具备可运行、可测试的核心功能：
 
 - 仿真时钟、事件调度、延迟队列、命名随机流、高斯/OU 相关噪声、共享源协方差、指令扰动通道与会话快照/复位；
 - 版本化场景 JSON 加载（schema v1 严格校验与双世界示例场景）、针孔相机投影、不可变观察帧与调试隔离、观察帧延迟/抖动交付管线；
@@ -16,9 +16,10 @@
 - 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API；任意合法模型文件不因输入输出数量、形状（含动态维度）、数据类型或量化种类被拒绝，暴露多 IO 张量元数据，支持 `resize_input` 动态形状解析与多 IO 原始字节推理；已用仓库内动态多 IO 夹具与本地 160×160 INT8 5 类 YOLOv3 模型对照验证；无运行库时测试标记 `Skipped`）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）；
 - W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界实验日志 JSON/CSV 导出、严格加载与顺序重放、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
-- W5 检测模型切片（`ModelProfile` schema v2 支持 letterbox 与 `yolo_grid` 检测 Profile、YOLO 网格解码/逐类 NMS、`TfliteModelAlgorithm` 支持 float32/int8/uint8 量化转换与真实 TFLite 推理，分类/检测结果绑定源帧 `DebugOutput`；`config/models/yolo_grid_detection.example.json` 示例）。
+- W5 检测模型切片（`ModelProfile` schema v2 支持 letterbox 与 `yolo_grid` 检测 Profile、YOLO 网格解码/逐类 NMS、`TfliteModelAlgorithm` 支持 float32/int8/uint8 量化转换与真实 TFLite 推理，分类/检测结果绑定源帧 `DebugOutput`；`config/models/yolo_grid_detection.example.json` 示例）；
+- W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；版本化实验任务规则引擎 `MissionEngine` 支持进入/离开/停留/超时事件，示例 `config/missions/demo_fog_rescue_experimental.json`）。
 
-**尚未完成**：正式比赛视觉算法、稳定 C ABI 与外部算法加载/热重载、真实模型推理后端、完整雾区/拍屏相机光学模型、车辆运动学与真实运动闭环（A11/A12 暂为 BLOCKED/未标定）。
+**尚未完成**：图形化工作台/模型工作区界面、正式比赛视觉算法与完整雾区/拍屏相机光学模型、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -50,6 +51,15 @@ pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-release -Clean
 cmake --preset linux-gcc-debug
 cmake --build --preset linux-gcc-debug
 ctest --preset linux-gcc-debug
+```
+
+### 无头工作台演示（W4）
+
+默认构建会生成无头工作台演示程序（使用确定性合成测试帧，非世界渲染器替代）：
+
+```powershell
+build/windows-msvc-debug/poc/workbench_demo/fogrescue_workbench_demo.exe config/scenes/demo_fog_rescue.json build/workbench_demo_out
+# 输出 build/workbench_demo_out/experiment.json 与 experiment.csv
 ```
 
 ### Python 工具环境（uv）
@@ -127,11 +137,11 @@ FogRescueSimulator/
 ├── include/fogrescue/     # 公共头文件（c_api / core / algorithms）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 算法实现（DemoVisionAlgorithm、OnnxModelAlgorithm；独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件（25 项；ONNX/LiteRT 运行库相关推理项在无运行库时 Skipped）
+├── tests/                 # CTest 测试套件（27 项；ONNX/LiteRT 运行库相关推理项在无运行库时 Skipped）
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API、LiteRT C API 头文件）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
-└── config/                # 运行时配置（示例场景 config/scenes、模型 Profile config/models）
+└── config/                # 运行时配置（示例场景 config/scenes、模型 Profile config/models、实验任务规则 config/missions）
 ```
 
 ## 文档入口

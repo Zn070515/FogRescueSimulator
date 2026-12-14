@@ -94,6 +94,14 @@ auto SimulationSession::current_snapshot() const noexcept -> WorldSnapshot
     return snapshot_;
 }
 
+void SimulationSession::set_vehicle_pose(Pose2D pose)
+{
+    state_.physical.vehicle_pose = pose;
+    ++revision_;
+    state_.revision = revision_;
+    publish_snapshot();
+}
+
 auto SimulationSession::accepts_generation(std::uint64_t generation) const noexcept -> bool
 {
     return generation == generation_;

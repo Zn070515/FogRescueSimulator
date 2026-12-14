@@ -1,0 +1,291 @@
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+#include "fogrescue/core/mission.hpp"
+#include "fogrescue/core/scene.hpp"
+
+using fogrescue::core::load_mission_from_file;
+using fogrescue::core::load_mission_from_json;
+using fogrescue::core::load_scene_from_file;
+using fogrescue::core::MissionDefinition;
+using fogrescue::core::MissionEngine;
+using fogrescue::core::MissionError;
+using fogrescue::core::MissionEvent;
+using fogrescue::core::MissionRule;
+using fogrescue::core::MissionRuleType;
+using fogrescue::core::Pose2D;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::TimeNs;
+
+namespace {
+
+template <typename Fn>
+bool throws_mission_error(Fn&& fn)
+{
+    try {
+        fn();
+        return false;
+    } catch (MissionError const&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void test_shipped_mission_engine(SceneDefinition const& scene)
+{
+    const MissionDefinition definition = load_mission_from_file(
+        std::string(FOGRE_SOURCE_DIR) + "/config/missions/demo_fog_rescue_experimental.json",
+        &scene);
+    FOGRE_CHECK(definition.schema_version == 1);
+    FOGRE_CHECK(definition.id == "demo_fog_rescue_experimental");
+    FOGRE_CHECK(definition.status == "experimental_not_official");
+    FOGRE_CHECK(definition.rules.size() == 4);
+
+    MissionEngine engine(scene, definition);
+    FOGRE_CHECK(engine.definition().rules.size() == 4);
+
+    const Pose2D outside{0.0, 0.0, 0.0};
+    const Pose2D inside{2.0, 1.2, 0.0};
+    FOGRE_CHECK(engine.update(0, outside).empty());
+    FOGRE_CHECK(engine.events().empty());
+
+    auto emitted = engine.update(100'000'000, inside);
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].rule_id == "enter_fog_zone");
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kEnterZone);
+        FOGRE_CHECK(emitted[0].event_label == "entered_fog_zone");
+        FOGRE_CHECK(emitted[0].zone_entity_id == "fog_zone_1");
+        FOGRE_CHECK(emitted[0].time_ns == 100'000'000);
+    }
+
+    FOGRE_CHECK(engine.update(200'000'000, inside).empty());
+    emitted = engine.update(600'000'000, inside);  // 500 ms after entering
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].rule_id == "stay_fog_zone_500ms");
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kStayInZone);
+    }
+    FOGRE_CHECK(engine.update(700'000'000, inside).empty());
+
+    emitted = engine.update(800'000'000, outside);
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].rule_id == "exit_fog_zone");
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kExitZone);
+    }
+
+    // Non-repeating rules stay quiet on re-entry.
+    FOGRE_CHECK(engine.update(900'000'000, inside).empty());
+    FOGRE_CHECK(engine.update(1'500'000'000, inside).empty());
+    FOGRE_CHECK(engine.update(1'600'000'000, outside).empty());
+
+    // Timeout fires once after 30 s from reset.
+    FOGRE_CHECK(engine.update(29'999'999'999, outside).empty());
+    emitted = engine.update(30'000'000'000, outside);
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].rule_id == "session_timeout_30s");
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kTimeout);
+    }
+    FOGRE_CHECK(engine.update(31'000'000'000, outside).empty());
+    FOGRE_CHECK(engine.events().size() == 4);
+
+    // Reset clears events and rebases timeout at the new start time.
+    engine.reset(5'000'000'000);
+    FOGRE_CHECK(engine.events().empty());
+    FOGRE_CHECK(engine.update(34'999'999'999, outside).empty());
+    emitted = engine.update(35'000'000'000, outside);
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kTimeout);
+        FOGRE_CHECK(emitted[0].time_ns == 35'000'000'000);
+    }
+}
+
+void test_repeat_and_rotated_zone()
+{
+    SceneDefinition scene;
+    scene.schema_version = 1;
+    scene.id = "rotated_zone_scene";
+    scene.status = "test";
+    scene.arena_width_m = 4.0;
+    scene.arena_height_m = 4.0;
+    fogrescue::core::EntityDefinition zone;
+    zone.id = "rotated_zone";
+    zone.layer = fogrescue::core::WorldLayer::kVirtual;
+    zone.kind = fogrescue::core::EntityKind::kFogZone;
+    zone.shape = fogrescue::core::EntityShape::kZone;
+    zone.placement.position_m = {1.0, 1.0, 0.0};
+    zone.placement.yaw_rad = std::acos(-1.0) / 2.0;
+    zone.extent_x_m = 2.0;
+    zone.extent_y_m = 1.0;
+    zone.extent_z_m = 1.0;
+    scene.entities.push_back(zone);
+
+    MissionDefinition definition;
+    definition.schema_version = 1;
+    definition.id = "repeat_rules";
+    definition.status = "experimental_not_official";
+
+    MissionRule repeat_enter;
+    repeat_enter.id = "repeat_enter";
+    repeat_enter.type = MissionRuleType::kEnterZone;
+    repeat_enter.zone_entity_id = "rotated_zone";
+    repeat_enter.repeat = true;
+    definition.rules.push_back(repeat_enter);
+
+    MissionRule repeat_timeout;
+    repeat_timeout.id = "repeat_timeout";
+    repeat_timeout.type = MissionRuleType::kTimeout;
+    repeat_timeout.duration_ns = 1'000'000'000;
+    repeat_timeout.repeat = true;
+    definition.rules.push_back(repeat_timeout);
+
+    MissionEngine engine(scene, definition);
+    engine.reset(0);
+    const Pose2D local_inside{1.0, 1.4, 0.0};   // rotated long axis along +y
+    const Pose2D local_outside{1.8, 1.0, 0.0};  // along world x, outside short axis
+    FOGRE_CHECK(engine.update(100'000'000, local_outside).empty());
+    auto events = engine.update(200'000'000, local_inside);
+    FOGRE_CHECK(events.size() == 1);
+    FOGRE_CHECK(engine.update(300'000'000, local_outside).empty());
+    events = engine.update(400'000'000, local_inside);
+    FOGRE_CHECK(events.size() == 1);
+    if (events.size() == 1) {
+        FOGRE_CHECK(events[0].rule_id == "repeat_enter");
+    }
+
+    FOGRE_CHECK(engine.update(1'000'000'000, local_outside).size() == 1);
+    events = engine.update(2'000'000'000, local_outside);
+    FOGRE_CHECK(events.size() == 1);
+    if (events.size() == 1) {
+        FOGRE_CHECK(events[0].rule_id == "repeat_timeout");
+        FOGRE_CHECK(events[0].time_ns == 2'000'000'000);
+    }
+}
+
+void test_validation(SceneDefinition const& scene)
+{
+    const std::string valid = R"json({
+      "schema_version": 1,
+      "id": "m",
+      "status": "experimental_not_official",
+      "rules": [
+        {"id": "e", "type": "enter_zone", "zone_entity_id": "fog_zone_1",
+         "event_label": "entered"}
+      ]
+    })json";
+    const MissionDefinition parsed = load_mission_from_json(valid, &scene);
+    FOGRE_CHECK(parsed.rules.size() == 1);
+    FOGRE_CHECK(load_mission_from_json(valid).rules.size() == 1);
+
+    FOGRE_CHECK(throws_mission_error([] { (void)load_mission_from_json("{"); }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":2,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"unknown","zone_entity_id":"x"}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([&] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"enter_zone","zone_entity_id":"missing"}]})json",
+            &scene);
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"enter_zone"},{"id":"r","type":"exit_zone",
+            "zone_entity_id":"x"}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"stay_in_zone","zone_entity_id":"x"}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"stay_in_zone","zone_entity_id":"x",
+            "duration_ns":0}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1,"zone_entity_id":"x"}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"enter_zone","zone_entity_id":"x","duration_ns":1}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1,"extra":true}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1,"repeat":"yes"}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error(
+        [] { (void)load_mission_from_file("nonexistent_mission_file.json"); }));
+
+    MissionDefinition empty;
+    empty.id = "empty";
+    empty.status = "test";
+    bool engine_threw = false;
+    try {
+        MissionEngine engine(scene, empty);
+    } catch (MissionError const&) {
+        engine_threw = true;
+    }
+    FOGRE_CHECK(engine_threw);
+
+    MissionDefinition duplicate = parsed;
+    MissionRule second;
+    second.id = "e";
+    second.type = MissionRuleType::kTimeout;
+    second.duration_ns = 1'000'000'000;
+    duplicate.rules.push_back(second);
+    engine_threw = false;
+    try {
+        MissionEngine engine(scene, duplicate);
+    } catch (MissionError const&) {
+        engine_threw = true;
+    }
+    FOGRE_CHECK(engine_threw);
+
+    MissionDefinition bad_zone;
+    bad_zone.id = "bad_zone";
+    bad_zone.status = "test";
+    MissionRule rule;
+    rule.id = "r";
+    rule.type = MissionRuleType::kEnterZone;
+    rule.zone_entity_id = "missing_zone";
+    bad_zone.rules.push_back(rule);
+    engine_threw = false;
+    try {
+        MissionEngine engine(scene, bad_zone);
+    } catch (MissionError const&) {
+        engine_threw = true;
+    }
+    FOGRE_CHECK(engine_threw);
+}
+
+}  // namespace
+
+int main()
+{
+    const SceneDefinition scene =
+        load_scene_from_file(std::string(FOGRE_SOURCE_DIR) + "/config/scenes/demo_fog_rescue.json");
+    test_shipped_mission_engine(scene);
+    test_repeat_and_rotated_zone();
+    test_validation(scene);
+    return fogrescue::test::summary("test_mission");
+}

@@ -27,3 +27,4 @@
 | [012](012-litert-arbitrary-legal-models.md) | 任意合法 TFLite 模型文件不得因形状/IO 形态被拒绝 | Accepted | 2026-12-14 | 放宽为任意输入输出数量/动态形状/类型元数据；编译/执行限制以 ready/readiness_error 表示；多 IO 动态夹具与 resize |
 | [013](013-workbench-core-experiment-log.md) | W4 无头工作台核心与实验记录/回放 | Accepted | 2026-12-14 | 运行/暂停/单步/参数变更事件、遥测、有界实验日志 JSON/CSV、严格加载与顺序重放、reset/generation 隔离 |
 | [014](014-model-profile-v2-detection-tflite-algorithm.md) | ModelProfile v2 检测/letterbox 与 TfliteModelAlgorithm | Accepted | 2026-12-14 | v2 检测 Profile、letterbox 映射、YOLO 网格解码/逐类 NMS、int8/float32 TFLite 算法适配与真实推理 |
+| [015](015-vehicle-boundary-and-experimental-mission-engine.md) | W6 车辆边界占位与 W7 实验任务事件引擎 | Accepted | 2026-12-14 | IVehicleModel + TestPoseProvider/TestVehicleStub（未标定标记）、运行时位姿集成、版本化实验任务事件规则 |

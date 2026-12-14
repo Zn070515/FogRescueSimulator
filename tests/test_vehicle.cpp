@@ -1,0 +1,295 @@
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+#include "fogrescue/core/observation.hpp"
+#include "fogrescue/core/runtime.hpp"
+#include "fogrescue/core/scene.hpp"
+#include "fogrescue/core/vehicle.hpp"
+#include "fogrescue/core/workbench.hpp"
+
+using fogrescue::core::AlgorithmResult;
+using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::AppliedCommand;
+using fogrescue::core::Frame;
+using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::IAlgorithm;
+using fogrescue::core::load_scene_from_file;
+using fogrescue::core::ObservationBundle;
+using fogrescue::core::ObservationSource;
+using fogrescue::core::PixelFormat;
+using fogrescue::core::Pose2D;
+using fogrescue::core::RuntimeConfig;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::SimulationRuntime;
+using fogrescue::core::SteeringKind;
+using fogrescue::core::TestPoseProvider;
+using fogrescue::core::TestVehicleStub;
+using fogrescue::core::TestVehicleStubConfig;
+using fogrescue::core::TimeNs;
+using fogrescue::core::WorkbenchConfig;
+using fogrescue::core::WorkbenchController;
+
+namespace {
+
+class CommandingAlgorithm : public IAlgorithm
+{
+   public:
+    double speed_mps = 1.0;
+
+    auto on_init() -> AlgorithmStatus override
+    {
+        return AlgorithmStatus::kOk;
+    }
+    auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+    {
+        AlgorithmResult result;
+        if (!observation.frame) {
+            result.debug.texts.push_back("no_frame");
+            return result;
+        }
+        result.debug = fogrescue::core::make_debug_output(*observation.frame);
+        fogrescue::core::AlgorithmCommandIntent intent;
+        intent.speed_mps = speed_mps;
+        intent.steering_kind = SteeringKind::kFrontWheelRad;
+        intent.steering_value = 0.25;
+        result.command = intent;
+        return result;
+    }
+    auto on_reset() -> void override {}
+    auto on_shutdown() -> void override {}
+};
+
+auto make_frame(std::uint64_t generation, TimeNs capture_time_ns) -> Frame
+{
+    std::vector<std::uint8_t> pixels(4U * 3U * 3U, 128U);
+    return Frame(1, 1, generation, capture_time_ns, capture_time_ns,
+                 ObservationSource::kVirtualCamera, 4, 3, PixelFormat::kRgb8, std::move(pixels));
+}
+
+auto make_command(std::uint64_t sequence, double speed, double steering,
+                  std::uint64_t generation = 1) -> AppliedCommand
+{
+    AppliedCommand command;
+    command.steering_kind = SteeringKind::kFrontWheelRad;
+    command.command_sequence = sequence;
+    command.session_generation = generation;
+    command.issued_time_ns = 0;
+    command.target_effective_time_ns = 0;
+    command.actual_effective_time_ns = 0;
+    command.original_speed_mps = speed;
+    command.original_steering_value = steering;
+    command.effective_speed_mps = speed;
+    command.effective_steering_value = steering;
+    return command;
+}
+
+auto close_to(double a, double b, double eps = 1e-9) -> bool
+{
+    return std::fabs(a - b) <= eps;
+}
+
+void test_pose_provider()
+{
+    TestPoseProvider provider(Pose2D{1.0, 2.0, 0.5});
+    FOGRE_CHECK(provider.model_id() == "TestPoseProvider");
+    FOGRE_CHECK(provider.calibration_status() == "UNCALIBRATED_TEST_POSE_PROVIDER");
+    FOGRE_CHECK(!provider.is_calibrated());
+    FOGRE_CHECK(provider.waypoints().empty());
+    FOGRE_CHECK(close_to(provider.pose_at(0).x_m, 1.0));
+
+    // Out-of-order insertions are sorted by time; equal times keep insertion order.
+    provider.add_waypoint(2'000'000'000, Pose2D{5.0, 2.0, 0.0});
+    provider.add_waypoint(0, Pose2D{1.0, 2.0, 0.1});
+    provider.add_waypoint(1'000'000'000, Pose2D{3.0, 4.0, 0.2});
+    provider.add_waypoint(2'000'000'000, Pose2D{6.0, 2.0, 0.0});
+    FOGRE_CHECK(provider.waypoints().size() == 4);
+    FOGRE_CHECK(provider.waypoints()[2].time_ns == 2'000'000'000);
+    FOGRE_CHECK(close_to(provider.pose_at(500'000'000).x_m, 1.0));
+    FOGRE_CHECK(close_to(provider.pose_at(1'500'000'000).x_m, 3.0));
+    FOGRE_CHECK(close_to(provider.pose_at(2'000'000'000).x_m, 6.0));
+    FOGRE_CHECK(close_to(provider.pose_at(9'000'000'000).x_m, 6.0));
+
+    bool threw = false;
+    try {
+        provider.add_waypoint(-1, Pose2D{});
+    } catch (std::invalid_argument const&) {
+        threw = true;
+    }
+    FOGRE_CHECK(threw);
+
+    Pose2D pose{9.0, 9.0, 0.0};
+    provider.on_reset(pose);
+    FOGRE_CHECK(close_to(pose.x_m, 1.0));
+    FOGRE_CHECK(close_to(pose.y_m, 2.0));
+    FOGRE_CHECK(close_to(pose.yaw_rad, 0.5));
+    provider.step(1'500'000'000, 100'000'000, std::nullopt, pose);
+    FOGRE_CHECK(close_to(pose.x_m, 3.0));
+    FOGRE_CHECK(close_to(pose.y_m, 4.0));
+}
+
+void test_vehicle_stub()
+{
+    TestVehicleStubConfig stub_config;
+    stub_config.test_speed_scale = 1.0;
+    TestVehicleStub stub(stub_config, Pose2D{1.0, 2.0, 0.1});
+    FOGRE_CHECK(stub.model_id() == "TestVehicleStub");
+    FOGRE_CHECK(stub.calibration_status() == "UNCALIBRATED_NON_PHYSICAL_TEST_STUB");
+    FOGRE_CHECK(!stub.is_calibrated());
+    FOGRE_CHECK(!stub.last_command().has_value());
+
+    bool bad_config_threw = false;
+    try {
+        TestVehicleStubConfig bad;
+        bad.test_speed_scale = std::numeric_limits<double>::quiet_NaN();
+        TestVehicleStub invalid(bad);
+    } catch (std::invalid_argument const&) {
+        bad_config_threw = true;
+    }
+    FOGRE_CHECK(bad_config_threw);
+
+    Pose2D pose{0.0, 0.0, 0.0};
+    stub.step(0, 100'000'000, std::nullopt, pose);
+    FOGRE_CHECK(close_to(pose.x_m, 0.0));
+
+    const AppliedCommand command = make_command(1, 2.0, 0.3);
+    stub.step(100'000'000, 500'000'000, command, pose);
+    FOGRE_CHECK(close_to(pose.x_m, 1.0));
+    FOGRE_CHECK(close_to(pose.y_m, 0.0));
+    FOGRE_CHECK(stub.last_command().has_value());
+    FOGRE_CHECK(stub.last_command()->command_sequence == 1);
+
+    // Sample-and-hold command persists when no new command arrives.
+    stub.step(600'000'000, 250'000'000, std::nullopt, pose);
+    FOGRE_CHECK(close_to(pose.x_m, 1.5));
+
+    // Heading is used; steering value is explicitly ignored by this test stub.
+    Pose2D turned{0.0, 0.0, std::acos(-1.0) / 2.0};
+    TestVehicleStub stub_a(stub_config);
+    TestVehicleStub stub_b(stub_config);
+    stub_a.step(0, 1'000'000'000, make_command(1, 1.0, 0.0), turned);
+    FOGRE_CHECK(close_to(turned.x_m, 0.0, 1e-9));
+    FOGRE_CHECK(close_to(turned.y_m, 1.0, 1e-9));
+    Pose2D other_steer{0.0, 0.0, std::acos(-1.0) / 2.0};
+    stub_b.step(0, 1'000'000'000, make_command(1, 1.0, 5.0), other_steer);
+    FOGRE_CHECK(close_to(other_steer.y_m, 1.0, 1e-9));
+
+    // Scale is explicit test-only.
+    TestVehicleStubConfig double_config;
+    double_config.test_speed_scale = 2.0;
+    TestVehicleStub doubled(double_config);
+    Pose2D doubled_pose{};
+    doubled.step(0, 1'000'000'000, make_command(1, 1.0, 0.0), doubled_pose);
+    FOGRE_CHECK(close_to(doubled_pose.x_m, 2.0));
+
+    stub.on_reset(pose);
+    FOGRE_CHECK(close_to(pose.x_m, 1.0));
+    FOGRE_CHECK(close_to(pose.y_m, 2.0));
+    FOGRE_CHECK(close_to(pose.yaw_rad, 0.1));
+    FOGRE_CHECK(!stub.last_command().has_value());
+}
+
+void test_runtime_vehicle_integration(SceneDefinition const& scene)
+{
+    TestVehicleStubConfig stub_config;
+    stub_config.test_speed_scale = 1.0;
+    TestVehicleStub stub(stub_config, Pose2D{0.0, 0.0, 0.0});
+    CommandingAlgorithm algorithm;
+    algorithm.speed_mps = 1.0;
+
+    RuntimeConfig config;
+    config.session.scene = std::make_shared<SceneDefinition>(scene);
+    config.session.physics_step_ns = 100'000'000;  // 0.1 s
+    config.observation.base_delay_ns = 0;
+    config.command.base_delay_ns = 0;
+    config.vehicle = &stub;
+
+    SimulationRuntime runtime(config, algorithm);
+    FOGRE_CHECK(runtime.vehicle_model() == &stub);
+    FOGRE_CHECK(!runtime.vehicle_calibrated());
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+
+    FOGRE_CHECK(runtime.submit_frame(make_frame(runtime.generation(), 0)) ==
+                FrameSubmissionResult::kAccepted);
+    FOGRE_CHECK(runtime.step_physics());
+    FOGRE_CHECK(runtime.effective_commands().size() == 1);
+    FOGRE_CHECK(runtime.active_vehicle_command().has_value());
+    FOGRE_CHECK(runtime.active_vehicle_command()->command_sequence == 1);
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.1, 1e-6));
+
+    // Active effective command is held across steps without new frames.
+    FOGRE_CHECK(runtime.step_physics());
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.2, 1e-6));
+
+    // Reset restores initial pose and clears active commands for the new generation.
+    runtime.reset(0);
+    FOGRE_CHECK(runtime.generation() == 2);
+    FOGRE_CHECK(!runtime.active_vehicle_command().has_value());
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+    FOGRE_CHECK(runtime.step_physics());
+    FOGRE_CHECK(close_to(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+
+    // TestPoseProvider scripted poses drive the snapshot without physics claims.
+    TestPoseProvider provider;
+    provider.add_waypoint(1'000'000'000, Pose2D{2.0, 3.0, 1.0});
+    RuntimeConfig provider_config;
+    provider_config.session.scene = std::make_shared<SceneDefinition>(scene);
+    provider_config.session.physics_step_ns = 500'000'000;
+    provider_config.vehicle = &provider;
+    CommandingAlgorithm idle_algorithm;
+    SimulationRuntime provider_runtime(provider_config, idle_algorithm);
+    FOGRE_CHECK(provider_runtime.vehicle_model() == &provider);
+    FOGRE_CHECK(!provider_runtime.vehicle_calibrated());
+    FOGRE_CHECK(provider_runtime.step_physics());
+    FOGRE_CHECK(close_to(provider_runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+    FOGRE_CHECK(provider_runtime.step_physics());
+    const auto snapshot = provider_runtime.current_snapshot();
+    FOGRE_CHECK(close_to(snapshot->physical.vehicle_pose.x_m, 2.0));
+    FOGRE_CHECK(close_to(snapshot->physical.vehicle_pose.y_m, 3.0));
+    FOGRE_CHECK(close_to(snapshot->physical.vehicle_pose.yaw_rad, 1.0));
+    provider_runtime.reset(0);
+    FOGRE_CHECK(close_to(provider_runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0));
+}
+
+void test_workbench_vehicle_markers(SceneDefinition const& scene)
+{
+    TestPoseProvider provider(Pose2D{1.5, 2.5, 0.2});
+    CommandingAlgorithm algorithm;
+    WorkbenchConfig config;
+    config.runtime.session.scene = std::make_shared<SceneDefinition>(scene);
+    config.runtime.vehicle = &provider;
+    config.metadata.scenario_id = scene.id;
+    config.metadata.algorithm_id = "CommandingAlgorithm";
+    WorkbenchController controller(std::move(config), algorithm);
+
+    const auto telemetry = controller.telemetry();
+    FOGRE_CHECK(telemetry.vehicle_model_id == "TestPoseProvider");
+    FOGRE_CHECK(telemetry.vehicle_calibration_status == "UNCALIBRATED_TEST_POSE_PROVIDER");
+    FOGRE_CHECK(!telemetry.vehicle_calibrated);
+    FOGRE_CHECK(close_to(controller.runtime().current_snapshot()->physical.vehicle_pose.x_m, 1.5));
+
+    const nlohmann::json root = nlohmann::json::parse(controller.export_json());
+    const nlohmann::json& vehicle = root.at("metadata").at("vehicle");
+    FOGRE_CHECK(vehicle.at("model_id") == "TestPoseProvider");
+    FOGRE_CHECK(vehicle.at("calibration_status") == "UNCALIBRATED_TEST_POSE_PROVIDER");
+    FOGRE_CHECK(!vehicle.at("calibrated").get<bool>());
+}
+
+}  // namespace
+
+int main()
+{
+    const SceneDefinition scene =
+        load_scene_from_file(std::string(FOGRE_SOURCE_DIR) + "/config/scenes/demo_fog_rescue.json");
+    test_pose_provider();
+    test_vehicle_stub();
+    test_runtime_vehicle_integration(scene);
+    test_workbench_vehicle_markers(scene);
+    return fogrescue::test::summary("test_vehicle");
+}

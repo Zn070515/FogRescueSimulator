@@ -68,6 +68,10 @@ struct WorkbenchTelemetry
     std::optional<DurationNs> latest_observation_lag_ns;
     std::optional<std::uint64_t> last_algorithm_wall_duration_ns;
     std::optional<TimeNs> last_algorithm_application_time_ns;
+
+    std::string vehicle_model_id;
+    std::string vehicle_calibration_status;
+    bool vehicle_calibrated = true;
 };
 
 /// Headless W4 workbench controller: run/pause/single-step, parameter-change

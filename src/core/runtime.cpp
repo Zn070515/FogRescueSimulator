@@ -175,12 +175,20 @@ struct SimulationRuntime::Worker
 };
 
 SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm)
-    : config_(std::move(config)), algorithm_(&algorithm), session_(config_.session)
+    : config_(std::move(config)),
+      algorithm_(&algorithm),
+      vehicle_(config_.vehicle),
+      session_(config_.session)
 {
     if (!config_.session.scene) {
         throw std::invalid_argument("SimulationRuntime requires a non-null scene");
     }
     rebuild_io();
+    if (vehicle_ != nullptr) {
+        Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
+        vehicle_->on_reset(pose);
+        session_.set_vehicle_pose(pose);
+    }
 
     try {
         const AlgorithmStatus status = algorithm_->on_init();
@@ -244,6 +252,22 @@ void SimulationRuntime::resume() noexcept
 auto SimulationRuntime::current_snapshot() const noexcept -> WorldSnapshot
 {
     return session_.current_snapshot();
+}
+
+auto SimulationRuntime::vehicle_model() const noexcept -> IVehicleModel const*
+{
+    return vehicle_;
+}
+
+auto SimulationRuntime::vehicle_calibrated() const noexcept -> bool
+{
+    return vehicle_ == nullptr || vehicle_->is_calibrated();
+}
+
+auto SimulationRuntime::active_vehicle_command() const noexcept
+    -> std::optional<AppliedCommand> const&
+{
+    return active_vehicle_command_;
 }
 
 auto SimulationRuntime::is_healthy() const noexcept -> bool
@@ -330,7 +354,15 @@ auto SimulationRuntime::step_physics() -> bool
 
     auto effective = command_channel_->collect_effective(now);
     for (auto& command : effective) {
+        if (vehicle_ != nullptr) {
+            active_vehicle_command_ = command;
+        }
         effective_commands_.push_back(std::move(command));
+    }
+    if (vehicle_ != nullptr) {
+        Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
+        vehicle_->step(now, config_.session.physics_step_ns, active_vehicle_command_, pose);
+        session_.set_vehicle_pose(pose);
     }
     return true;
 }
@@ -376,6 +408,12 @@ void SimulationRuntime::reset(TimeNs start_ns)
     command_channel_.reset();
     session_.reset(start_ns);
     rebuild_io();
+    active_vehicle_command_.reset();
+    if (vehicle_ != nullptr) {
+        Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
+        vehicle_->on_reset(pose);
+        session_.set_vehicle_pose(pose);
+    }
     delivered_observations_.clear();
     debug_outputs_.clear();
     effective_commands_.clear();

@@ -8,6 +8,7 @@ add_library(fogrescue_core STATIC
     experiment_log.cpp
     image_preprocess.cpp
     litert_model.cpp
+    mission.cpp
     model_profile.cpp
     observation.cpp
     observation_pipeline.cpp
@@ -18,6 +19,7 @@ add_library(fogrescue_core STATIC
     scene.cpp
     session.cpp
     time.cpp
+    vehicle.cpp
     version.cpp
     workbench.cpp
 )

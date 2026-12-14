@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "demo_fog_rescue_experimental",
+  "status": "experimental_not_official",
+  "rules": [
+    {
+      "id": "enter_fog_zone",
+      "type": "enter_zone",
+      "zone_entity_id": "fog_zone_1",
+      "event_label": "entered_fog_zone"
+    },
+    {
+      "id": "stay_fog_zone_500ms",
+      "type": "stay_in_zone",
+      "zone_entity_id": "fog_zone_1",
+      "duration_ns": 500000000,
+      "event_label": "stayed_in_fog_zone"
+    },
+    {
+      "id": "exit_fog_zone",
+      "type": "exit_zone",
+      "zone_entity_id": "fog_zone_1",
+      "event_label": "exited_fog_zone"
+    },
+    {
+      "id": "session_timeout_30s",
+      "type": "timeout",
+      "duration_ns": 30000000000,
+      "event_label": "session_timeout"
+    }
+  ]
+}
