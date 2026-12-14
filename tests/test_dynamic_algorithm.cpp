@@ -1,0 +1,183 @@
+// W3 external algorithm loading: C ABI shared-library plugin loading, runtime
+// integration, atomic hot reload and failure-safe fallback.
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+#include "fogrescue/core/dynamic_algorithm.hpp"
+
+using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::DynamicAlgorithm;
+using fogrescue::core::Frame;
+using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::ObservationBundle;
+using fogrescue::core::ObservationSource;
+using fogrescue::core::PixelFormat;
+using fogrescue::core::RuntimeConfig;
+using fogrescue::core::SceneDefinition;
+using fogrescue::core::SimulationRuntime;
+using fogrescue::core::SteeringKind;
+
+namespace {
+
+const std::filesystem::path kPluginAPath = FOGRE_PLUGIN_A_PATH;
+const std::filesystem::path kPluginBPath = FOGRE_PLUGIN_B_PATH;
+const std::filesystem::path kPluginBadAbiPath = FOGRE_PLUGIN_BAD_ABI_PATH;
+const std::filesystem::path kPluginNoEntryPath = FOGRE_PLUGIN_NOENTRY_PATH;
+
+template <typename Fn>
+bool throws_exception(Fn&& fn)
+{
+    try {
+        fn();
+        return false;
+    } catch (std::exception const&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+Frame make_frame(std::uint64_t frame_id, std::uint64_t generation, std::int64_t capture)
+{
+    return Frame(1, frame_id, generation, capture, capture, ObservationSource::kVirtualCamera, 2, 2,
+                 PixelFormat::kRgb8, std::vector<std::uint8_t>(12, 3));
+}
+
+bool contains_text(std::vector<fogrescue::core::DebugOutput> const& outputs,
+                   std::string const& text)
+{
+    for (auto const& output : outputs) {
+        for (auto const& line : output.texts) {
+            if (line.find(text) != std::string::npos) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+int main()
+{
+    // Invalid libraries fail cleanly at load time.
+    FOGRE_CHECK(throws_exception(
+        [] { DynamicAlgorithm bad(std::filesystem::path("nonexistent_algorithm_library")); }));
+    FOGRE_CHECK(throws_exception([] { DynamicAlgorithm bad(kPluginNoEntryPath); }));
+    FOGRE_CHECK(throws_exception([] { DynamicAlgorithm bad(kPluginBadAbiPath); }));
+
+    // Standalone lifecycle: load A, init, reload to B (initialized candidate), errors keep B.
+    {
+        DynamicAlgorithm algorithm(kPluginAPath);
+        FOGRE_CHECK(algorithm.library_path() == kPluginAPath);
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+
+        ObservationBundle bundle;
+        bundle.session_generation = 2;
+        auto result_a = algorithm.on_step(bundle, 123);
+        FOGRE_CHECK(result_a.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(result_a.command.has_value());
+        if (result_a.command) {
+            FOGRE_CHECK(result_a.command->speed_mps == 0.4);
+            FOGRE_CHECK(result_a.command->steering_kind == SteeringKind::kFrontWheelRad);
+            FOGRE_CHECK(result_a.command->steering_value == 0.1);
+        }
+        FOGRE_CHECK(result_a.debug.texts.size() == 1);
+        if (result_a.debug.texts.size() == 1) {
+            FOGRE_CHECK(result_a.debug.texts[0].find("plugin_a step=1 gen=2") != std::string::npos);
+        }
+
+        FOGRE_CHECK(algorithm.reload(kPluginBPath));
+        FOGRE_CHECK(algorithm.library_path() == kPluginBPath);
+        auto result_b = algorithm.on_step(bundle, 456);
+        FOGRE_CHECK(result_b.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(result_b.command.has_value());
+        if (result_b.command) {
+            FOGRE_CHECK(result_b.command->speed_mps == 0.8);
+            FOGRE_CHECK(result_b.command->steering_kind == SteeringKind::kYawRateRadPerS);
+            FOGRE_CHECK(result_b.command->steering_value == -0.2);
+        }
+        FOGRE_CHECK(result_b.debug.texts.size() == 1);
+        if (result_b.debug.texts.size() == 1) {
+            FOGRE_CHECK(result_b.debug.texts[0].find("plugin_b step=1 gen=2") != std::string::npos);
+        }
+
+        // Failed reload leaves plugin B active.
+        FOGRE_CHECK(!algorithm.reload(std::filesystem::path("nonexistent_algorithm_library")));
+        FOGRE_CHECK(!algorithm.reload(kPluginBadAbiPath));
+        FOGRE_CHECK(!algorithm.reload(kPluginNoEntryPath));
+        FOGRE_CHECK(algorithm.library_path() == kPluginBPath);
+        auto result_still_b = algorithm.on_step(bundle, 789);
+        FOGRE_CHECK(result_still_b.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(result_still_b.command.has_value());
+        if (result_still_b.command) {
+            FOGRE_CHECK(result_still_b.command->speed_mps == 0.8);
+        }
+
+        algorithm.on_reset();
+        algorithm.on_shutdown();
+        algorithm.on_shutdown();  // idempotent
+    }
+
+    // End-to-end runtime integration and hot reload while paused.
+    {
+        std::shared_ptr<SceneDefinition> scene = std::make_shared<SceneDefinition>();
+        DynamicAlgorithm algorithm(kPluginAPath);
+        {
+            RuntimeConfig config;
+            config.session.scene = scene;
+            config.observation.base_delay_ns = 0;
+            config.command.base_delay_ns = 0;
+            SimulationRuntime runtime(config, algorithm);
+            FOGRE_CHECK(runtime.is_healthy());
+            FOGRE_CHECK(runtime.error_count() == 0);
+
+            FOGRE_CHECK(runtime.submit_frame(make_frame(1, 1, 0)) ==
+                        FrameSubmissionResult::kAccepted);
+            FOGRE_CHECK(runtime.step_physics());
+            FOGRE_CHECK(runtime.effective_commands().size() == 1);
+            if (runtime.effective_commands().size() == 1) {
+                FOGRE_CHECK(runtime.effective_commands()[0].original_speed_mps == 0.4);
+                FOGRE_CHECK(runtime.effective_commands()[0].steering_kind ==
+                            SteeringKind::kFrontWheelRad);
+            }
+            FOGRE_CHECK(contains_text(runtime.debug_outputs(), "plugin_a step=1 gen=1"));
+
+            runtime.pause();
+            FOGRE_CHECK(algorithm.reload(kPluginBPath));
+            runtime.resume();
+
+            const std::int64_t capture = runtime.now_ns();
+            FOGRE_CHECK(runtime.submit_frame(make_frame(2, 1, capture)) ==
+                        FrameSubmissionResult::kAccepted);
+            FOGRE_CHECK(runtime.step_physics());
+            FOGRE_CHECK(runtime.effective_commands().size() == 2);
+            if (runtime.effective_commands().size() == 2) {
+                const auto& cmd = runtime.effective_commands()[1];
+                FOGRE_CHECK(cmd.original_speed_mps == 0.8);
+                FOGRE_CHECK(cmd.steering_kind == SteeringKind::kYawRateRadPerS);
+                FOGRE_CHECK(cmd.original_steering_value == -0.2);
+            }
+            FOGRE_CHECK(contains_text(runtime.debug_outputs(), "plugin_b step=1 gen=1"));
+
+            FOGRE_CHECK(!algorithm.reload(kPluginBadAbiPath));
+            const std::int64_t capture2 = runtime.now_ns();
+            FOGRE_CHECK(runtime.submit_frame(make_frame(3, 1, capture2)) ==
+                        FrameSubmissionResult::kAccepted);
+            FOGRE_CHECK(runtime.step_physics());
+            FOGRE_CHECK(runtime.effective_commands().size() == 3);
+            if (runtime.effective_commands().size() == 3) {
+                FOGRE_CHECK(runtime.effective_commands()[2].original_speed_mps == 0.8);
+            }
+            FOGRE_CHECK(contains_text(runtime.debug_outputs(), "plugin_b step=2 gen=1"));
+            FOGRE_CHECK(runtime.error_count() == 0);
+        }
+        // Runtime destroyed: DynamicAlgorithm shut down and library unloaded cleanly.
+    }
+
+    return fogrescue::test::summary("test_dynamic_algorithm");
+}

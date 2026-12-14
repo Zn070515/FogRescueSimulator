@@ -5,7 +5,7 @@
 - `core/`（`fogrescue_core`）：仿真核心库。
   - 时间与调度：`time`（固定步长时钟与有理周期时间戳）、`event_scheduler`（确定性事件调度）、`delay_queue`（有界延迟队列）
   - 随机与扰动：`random`（命名随机流、高斯通道、指令噪声）、`ou_noise`（OU 相关噪声、共享源协方差）、`command_channel`（指令延迟/抖动/噪声与溯源）
-  - 世界与观测：`scene`（版本化场景 JSON 加载）、`camera`（针孔相机投影）、`observation`（不可变观察帧与调试隔离）、`observation_pipeline`（观察帧延迟/抖动交付）、`world` / `session`（世界快照与会话复位）、`runtime`（算法生命周期与闭环运行时）、`c_algorithm_adapter`（纯 C ABI v1 算法适配层）
+  - 世界与观测：`scene`（版本化场景 JSON 加载）、`camera`（针孔相机投影）、`observation`（不可变观察帧与调试隔离）、`observation_pipeline`（观察帧延迟/抖动交付）、`world` / `session`（世界快照与会话复位）、`runtime`（算法生命周期与闭环运行时）、`c_algorithm_adapter`（纯 C ABI v1 算法适配层）、`dynamic_algorithm`（跨平台动态库算法加载与热重载）
 - `algorithms/`（`FogRescue::Algorithms`）：演示级真实像素算法 `DemoVisionAlgorithm`，仅消费 `Frame` 像素进行道路中心与红色实体检测，使用实验性未标定参数，用于验证闭环链路，不是正式比赛视觉算法。
 
 ## 依赖约束

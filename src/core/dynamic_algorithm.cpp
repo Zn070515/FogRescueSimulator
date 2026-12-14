@@ -1,0 +1,244 @@
+#include "fogrescue/core/dynamic_algorithm.hpp"
+
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "fogrescue/c_api/fogrescue_algorithm.h"
+#include "fogrescue/core/c_algorithm_adapter.hpp"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace fogrescue::core {
+namespace {
+
+class SharedLibraryHandle
+{
+   public:
+    explicit SharedLibraryHandle(std::filesystem::path const& path) : path_(path)
+    {
+#if defined(_WIN32)
+        handle_ = static_cast<void*>(LoadLibraryW(path.wstring().c_str()));
+        if (handle_ == nullptr) {
+            throw std::runtime_error("failed to load algorithm library '" + path.string() +
+                                     "' (error " + std::to_string(GetLastError()) + ")");
+        }
+#else
+        handle_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle_ == nullptr) {
+            const char* error = dlerror();
+            throw std::runtime_error(std::string("failed to load algorithm library '") +
+                                     path.string() +
+                                     "': " + (error != nullptr ? error : "unknown"));
+        }
+#endif
+    }
+
+    ~SharedLibraryHandle()
+    {
+        reset();
+    }
+
+    SharedLibraryHandle(SharedLibraryHandle const&) = delete;
+    auto operator=(SharedLibraryHandle const&) -> SharedLibraryHandle& = delete;
+
+    void reset() noexcept
+    {
+        if (handle_ == nullptr) {
+            return;
+        }
+#if defined(_WIN32)
+        FreeLibrary(static_cast<HMODULE>(handle_));
+#else
+        dlclose(handle_);
+#endif
+        handle_ = nullptr;
+    }
+
+    auto get_symbol(char const* name) const noexcept -> void const*
+    {
+        if (handle_ == nullptr) {
+            return nullptr;
+        }
+#if defined(_WIN32)
+        return reinterpret_cast<void const*>(GetProcAddress(static_cast<HMODULE>(handle_), name));
+#else
+        return dlsym(handle_, name);
+#endif
+    }
+
+   private:
+    void* handle_ = nullptr;
+    std::filesystem::path path_;
+};
+
+template <typename FunctionPointer>
+auto symbol_as(void const* symbol) noexcept -> FunctionPointer
+{
+    FunctionPointer function = nullptr;
+    static_assert(sizeof(function) == sizeof(symbol));
+    std::memcpy(&function, &symbol, sizeof(function));
+    return function;
+}
+
+struct LoadedPlugin
+{
+    std::unique_ptr<SharedLibraryHandle> library;
+    std::unique_ptr<CAlgorithmAdapter> adapter;
+};
+
+auto load_plugin(std::filesystem::path const& path) -> LoadedPlugin
+{
+    LoadedPlugin loaded;
+    loaded.library = std::make_unique<SharedLibraryHandle>(path);
+
+    void const* symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME);
+    if (symbol == nullptr) {
+        throw std::runtime_error("algorithm library '" + path.string() + "' does not export " +
+                                 FOGRE_ALGORITHM_ENTRY_NAME);
+    }
+    const auto entry = symbol_as<fogre_algorithm_get_ops_v1_fn>(symbol);
+
+    fogre_algorithm_ops_t ops{};
+    fogre_status_t status = FOGRE_ALG_ERROR;
+    try {
+        status = entry(&ops);
+    } catch (std::exception const& error) {
+        throw std::runtime_error(std::string("algorithm plugin entry threw: ") + error.what());
+    } catch (...) {
+        throw std::runtime_error("algorithm plugin entry threw an exception");
+    }
+    if (status != FOGRE_ALG_OK) {
+        throw std::runtime_error("algorithm plugin entry returned error for '" + path.string() +
+                                 "'");
+    }
+
+    try {
+        loaded.adapter = std::make_unique<CAlgorithmAdapter>(ops);
+    } catch (std::exception const& error) {
+        throw std::runtime_error(std::string("invalid algorithm plugin '") + path.string() +
+                                 "': " + error.what());
+    }
+    return loaded;
+}
+
+}  // namespace
+
+struct DynamicAlgorithm::Impl
+{
+    std::filesystem::path path;
+    std::unique_ptr<SharedLibraryHandle> library;
+    std::unique_ptr<CAlgorithmAdapter> adapter;
+    bool initialized = false;
+    bool shutdown_called = false;
+
+    void shutdown_current() noexcept
+    {
+        if (adapter != nullptr && initialized && !shutdown_called) {
+            shutdown_called = true;
+            adapter->on_shutdown();
+        }
+    }
+
+    ~Impl()
+    {
+        shutdown_current();
+        adapter.reset();
+        library.reset();
+    }
+};
+
+DynamicAlgorithm::DynamicAlgorithm(std::filesystem::path library_path)
+    : impl_(std::make_unique<Impl>())
+{
+    LoadedPlugin loaded = load_plugin(library_path);
+    impl_->path = std::move(library_path);
+    impl_->library = std::move(loaded.library);
+    impl_->adapter = std::move(loaded.adapter);
+}
+
+DynamicAlgorithm::~DynamicAlgorithm() = default;
+
+auto DynamicAlgorithm::on_init() -> AlgorithmStatus
+{
+    if (impl_->adapter == nullptr) {
+        return AlgorithmStatus::kError;
+    }
+    const AlgorithmStatus status = impl_->adapter->on_init();
+    impl_->initialized = status == AlgorithmStatus::kOk;
+    impl_->shutdown_called = false;
+    return status;
+}
+
+auto DynamicAlgorithm::on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
+    -> AlgorithmResult
+{
+    if (impl_->adapter == nullptr) {
+        AlgorithmResult result;
+        result.status = AlgorithmStatus::kError;
+        result.debug.texts.push_back("no algorithm plugin loaded");
+        return result;
+    }
+    return impl_->adapter->on_step(observation, sim_time_ns);
+}
+
+auto DynamicAlgorithm::on_reset() -> void
+{
+    if (impl_->adapter != nullptr) {
+        impl_->adapter->on_reset();
+    }
+}
+
+auto DynamicAlgorithm::on_shutdown() -> void
+{
+    if (impl_->adapter != nullptr && !impl_->shutdown_called) {
+        impl_->shutdown_called = true;
+        impl_->adapter->on_shutdown();
+    }
+}
+
+auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool
+{
+    try {
+        LoadedPlugin candidate = load_plugin(library_path);
+        if (impl_->initialized) {
+            if (candidate.adapter->on_init() != AlgorithmStatus::kOk) {
+                return false;
+            }
+        }
+
+        if (impl_->adapter != nullptr && impl_->initialized && !impl_->shutdown_called) {
+            impl_->shutdown_called = true;
+            impl_->adapter->on_shutdown();
+        }
+        impl_->adapter.reset();
+        impl_->library.reset();
+        impl_->library = std::move(candidate.library);
+        impl_->adapter = std::move(candidate.adapter);
+        impl_->path = library_path;
+        impl_->shutdown_called = false;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+auto DynamicAlgorithm::library_path() const -> std::filesystem::path const&
+{
+    return impl_->path;
+}
+
+}  // namespace fogrescue::core

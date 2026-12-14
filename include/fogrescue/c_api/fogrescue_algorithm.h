@@ -19,6 +19,16 @@ extern "C" {
 
 #define FOGRE_ALGORITHM_ABI_VERSION 1u
 
+#if defined(_WIN32) && defined(FOGRE_ALGORITHM_BUILDING_DLL)
+#define FOGRE_ALGORITHM_API __declspec(dllexport)
+#elif defined(FOGRE_ALGORITHM_BUILDING_DLL)
+#define FOGRE_ALGORITHM_API __attribute__((visibility("default")))
+#else
+#define FOGRE_ALGORITHM_API
+#endif
+
+#define FOGRE_ALGORITHM_ENTRY_NAME "fogre_algorithm_get_ops_v1"
+
 typedef enum fogre_status { FOGRE_ALG_OK = 0, FOGRE_ALG_ERROR = 1 } fogre_status_t;
 
 typedef enum fogre_steering_kind {
@@ -92,6 +102,12 @@ typedef struct fogre_algorithm_ops
     void (*on_reset)(void* user_data);
     void (*on_shutdown)(void* user_data);
 } fogre_algorithm_ops_t;
+
+/* Shared-library entry symbol signature. The plugin exports:
+ *   FOGRE_ALGORITHM_API fogre_status_t fogre_algorithm_get_ops_v1(fogre_algorithm_ops_t* out_ops);
+ * which fills out_ops (including struct_size and abi_version) and returns FOGRE_ALG_OK.
+ */
+typedef fogre_status_t (*fogre_algorithm_get_ops_v1_fn)(fogre_algorithm_ops_t* out_ops);
 
 #ifdef __cplusplus
 } /* extern "C" */

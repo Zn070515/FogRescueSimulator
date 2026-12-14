@@ -40,3 +40,41 @@ else()
     target_compile_options(test_c_header PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME core.c_header_c COMMAND test_c_header)
+
+# Test plugins for dynamic algorithm loading (shared libraries implementing the C ABI).
+add_library(fogrescue_test_plugin_a SHARED plugins/test_plugin_algorithm.c)
+target_include_directories(fogrescue_test_plugin_a PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_definitions(fogrescue_test_plugin_a PRIVATE FOGRE_TEST_PLUGIN_ID=1)
+
+add_library(fogrescue_test_plugin_b SHARED plugins/test_plugin_algorithm.c)
+target_include_directories(fogrescue_test_plugin_b PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_definitions(fogrescue_test_plugin_b PRIVATE FOGRE_TEST_PLUGIN_ID=2)
+
+add_library(fogrescue_test_plugin_bad_abi SHARED plugins/test_plugin_bad_abi.c)
+target_include_directories(fogrescue_test_plugin_bad_abi PRIVATE ${PROJECT_SOURCE_DIR}/include)
+
+add_library(fogrescue_test_plugin_noentry SHARED plugins/test_plugin_noentry.c)
+target_include_directories(fogrescue_test_plugin_noentry PRIVATE ${PROJECT_SOURCE_DIR}/include)
+
+foreach(plugin_target fogrescue_test_plugin_a fogrescue_test_plugin_b
+        fogrescue_test_plugin_bad_abi fogrescue_test_plugin_noentry)
+    if(MSVC)
+        target_compile_options(${plugin_target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${plugin_target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
+
+fogrescue_add_test(test_dynamic_algorithm test_dynamic_algorithm.cpp core.dynamic_algorithm)
+target_compile_definitions(test_dynamic_algorithm PRIVATE
+    FOGRE_PLUGIN_A_PATH="$<TARGET_FILE:fogrescue_test_plugin_a>"
+    FOGRE_PLUGIN_B_PATH="$<TARGET_FILE:fogrescue_test_plugin_b>"
+    FOGRE_PLUGIN_BAD_ABI_PATH="$<TARGET_FILE:fogrescue_test_plugin_bad_abi>"
+    FOGRE_PLUGIN_NOENTRY_PATH="$<TARGET_FILE:fogrescue_test_plugin_noentry>"
+)
+add_dependencies(test_dynamic_algorithm
+    fogrescue_test_plugin_a
+    fogrescue_test_plugin_b
+    fogrescue_test_plugin_bad_abi
+    fogrescue_test_plugin_noentry
+)

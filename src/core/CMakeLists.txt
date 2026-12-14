@@ -2,6 +2,7 @@ add_library(fogrescue_core STATIC
     c_algorithm_adapter.cpp
     camera.cpp
     command_channel.cpp
+    dynamic_algorithm.cpp
     event_scheduler.cpp
     observation.cpp
     observation_pipeline.cpp
@@ -22,6 +23,7 @@ target_include_directories(fogrescue_core
 target_include_directories(fogrescue_core SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party
 )
+target_link_libraries(fogrescue_core PUBLIC ${CMAKE_DL_LIBS})
 
 target_compile_features(fogrescue_core PUBLIC cxx_std_20)
 
