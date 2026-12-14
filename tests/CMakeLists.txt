@@ -34,11 +34,21 @@ fogrescue_add_test(test_c_algorithm_adapter test_c_algorithm_adapter.cpp core.c_
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
 fogrescue_add_test(test_onnx_model test_onnx_model.cpp core.onnx_model)
+fogrescue_add_test(test_model_profile test_model_profile.cpp core.model_profile)
+target_compile_definitions(test_model_profile PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_compile_definitions(test_onnx_model PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 if(FOGRE_ORT_LIBRARY)
     target_compile_definitions(test_onnx_model PRIVATE FOGRE_ORT_LIBRARY_PATH="${FOGRE_ORT_LIBRARY}")
 endif()
 set_tests_properties(core.onnx_model PROPERTIES SKIP_RETURN_CODE 77)
+
+fogrescue_add_test(test_onnx_model_algorithm test_onnx_model_algorithm.cpp core.onnx_model_algorithm)
+target_link_libraries(test_onnx_model_algorithm PRIVATE FogRescue::Algorithms)
+target_compile_definitions(test_onnx_model_algorithm PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(FOGRE_ORT_LIBRARY)
+    target_compile_definitions(test_onnx_model_algorithm PRIVATE FOGRE_ORT_LIBRARY_PATH="${FOGRE_ORT_LIBRARY}")
+endif()
+set_tests_properties(core.onnx_model_algorithm PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(test_c_header test_c_header.c)
 target_include_directories(test_c_header PRIVATE ${PROJECT_SOURCE_DIR}/include)

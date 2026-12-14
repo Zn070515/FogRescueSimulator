@@ -1,0 +1,53 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "fogrescue/core/model_profile.hpp"
+#include "fogrescue/core/onnx_model.hpp"
+#include "fogrescue/core/runtime.hpp"
+
+namespace fogrescue::algorithms {
+
+struct ClassificationOutput
+{
+    std::string label;
+    double confidence = 0.0;
+    std::vector<double> probabilities;
+};
+
+/// Numerically stable softmax over logits (subtracts max before exp).
+/// Throws std::invalid_argument when logits is empty.
+auto softmax_stable(std::vector<float> const& logits) -> std::vector<double>;
+
+/// Wraps an ONNX classification model + ModelProfile as an IAlgorithm.
+/// The algorithm receives only ObservationBundle frames, applies profile-driven
+/// preprocessing, executes real ONNX Runtime inference and emits frame-bound
+/// DebugOutput (full-frame detection box with predicted label/confidence when
+/// confidence reaches the profile threshold). It never reads world ground truth.
+class OnnxModelAlgorithm : public fogrescue::core::IAlgorithm
+{
+   public:
+    OnnxModelAlgorithm(fogrescue::core::ModelProfile profile,
+                       std::filesystem::path const& runtime_library_path,
+                       std::filesystem::path const& model_path);
+
+    auto on_init() -> fogrescue::core::AlgorithmStatus override;
+    auto on_step(fogrescue::core::ObservationBundle const& observation,
+                 fogrescue::core::TimeNs sim_time_ns) -> fogrescue::core::AlgorithmResult override;
+    auto on_reset() -> void override;
+    auto on_shutdown() -> void override;
+
+    auto frames_processed() const noexcept -> std::uint64_t;
+    auto profile() const noexcept -> fogrescue::core::ModelProfile const&;
+    auto runtime_version() const -> std::string;
+
+   private:
+    fogrescue::core::ModelProfile profile_;
+    fogrescue::core::OnnxModel model_;
+    std::uint64_t frames_processed_ = 0;
+};
+
+}  // namespace fogrescue::algorithms

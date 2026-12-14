@@ -4,6 +4,8 @@ add_library(fogrescue_core STATIC
     command_channel.cpp
     dynamic_algorithm.cpp
     event_scheduler.cpp
+    image_preprocess.cpp
+    model_profile.cpp
     observation.cpp
     observation_pipeline.cpp
     onnx_model.cpp

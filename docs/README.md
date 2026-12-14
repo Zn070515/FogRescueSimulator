@@ -26,6 +26,7 @@
 - [`adr/006-algorithm-c-abi.md`](adr/006-algorithm-c-abi.md) — 算法 C ABI v1 纯 C 头文件与 `CAlgorithmAdapter` 进程内适配层
 - [`adr/007-dynamic-algorithm-loading.md`](adr/007-dynamic-algorithm-loading.md) — 外部算法动态库加载（Windows/Linux）与暂停期原子热重载
 - [`adr/008-onnx-model-backend.md`](adr/008-onnx-model-backend.md) — ONNX Runtime 动态加载与首版真实模型推理切片
+- [`adr/009-model-profile-and-preprocess.md`](adr/009-model-profile-and-preprocess.md) — ModelProfile 合同、图像预处理与分类推理适配
 
 ## 验证报告
 
@@ -40,6 +41,7 @@
 - [`reports/2026-12-14-w3-c-abi-adapter.md`](reports/2026-12-14-w3-c-abi-adapter.md) — 算法 C ABI v1 与进程内适配层验证
 - [`reports/2026-12-14-w3-dynamic-algorithm.md`](reports/2026-12-14-w3-dynamic-algorithm.md) — 外部算法动态库加载与热重载验证
 - [`reports/2026-12-14-w5-onnx-model-slice.md`](reports/2026-12-14-w5-onnx-model-slice.md) — ONNX Runtime 动态加载与首版真实模型推理切片验证
+- [`reports/2026-12-14-w5-model-profile-inference.md`](reports/2026-12-14-w5-model-profile-inference.md) — ModelProfile、图像预处理与分类模型推理适配验证
 
 ## 基线与配置
 
