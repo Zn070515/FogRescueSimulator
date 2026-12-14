@@ -1,0 +1,16 @@
+# Gitleaks configuration for the public FogRescueSimulator repository.
+# The active working tree is scanned with the built-in rule set.
+
+[extend]
+useDefault = true
+
+# Local-only raw materials and build/IDE state are not part of the public tree.
+[[allowlists]]
+description = "Local-only internal reference materials, build outputs and local IDE state."
+condition = "OR"
+paths = [
+  '''^references/''',
+  '''^build/''',
+  '''^\.venv/''',
+  '''^\.github/modernize/''',
+]

@@ -20,6 +20,7 @@
 | C++ 安全 lint | `uv run python tools/lint_cpp.py` | |
 | Sanitizer（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize` | |
 | 基线校验 | `uv run python tools/verify_baseline.py` | |
+| 文档门禁 | `uv run python tools/check_docs.py` | |
 | 其他（PoC / 手工验证） | | |
 
 ## 检查清单

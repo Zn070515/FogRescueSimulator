@@ -76,19 +76,27 @@ ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `o
 
 ## 持续集成（GitHub Actions）
 
-`.github/workflows/ci.yml` 在推送到 `main` 与拉取请求时运行：
+`.github/workflows/` 包含三组工作流（Actions 均锁定到 commit SHA，所有任务设置 `timeout-minutes`）：
 
-- Windows MSVC Debug 构建与全部 CTest（warnings-as-errors）；
-- Ubuntu Linux GCC Debug 构建与全部 CTest（warnings-as-errors）；
-- **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
-- **C++ 安全 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）：不禁止底层/激进写法（原始 `new/delete`、手动分配、C 字符串/输入函数等），但要求在同一行或上一行用 `// fogre-lint: handled <rule>: <处理方式>` 显式说明所有权/边界/释放等后果处理；未注明的激进写法会使 lint 失败，已注明的写法继续由 ASan/UBSan/LeakSanitizer 与测试验证；
-- 公开基线清单校验与 Python 工具语法检查。
+- **`ci.yml`**（push/PR 到 `main`、手动、可被发布工作流复用 `workflow_call`）
+  - Windows MSVC Debug 构建与全部 CTest（warnings-as-errors）；
+  - Ubuntu Linux GCC Debug 构建与全部 CTest（warnings-as-errors）；
+  - **ASan + UBSan（含 LeakSanitizer）** 构建与全部 CTest（`linux-gcc-sanitize` preset，`halt_on_error=1`）；
+  - **C++ 安全 lint 与 clang-format 检查**（`tools/lint_cpp.py`，固定 clang-format 22.1.8）：不禁止底层/激进写法（原始 `new/delete`、手动分配、C 字符串/输入函数等），但要求在同一行或上一行用 `// fogre-lint: handled <rule>: <处理方式>` 显式说明所有权/边界/释放等后果处理；
+  - 公开基线清单校验（`uv sync --locked`）、文档完整性/链接门禁（`tools/check_docs.py`）与 Python 工具语法检查。
+- **`workflow-lint.yml`**：使用 `actionlint` v1.7.7 校验 GitHub Actions 工作流语法与表达式。
+- **`security.yml`**（push/PR 到 `main`、每周定时、手动）
+  - **CodeQL C/C++ 分析**：CMake Debug 构建后生成 SARIF，并在任务内按 inline `codeql[rule]` 注释与文件级白名单评估，存在未豁免发现时失败；
+  - **Gitleaks 密钥扫描**：固定版本 8.30.1 与 SHA-256 校验，按 `.gitleaks.toml` 扫描工作树。
 
 本地复现：
 
 ```powershell
 # C++ 安全模式 lint + 格式化检查（需要 clang-format 在 PATH）
 uv run python tools/lint_cpp.py
+
+# 文档链接与必需文件检查
+uv run python tools/check_docs.py
 
 # Linux ASan/UBSan + warnings-as-errors
 pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize

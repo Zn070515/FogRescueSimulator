@@ -45,6 +45,7 @@
 - [`reports/2026-12-14-w5-model-profile-inference.md`](reports/2026-12-14-w5-model-profile-inference.md) — ModelProfile、图像预处理与分类模型推理适配验证
 - [`reports/2026-12-14-cpp-memory-safety-review.md`](reports/2026-12-14-cpp-memory-safety-review.md) — C++ 内存安全（野指针/泄漏/UB/资源释放）审查与 Sanitizer 结果
 - [`reports/2026-12-14-w2-w3-async-algorithm-mode.md`](reports/2026-12-14-w2-w3-async-algorithm-mode.md) — 异步算法 Worker 模式与耗时记录验证
+- [`reports/2026-12-14-ci-workflow-review.md`](reports/2026-12-14-ci-workflow-review.md) — 对照 ArtFlow 的 CI / Workflow / Lint 审查与加固记录
 
 ## 基线与配置
 
