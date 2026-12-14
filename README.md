@@ -15,12 +15,13 @@
 - 首版 ONNX 模型推理切片（`OnnxModel` 动态加载 ONNX Runtime C API 执行真实推理，`ModelProfile` schema v1 严格配置、`preprocess_frame` 图像预处理、`OnnxModelAlgorithm` 分类推理与源帧绑定 `DebugOutput`；未配置运行库时推理测试标记 `Skipped`）；
 - 复杂 TFLite 模型推理切片（`TfliteModel` 动态加载 LiteRT C API；任意合法模型文件不因输入输出数量、形状（含动态维度）、数据类型或量化种类被拒绝，暴露多 IO 张量元数据，支持 `resize_input` 动态形状解析与多 IO 原始字节推理；已用仓库内动态多 IO 夹具与本地 160×160 INT8 5 类 YOLOv3 模型对照验证；无运行库时测试标记 `Skipped`）；
 - 场景驱动的 raylib/OpenGL 离屏渲染 PoC，以及演示级真实像素算法 `DemoVisionAlgorithm` 与闭环演示程序（真实渲染观察帧→像素检测→延迟/抖动/噪声指令记录）；
+- 正式可选渲染模块 `FogRescue::Render` 与真实观测链路（`FOGRE_BUILD_RENDERER=ON`，默认构建/CI 不依赖 raylib/GPU）：消费不可变 `WorldSnapshot`，实现开发者/裁判/比赛显示/车辆摄像头四类固定分辨率视图、车辆位姿驱动相机、场景 yaw 与多 QR 贴图、实验性雾区光程遮挡、虚拟显示屏刷新→滚动快门/径向畸变/曝光实验拍屏相机→`kScreenCapture` 观测帧链路；`RenderObservationSource` 按仿真时间驱动刷新与采集，实验光学参数统一标记未标定（`optics_calibrated=0`）；
 - W4 无头工作台核心（`WorkbenchController` 运行/暂停/单步/重置/参数变更事件、可见遥测、有界运行时历史与流式事件回调、有界实验日志 JSON/CSV 导出、严格加载、基于 `session_generation` 的跨会话重放过滤、帧像素预算缓存；`poc/workbench_demo` 无头演示程序）；
 - W5 检测模型切片（`ModelProfile` schema v2 支持 letterbox 与 `yolo_grid` 检测 Profile、YOLO 网格解码/逐类 NMS、`TfliteModelAlgorithm` 支持 float32/int8/uint8 量化转换与真实 TFLite 推理，分类/检测结果绑定源帧 `DebugOutput`；`config/models/yolo_grid_detection.example.json` 示例）；
 - W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；`MissionEngine` 已接入运行时世界事务并更新 `VirtualState.mission_events_recorded`；`VehicleCameraMount` 将权威车辆位姿映射到渲染相机，闭环演示输出 `pose_trace.csv`；示例 `config/missions/demo_fog_rescue_experimental.json`）；
 - 世界语义与安全基线（示例场景虚拟道路/边界/QR 归入 Virtual World，实体交互属性显式化；交易式步进保证控制指令不影响过去物理区间；指令乱序/NaN 拒绝、转向噪声按语义分单位、时间与任务超时溢出检查、量化转换限幅顺序、动态库热重载并发互斥）。
 
-**尚未完成**：图形化工作台/模型工作区界面、正式比赛视觉算法与完整雾区/拍屏相机光学模型、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
+**尚未完成**：图形化工作台/模型工作区界面、经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）、真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）、正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -73,17 +74,21 @@ uv run python tools/verify_baseline.py
 uv run --extra poc python tools/poc/generate_qr_asset.py build/render_poc/qr.png   # 渲染/闭环演示需要 OpenCV
 ```
 
-### 可选：渲染 PoC 与闭环演示
+### 可选：正式渲染模块、渲染 PoC 与闭环演示
 
-渲染与闭环演示目标默认关闭，需要网络拉取 raylib 5.5（FetchContent）与可用的 OpenGL 环境：
+渲染目标默认关闭，需要网络拉取 raylib 5.5（FetchContent）与可用的 OpenGL 环境。仅需正式渲染器/阶段演示时使用 `-DFOGRE_BUILD_RENDERER=ON`；构建渲染 PoC 时使用 `-DFOGRE_BUILD_RENDER_POC=ON`（会自动启用正式渲染器）：
 
 ```powershell
 cmake -S . -B build/render-poc -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOGRE_BUILD_RENDER_POC=ON
-cmake --build build/render-poc --target fogrescue_render_poc fogrescue_closed_loop_demo
+cmake --build build/render-poc --target fogrescue_render_poc fogrescue_closed_loop_demo fogrescue_render_stage_demo
 # 生成 QR 贴图后运行（示例，路径为相对路径）
 uv run --extra poc python tools/poc/generate_qr_asset.py build/render_poc/qr.png ES1-142-B-P4
 build/render-poc/poc/render_poc/fogrescue_closed_loop_demo.exe config/scenes/demo_fog_rescue.json build/render_poc/qr.png build/render_poc/closed_loop 320 240
 uv run --extra poc python tools/poc/verify_closed_loop.py build/render_poc/closed_loop
+
+# 四类视图 + 拍屏观测阶段演示（输出 developer/referee/competition_display/vehicle_camera/capture_camera 与元数据）
+build/render-poc/src/renderer/fogrescue_render_stage_demo.exe config/scenes/demo_fog_rescue.json build/render_poc/stage "ES1-142-B-P4=build/render_poc/qr.png"
+uv run --extra poc python tools/poc/verify_render_stage.py build/render_poc/stage
 ```
 
 ONNX 模型推理测试需要本机可用的 ONNX Runtime 共享库（Windows `onnxruntime.dll` / Linux `libonnxruntime.so`），通过 `-DFOGRE_ORT_LIBRARY=<path>` 或环境变量 `FOGRE_ORT_LIBRARY` 提供；未提供时 `core.onnx_model` 标记为 `Skipped`。测试模型可由 `python tools/poc/generate_tiny_onnx_model.py tests/models/tiny_add.onnx` 生成。
@@ -138,7 +143,7 @@ FogRescueSimulator/
 ├── include/fogrescue/     # 公共头文件（c_api / core / algorithms）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 算法实现（DemoVisionAlgorithm、OnnxModelAlgorithm；独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件（27 项；ONNX/LiteRT 运行库相关推理项在无运行库时 Skipped）
+├── tests/                 # CTest 测试套件（30 项；ONNX/LiteRT 运行库相关推理项在无运行库时 Skipped）
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API、LiteRT C API 头文件）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
