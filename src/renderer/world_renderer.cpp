@@ -54,7 +54,8 @@ void validate_config(RendererConfig const& config)
         !(config.vertical_fov_deg < 180.0)) {
         throw RenderInitError("renderer vertical_fov_deg must be in (0, 180)");
     }
-    if (config.hidden_window_width <= 0 || config.hidden_window_height <= 0) {
+    if (!config.use_existing_window &&
+        (config.hidden_window_width <= 0 || config.hidden_window_height <= 0)) {
         throw RenderInitError("renderer hidden window dimensions must be positive");
     }
     validate_camera_pose(config.developer_camera, "developer");
@@ -237,13 +238,21 @@ struct WorldRenderer::Impl
     {
         validate_config(input);
         config = std::move(input);
-        SetTraceLogLevel(LOG_WARNING);
-        SetConfigFlags(FLAG_WINDOW_HIDDEN);
-        InitWindow(config.hidden_window_width, config.hidden_window_height, "FogRescue Renderer");
-        if (!IsWindowReady()) {
-            throw RenderInitError("failed to initialize hidden raylib/OpenGL window");
+        if (config.use_existing_window) {
+            if (!IsWindowReady()) {
+                throw RenderInitError(
+                    "renderer use_existing_window requires an initialized raylib window");
+            }
+        } else {
+            SetTraceLogLevel(LOG_WARNING);
+            SetConfigFlags(FLAG_WINDOW_HIDDEN);
+            InitWindow(config.hidden_window_width, config.hidden_window_height,
+                       "FogRescue Renderer");
+            if (!IsWindowReady()) {
+                throw RenderInitError("failed to initialize hidden raylib/OpenGL window");
+            }
+            window_ready = true;
         }
-        window_ready = true;
         target = LoadRenderTexture(config.view_width, config.view_height);
         if (target.texture.id == 0U || target.texture.width != config.view_width ||
             target.texture.height != config.view_height) {

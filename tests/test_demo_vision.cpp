@@ -1,6 +1,7 @@
 // Demo vision algorithm: real pixel-based road/red-entity detection on Frame data.
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -182,6 +183,60 @@ int main()
             FOGRE_CHECK_NEAR(result.command->speed_mps, 0.5, 1e-12);
         }
         FOGRE_CHECK(result.debug.detections.size() == 1);
+    }
+
+    // set_config validates and updates live configuration; reset preserves it.
+    {
+        std::vector<std::uint8_t> pixels = blank_rgb();
+        fill_rect_rgb(pixels, 40, 60, 60, 80, 245, 245, 245);
+        DemoVisionAlgorithm algorithm;
+        DemoVisionConfig updated = algorithm.config();
+        updated.cruise_speed_mps = 1.75;
+        updated.slowed_speed_mps = 0.25;
+        updated.steering_gain_rad = 0.2;
+        algorithm.set_config(updated);
+        FOGRE_CHECK_NEAR(algorithm.config().cruise_speed_mps, 1.75, 1e-12);
+        auto changed = algorithm.on_step(bundle_for(make_frame(pixels, 20)), 0);
+        FOGRE_CHECK(changed.command.has_value());
+        if (changed.command) {
+            FOGRE_CHECK_NEAR(changed.command->speed_mps, 1.75, 1e-12);
+        }
+        algorithm.on_reset();
+        FOGRE_CHECK(algorithm.frames_processed() == 0);
+        FOGRE_CHECK_NEAR(algorithm.config().cruise_speed_mps, 1.75, 1e-12);
+        auto after_reset = algorithm.on_step(bundle_for(make_frame(pixels, 21)), 0);
+        FOGRE_CHECK(after_reset.command.has_value());
+        if (after_reset.command) {
+            FOGRE_CHECK_NEAR(after_reset.command->speed_mps, 1.75, 1e-12);
+        }
+
+        bool bad_nan = false;
+        bool bad_negative = false;
+        bool bad_updated_threshold = false;
+        DemoVisionConfig invalid = algorithm.config();
+        invalid.steering_gain_rad = std::numeric_limits<double>::quiet_NaN();
+        try {
+            algorithm.set_config(invalid);
+        } catch (std::invalid_argument const&) {
+            bad_nan = true;
+        }
+        invalid = algorithm.config();
+        invalid.cruise_speed_mps = -0.1;
+        try {
+            algorithm.set_config(invalid);
+        } catch (std::invalid_argument const&) {
+            bad_negative = true;
+        }
+        invalid = algorithm.config();
+        invalid.red_area_threshold = 1.5;
+        try {
+            algorithm.set_config(invalid);
+        } catch (std::invalid_argument const&) {
+            bad_updated_threshold = true;
+        }
+        FOGRE_CHECK(bad_nan && bad_negative && bad_updated_threshold);
+        FOGRE_CHECK_NEAR(algorithm.config().cruise_speed_mps, 1.75, 1e-12);
+        FOGRE_CHECK_NEAR(algorithm.config().steering_gain_rad, 0.2, 1e-12);
     }
 
     return fogrescue::test::summary("test_demo_vision");

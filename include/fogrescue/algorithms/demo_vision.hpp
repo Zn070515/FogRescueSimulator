@@ -37,6 +37,10 @@ class DemoVisionAlgorithm : public fogrescue::core::IAlgorithm
     auto frames_processed() const noexcept -> std::uint64_t;
     auto config() const noexcept -> DemoVisionConfig const&;
 
+    /// Validates and replaces the algorithm configuration. Throws
+    /// std::invalid_argument on invalid values; existing config is preserved on failure.
+    void set_config(DemoVisionConfig config);
+
    private:
     DemoVisionConfig config_;
     std::uint64_t frames_processed_ = 0;

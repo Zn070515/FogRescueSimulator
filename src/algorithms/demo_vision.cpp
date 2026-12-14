@@ -24,20 +24,31 @@ auto finite_non_negative(double value) noexcept -> bool
     return std::isfinite(value) && value >= 0.0;
 }
 
+void validate_config(DemoVisionConfig const& config)
+{
+    if (!finite_non_negative(config.cruise_speed_mps) ||
+        !finite_non_negative(config.slowed_speed_mps) ||
+        !finite_non_negative(config.steering_gain_rad) ||
+        !finite_non_negative(config.red_area_threshold) ||
+        !finite_non_negative(config.min_road_brightness)) {
+        throw std::invalid_argument("demo vision config values must be finite and non-negative");
+    }
+    if (config.red_area_threshold > 1.0 || config.min_road_brightness > 255.0) {
+        throw std::invalid_argument("demo vision threshold outside valid range");
+    }
+}
+
 }  // namespace
 
 DemoVisionAlgorithm::DemoVisionAlgorithm(DemoVisionConfig config) : config_(config)
 {
-    if (!finite_non_negative(config_.cruise_speed_mps) ||
-        !finite_non_negative(config_.slowed_speed_mps) ||
-        !finite_non_negative(config_.steering_gain_rad) ||
-        !finite_non_negative(config_.red_area_threshold) ||
-        !finite_non_negative(config_.min_road_brightness)) {
-        throw std::invalid_argument("demo vision config values must be finite and non-negative");
-    }
-    if (config_.red_area_threshold > 1.0 || config_.min_road_brightness > 255.0) {
-        throw std::invalid_argument("demo vision threshold outside valid range");
-    }
+    validate_config(config_);
+}
+
+void DemoVisionAlgorithm::set_config(DemoVisionConfig config)
+{
+    validate_config(config);
+    config_ = config;
 }
 
 auto DemoVisionAlgorithm::on_init() -> AlgorithmStatus

@@ -79,6 +79,12 @@ struct RendererConfig
     /// Hidden host window size. Fixed view resolutions never depend on it.
     int hidden_window_width = 64;
     int hidden_window_height = 64;
+
+    /// When true, reuse an already-initialized caller window/GL context
+    /// (IsWindowReady() must be true before constructing WorldRenderer); the
+    /// renderer will not call InitWindow/CloseWindow or alter window config.
+    /// The caller must destroy the renderer before closing its window.
+    bool use_existing_window = false;
 };
 
 /// Optional formal renderer. Consumes immutable WorldSnapshot values only and
