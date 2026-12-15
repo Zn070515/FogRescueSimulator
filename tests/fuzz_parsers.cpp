@@ -4,11 +4,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/frame_codec.hpp"
 #include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/model_profile.hpp"
 #include "fogrescue/core/scene.hpp"
@@ -20,7 +23,7 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
     if (data == nullptr || size == 0U) {
         return;
     }
-    const std::uint8_t mode = static_cast<std::uint8_t>(data[0] % 5U);
+    const std::uint8_t mode = static_cast<std::uint8_t>(data[0] % 6U);
     const std::string_view text(reinterpret_cast<char const*>(data + 1U), size - 1U);
     try {
         switch (mode) {
@@ -47,8 +50,38 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
                 (void)replay.for_generation(1);
                 break;
             }
-            default: {
+            case 4U: {
                 (void)fogrescue::core::base64_decode(text);
+                break;
+            }
+            default: {
+                if (size < 4U) {
+                    break;
+                }
+                const std::uint8_t format_code = static_cast<std::uint8_t>(data[1] % 3U);
+                const fogrescue::core::PixelFormat format =
+                    format_code == 0U   ? fogrescue::core::PixelFormat::kRgb8
+                    : format_code == 1U ? fogrescue::core::PixelFormat::kBgr8
+                                        : fogrescue::core::PixelFormat::kGray8;
+                const int width = 1 + static_cast<int>(data[2] % 16U);
+                const int height = 1 + static_cast<int>(data[3] % 16U);
+                const std::size_t channels =
+                    format == fogrescue::core::PixelFormat::kGray8 ? 1U : 3U;
+                const std::size_t raw_bytes =
+                    static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * channels;
+                const std::span<const std::uint8_t> payload(data + 4U, size - 4U);
+                (void)fogrescue::core::frsq_decompress(payload, raw_bytes, width, height, format);
+                if (payload.size() >= raw_bytes) {
+                    const auto encoded = fogrescue::core::frsq_compress(payload.first(raw_bytes),
+                                                                        width, height, format);
+                    if (encoded.has_value()) {
+                        const auto decoded = fogrescue::core::frsq_decompress(
+                            *encoded, raw_bytes, width, height, format);
+                        if (decoded.size() != raw_bytes) {
+                            throw std::runtime_error("FRSQ roundtrip size mismatch");
+                        }
+                    }
+                }
                 break;
             }
         }
@@ -103,6 +136,16 @@ int main()
         make_seed(0, "{"),
         make_seed(2, "["),
         make_seed(3, "{\"events\":[{\"sequence\":4294967296}]}"),
+        [] {
+            std::vector<std::uint8_t> bytes{5U, 0U, 3U, 2U};
+            const std::vector<std::uint8_t> payload{0xFEU, 1U, 2U, 3U, 0xFFU, 4U, 0U, 0U, 0U};
+            bytes.insert(bytes.end(), payload.begin(), payload.end());
+            return bytes;
+        }(),
+        [] {
+            std::vector<std::uint8_t> bytes{5U, 2U, 4U, 1U, 0xFEU, 0x33U, 0xC1U, 0x80U, 0xFFU};
+            return bytes;
+        }(),
     };
     std::size_t checks = 0;
     for (auto const& seed : seeds) {

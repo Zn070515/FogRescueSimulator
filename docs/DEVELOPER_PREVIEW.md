@@ -102,19 +102,20 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_
 
 场景语法严格校验，未知字段/非法层归属会拒绝加载；完整 schema 见 `docs/03_WORLD.md` 与 `include/fogrescue/core/scene.hpp`。
 
-## 6. 二进制帧侧车录制与回放（FGFS v1）
+## 6. 二进制帧侧车录制与回放（FGFS v2 + FRSQ 无损压缩）
 
-事件日志与像素持久化分离：`--frame-store=on` 时工作台在输出目录写出 `experiment.frames.bin`（FGFS v1 格式，文件头 16 字节，每条记录 88 字节头 + 像素载荷 + CRC-32）。观测事件 payload 仅保存紧凑引用：
+事件日志与像素持久化分离：`--frame-store=on` 时工作台在输出目录写出 `experiment.frames.bin`（FGFS v2 格式，文件头 16 字节，每条记录 112 字节头 + 存储载荷 + CRC-32；读取器兼容旧 v1 88 字节 raw 记录）。观测事件 payload 仅保存紧凑引用（`payload_bytes`/`crc32` 仍为原始逻辑像素值）：
 
 ```json
 "frame_store": {"file": "experiment.frames.bin", "record_index": 3, "payload_bytes": 1166400, "crc32": 123456789}
 ```
 
-`recording.frame_store` 写入 Manifest v4，记录格式版本、文件名、上限、覆盖策略与抽帧步长；`workbench_state.json` 的 `frame_store` 字段导出实时统计（stored/dropped/evicted/active_records/current_bytes/error）。
+- 压缩：默认 `auto_frsq` 对打包 RGB8/BGR8/GRAY8 帧尝试 FRSQ 无损编码（面向合成渲染/显示屏/拍屏帧的 64 项颜色索引、小幅 DIFF/LUMA、短/长 RUN、RGB raw；输出严格小于原始大小才采用，否则该记录回退 raw 不膨胀；带行 padding 的帧回退 raw）。记录头显式保存 `codec`、`stored_crc32`、`stored_bytes`；读取先校验存储 CRC，再解码并校验原始 CRC。`--frame-store-compression=raw` 可强制仅存原始像素（仍为 v2 帧格式）。实测渲染场景 720×540 RGB8 帧约 44–48x 压缩（单帧 ~1.17 MB → ~25 KB），Release 压缩吞吐约 2.3–2.8 GB/s。
+- `recording.frame_store` 写入 Manifest v4，记录格式版本（2）、文件名、上限、覆盖策略、压缩策略（`compression: auto_frsq|raw`）与抽帧步长；`workbench_state.json` 的 `frame_store` 字段导出实时统计（stored/compressed/evicted/active_records/current_bytes/payload_bytes_written/stored_payload_bytes_written/error）。
 
-- CLI：`--frame-store=on|off`、`--frame-store-budget-mb=N`（默认 256）、`--frame-store-stride=N`（默认 1，每 N 个交付观测存一帧，长时录制可降频）、`--frame-store-overflow=drop_oldest|drop_new`（默认 `drop_oldest`；预算满时淘汰最旧记录并将存活记录压缩重写到预算一半以下，再追加新帧；`drop_new` 则保持旧记录并显式记录 `frame_store_budget` 省略原因）。
+- CLI：`--frame-store=on|off`、`--frame-store-budget-mb=N`（默认 256）、`--frame-store-stride=N`（默认 1，每 N 个交付观测存一帧，长时录制可降频）、`--frame-store-overflow=drop_oldest|drop_new`（默认 `drop_oldest`；预算满时淘汰最旧记录并将存活记录压缩重写到预算一半以下，再追加新帧；`drop_new` 则保持旧记录并显式记录 `frame_store_budget` 省略原因）、`--frame-store-compression=auto_frsq|raw`（默认 `auto_frsq`；调参项要求显式 `--frame-store=on`）。
 - 启用侧车时不再为像素写内联 `frame_pixels_base64`；未启用时保留旧 `--record-frame-pixels=on` 内联模式及旧日志回放兼容。
-- 回放工作区加载实验 JSON 后自动定位同目录侧车，严格校验文件头/记录边界/单调 `record_index`/元数据一致性，读取载荷时校验 CRC-32；侧车缺失、损坏、文件名越界、记录被预算淘汰或引用元数据不匹配时，日志本身仍可加载，但帧预览显示明确错误且不伪造像素。
+- 回放工作区加载实验 JSON 后自动定位同目录侧车，严格校验文件头/记录边界/单调 `record_index`/元数据一致性，读取载荷时校验存储与原始 CRC-32 并按 codec 解码；侧车缺失、损坏、文件名越界、记录被预算淘汰或引用元数据不匹配时，日志本身仍可加载，但帧预览显示明确错误且不伪造像素。
 - 示例（录制 -> 校验 -> 回放）：
 
 ```powershell
@@ -200,7 +201,7 @@ uv run python tools/lint_cpp.py
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
 - 动态行人支持脚本路径与两类实验行为（dwell_patrol / yield_to_vehicle），但不含完整行为机、意图规划/社交避让、信号灯规则或实体-实体物理碰撞；yield 距离为参考点平面距离。
 - C ABI v1/v2/v3 仍为实验性草案；无场外定位传输、长度化字符串、沙箱隔离或插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务对重写 `accepts_task_kind()` 的进程内 C++ 算法与声明任务位的 ABI v3 插件开放，v1/v2 插件保持 observation-only。
-- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案。
+- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是逐帧 FRSQ 无损压缩（高熵/padding stride 帧回退 raw）的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案；录制写入仍同步逐帧 flush，异步写队列/分段文件与事务替换尚未实现。
 - 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 离线重渲染工具 `fogrescue_rerender`（`FOGRE_BUILD_RENDERER=ON` 时构建）可基于确定性重仿真 + 录制输入帧，按请求时间（零阶保持最近快照）以 developer/referee/competition/vehicle 任意视角输出 PNG；它使用 Virtual Ground Truth 位姿与权威实体状态，不重放定位噪声/丢包、拍屏曝光/滚动快门/畸变或录制时显示刷新时序，`competition` 输出是直接渲染的虚拟显示画面而非拍屏观测帧；需要外部 QR 纹理，不包含在默认 core-only 包中；详见 ADR-040 与 `verify_rerender.py`。
 - 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或视频编码压缩。

@@ -178,8 +178,8 @@ def main() -> int:
         frame_store = state.get("frame_store") or {}
         check(frame_store.get("enabled") is True, "frame store enabled in state")
         check(frame_store.get("healthy") is True, "frame store healthy in state")
-        check(frame_store.get("format") == "FGFS" and frame_store.get("format_version") == 1,
-              "frame store format is FGFS v1")
+        check(frame_store.get("format") == "FGFS" and frame_store.get("format_version") == 2,
+              "frame store format is FGFS v2")
         check(frame_store.get("file") == "experiment.frames.bin",
               "frame store sidecar file name recorded")
         check(int(frame_store.get("frames_stored", 0)) >= 1,
@@ -188,6 +188,12 @@ def main() -> int:
               "frame store has active records")
         check(int(frame_store.get("current_bytes", 0)) > 0,
               "frame store current bytes > 0")
+        check(int(frame_store.get("frames_compressed", 0)) <=
+              int(frame_store.get("frames_stored", 0)),
+              "frame store compressed frame count bounded by stored frames")
+        check(int(frame_store.get("stored_payload_bytes_written", 0)) <=
+              int(frame_store.get("payload_bytes_written", 0)),
+              "frame store stored payload bytes <= raw payload bytes")
         sidecar = out_dir / "experiment.frames.bin"
         check(sidecar.is_file() and sidecar.stat().st_size == int(frame_store.get("current_bytes", -1)),
               "binary sidecar exists with reported byte size")
@@ -199,8 +205,10 @@ def main() -> int:
                 "frame_store") or {}
             check(metadata_frame_store.get("enabled") is True and
                   metadata_frame_store.get("format") == "FGFS" and
+                  metadata_frame_store.get("format_version") == 2 and
+                  metadata_frame_store.get("compression") in ("auto_frsq", "raw") and
                   metadata_frame_store.get("file") == "experiment.frames.bin",
-                  "experiment manifest records FGFS frame store identity")
+                  "experiment manifest records FGFS v2 frame store identity")
             observations = [
                 event for event in manifest.get("events", [])
                 if event.get("kind") == "observation"

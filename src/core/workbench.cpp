@@ -383,6 +383,8 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         {"file", frame_store_active ? config.frame_store.path.filename().string() : ""},
         {"max_bytes", config.frame_store.max_bytes},
         {"overflow", frame_store_overflow_name(config.frame_store.overflow)},
+        {"compression",
+         config.frame_store.compression == FrameStoreCompression::kRawOnly ? "raw" : "auto_frsq"},
         {"frame_stride", config.frame_store.frame_stride}};
     metadata["recording"] = std::move(recording);
     metadata["determinism"] =
@@ -453,6 +455,7 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         store_config.path = config_.frame_store.path;
         store_config.max_bytes = config_.frame_store.max_bytes;
         store_config.overflow = config_.frame_store.overflow;
+        store_config.compression = config_.frame_store.compression;
         frame_store_ = std::make_unique<ExperimentFrameStore>(store_config);
     }
     runtime_.set_event_callbacks(RuntimeEventCallbacks{

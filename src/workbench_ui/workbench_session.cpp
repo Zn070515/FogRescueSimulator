@@ -94,6 +94,10 @@ void validate_config(WorkbenchSessionConfig const& config)
     if (config.frame_store_stride == 0U) {
         throw std::invalid_argument("frame store stride must be positive");
     }
+    if (config.frame_store_compression != core::FrameStoreCompression::kAutoFrsq &&
+        config.frame_store_compression != core::FrameStoreCompression::kRawOnly) {
+        throw std::invalid_argument("unsupported frame store compression mode");
+    }
     if (config.experimental_kinematic_vehicle) {
         if (!std::isfinite(config.kinematic_vehicle.wheelbase_m) ||
             !(config.kinematic_vehicle.wheelbase_m > 0.0) ||
@@ -292,6 +296,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     }
     workbench_config.frame_store.max_bytes = config_.frame_store_budget_bytes;
     workbench_config.frame_store.overflow = config_.frame_store_overflow;
+    workbench_config.frame_store.compression = config_.frame_store_compression;
     workbench_config.frame_store.frame_stride = config_.frame_store_stride;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
@@ -826,7 +831,9 @@ auto WorkbenchSession::export_state_json() const -> std::string
         {"frames_dropped_budget", frame_store.frames_dropped_budget},
         {"frames_dropped_io", frame_store.frames_dropped_io},
         {"frames_evicted", frame_store.frames_evicted},
+        {"frames_compressed", frame_store.frames_compressed},
         {"payload_bytes_written", frame_store.payload_bytes_written},
+        {"stored_payload_bytes_written", frame_store.stored_payload_bytes_written},
         {"frame_stride", config_.frame_store_stride},
         {"overflow", config_.frame_store_overflow == core::FrameStoreOverflow::kDropOldest
                          ? "drop_oldest"

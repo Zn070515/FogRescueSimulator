@@ -193,6 +193,7 @@ auto format_lines(Json const& metadata) -> std::vector<std::string>
                     " file=" + string_or(frame_store, "file", "-") +
                     " format=" + string_or(frame_store, "format", "-") + "v" +
                     std::to_string(int_or(frame_store, "format_version", 0)) +
+                    " compression=" + string_or(frame_store, "compression", "-") +
                     " stride=" + std::to_string(int_or(frame_store, "frame_stride", 1)));
     lines.push_back("determinism: " + string_or(metadata, "determinism"));
     return lines;

@@ -13,7 +13,8 @@ namespace fogrescue::core {
 namespace {
 
 constexpr std::size_t kFileHeaderSize = 16U;
-constexpr std::size_t kRecordHeaderSize = 88U;
+constexpr std::size_t kRecordHeaderSizeV1 = 88U;
+constexpr std::size_t kRecordHeaderSize = 112U;  // v2 writer header size (array upper bound)
 constexpr std::array<std::uint8_t, 4> kFileMagic{'F', 'G', 'F', 'S'};
 constexpr std::array<std::uint8_t, 4> kRecordMagic{'F', 'R', 'E', 'C'};
 constexpr std::uint64_t kMinimumBudgetBytes = kFileHeaderSize + kRecordHeaderSize + 1U;
@@ -99,7 +100,8 @@ auto make_file_header() noexcept -> std::array<std::uint8_t, kFileHeaderSize>
     return header;
 }
 
-auto make_record_header(Frame const& frame, std::uint64_t record_index, std::uint32_t crc32)
+auto make_record_header(Frame const& frame, std::uint64_t record_index, std::uint32_t raw_crc32,
+                        FrameCodec codec, std::uint32_t stored_crc32, std::uint64_t stored_bytes)
     -> std::array<std::uint8_t, kRecordHeaderSize>
 {
     std::array<std::uint8_t, kRecordHeaderSize> header{};
@@ -115,9 +117,14 @@ auto make_record_header(Frame const& frame, std::uint64_t record_index, std::uin
     write_u32(header, 56U, static_cast<std::uint32_t>(pixel_format_code(frame.pixel_format())));
     write_u32(header, 60U, static_cast<std::uint32_t>(frame.channels()));
     write_u32(header, 64U, static_cast<std::uint32_t>(frame.stride()));
-    write_u32(header, 68U, crc32);
+    write_u32(header, 68U, raw_crc32);
     write_u64(header, 72U, static_cast<std::uint64_t>(frame.byte_size()));
     write_u64(header, 80U, 0U);
+    // v2 extension fields (v1 headers end at 88 bytes).
+    write_u32(header, 88U, static_cast<std::uint32_t>(codec));
+    write_u32(header, 92U, stored_crc32);
+    write_u64(header, 96U, stored_bytes);
+    write_u64(header, 104U, 0U);
     return header;
 }
 
@@ -168,6 +175,10 @@ struct ExperimentFrameStore::Impl
         if (config.max_bytes < kMinimumBudgetBytes) {
             throw std::invalid_argument(
                 "frame store max_bytes is too small for headers and a frame");
+        }
+        if (config.compression != FrameStoreCompression::kRawOnly &&
+            config.compression != FrameStoreCompression::kAutoFrsq) {
+            throw std::invalid_argument("unsupported frame store compression mode");
         }
         if (config.path.has_parent_path()) {
             std::error_code dir_error;
@@ -326,36 +337,41 @@ struct ExperimentFrameStore::Impl
         return true;
     }
 
-    auto append_record(Frame const& frame, std::uint64_t payload_bytes) -> FrameStoreStoreResult
+    auto append_record(Frame const& frame, std::uint64_t raw_bytes, std::uint64_t stored_bytes,
+                       FrameCodec codec, std::uint32_t raw_crc32,
+                       std::span<const std::uint8_t> stored_payload, std::uint32_t stored_crc32)
+        -> FrameStoreStoreResult
     {
-        const auto payload_span = std::span<const std::uint8_t>(frame.data(), payload_bytes);
-        const std::uint32_t crc32 = frame_store_crc32(payload_span);
         const std::uint64_t record_index = next_record_index;
         const std::array<std::uint8_t, kRecordHeaderSize> header =
-            make_record_header(frame, record_index, crc32);
+            make_record_header(frame, record_index, raw_crc32, codec, stored_crc32, stored_bytes);
         file.write(reinterpret_cast<char const*>(header.data()),
                    static_cast<std::streamsize>(header.size()));
-        file.write(reinterpret_cast<char const*>(frame.data()),
-                   static_cast<std::streamsize>(payload_bytes));
+        file.write(reinterpret_cast<char const*>(stored_payload.data()),
+                   static_cast<std::streamsize>(stored_bytes));
         file.flush();
         if (!file) {
             mark_failed("failed writing frame store record");
             stats.frames_dropped_io++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
         }
-        const std::uint64_t total_bytes = kRecordHeaderSize + payload_bytes;
+        const std::uint64_t total_bytes = kRecordHeaderSize + stored_bytes;
         active.push_back(ActiveRecord{record_index, current_bytes, total_bytes});
         current_bytes += total_bytes;
         ++next_record_index;
         stats.frames_stored++;
-        stats.payload_bytes_written += payload_bytes;
+        if (codec == FrameCodec::kFrsq) {
+            stats.frames_compressed++;
+        }
+        stats.payload_bytes_written += raw_bytes;
+        stats.stored_payload_bytes_written += stored_bytes;
         stats.current_bytes = current_bytes;
         stats.active_records = active.size();
         FrameStoreRecordRef ref;
         ref.file = file_name;
         ref.record_index = record_index;
-        ref.payload_bytes = payload_bytes;
-        ref.crc32 = crc32;
+        ref.payload_bytes = raw_bytes;
+        ref.crc32 = raw_crc32;
         return FrameStoreStoreResult{FrameStoreStoreStatus::kStored, std::move(ref)};
     }
 
@@ -382,11 +398,39 @@ struct ExperimentFrameStore::Impl
             stats.frames_dropped_io++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
         }
-        if (payload_bytes > std::numeric_limits<std::uint64_t>::max() - kRecordHeaderSize) {
+        const auto raw_span = std::span<const std::uint8_t>(frame.data(), payload_bytes);
+        const std::uint32_t raw_crc32 = frame_store_crc32(raw_span);
+        FrameCodec codec = FrameCodec::kRaw;
+        std::vector<std::uint8_t> compressed;
+        std::span<const std::uint8_t> stored_payload = raw_span;
+        const bool packed_layout =
+            frame.stride() == static_cast<std::size_t>(frame.width()) * frame.channels();
+        if (config.compression == FrameStoreCompression::kAutoFrsq && packed_layout) {
+            try {
+                auto encoded =
+                    frsq_compress(raw_span, frame.width(), frame.height(), frame.pixel_format());
+                if (encoded.has_value() && !encoded->empty() && encoded->size() < raw_span.size()) {
+                    compressed = std::move(*encoded);
+                    codec = FrameCodec::kFrsq;
+                    stored_payload =
+                        std::span<const std::uint8_t>(compressed.data(), compressed.size());
+                }
+            } catch (std::exception const&) {
+                // Valid frames should not fail codec input validation; fall back
+                // to raw storage rather than failing the runtime callback path.
+                codec = FrameCodec::kRaw;
+                compressed.clear();
+                stored_payload = raw_span;
+            }
+        }
+        const std::uint64_t stored_bytes = static_cast<std::uint64_t>(stored_payload.size());
+        const std::uint32_t stored_crc32 =
+            codec == FrameCodec::kFrsq ? frame_store_crc32(stored_payload) : raw_crc32;
+        if (stored_bytes > std::numeric_limits<std::uint64_t>::max() - kRecordHeaderSize) {
             stats.frames_dropped_budget++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
         }
-        const std::uint64_t record_total = kRecordHeaderSize + payload_bytes;
+        const std::uint64_t record_total = kRecordHeaderSize + stored_bytes;
         if (record_total > config.max_bytes - kFileHeaderSize) {
             stats.frames_dropped_budget++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
@@ -422,7 +466,8 @@ struct ExperimentFrameStore::Impl
             stats.current_bytes = current_bytes;
             stats.active_records = active.size();
         }
-        return append_record(frame, payload_bytes);
+        return append_record(frame, payload_bytes, stored_bytes, codec, raw_crc32, stored_payload,
+                             stored_crc32);
     }
 };
 
@@ -521,12 +566,14 @@ struct FrameStoreReader::Impl
         }
         const std::uint32_t version = read_u32(header, 4U);
         const std::uint32_t header_size = read_u32(header, 8U);
-        if (version != kFrameStoreFormatVersion) {
+        if (version != kFrameStoreFormatVersionV1 && version != kFrameStoreFormatVersion) {
             throw FrameStoreError("unsupported frame store version in " + file_name);
         }
         if (header_size != kFileHeaderSize) {
             throw FrameStoreError("invalid frame store header size in " + file_name);
         }
+        const std::size_t record_header_size =
+            version == kFrameStoreFormatVersionV1 ? kRecordHeaderSizeV1 : kRecordHeaderSize;
         std::uint64_t offset = kFileHeaderSize;
         bool has_previous_index = false;
         std::uint64_t previous_index = 0;
@@ -534,20 +581,20 @@ struct FrameStoreReader::Impl
             if (records.size() >= kMaxIndexedRecords) {
                 throw FrameStoreError("frame store record count limit exceeded: " + file_name);
             }
-            if (file_size - offset < kRecordHeaderSize) {
+            if (file_size - offset < record_header_size) {
                 throw FrameStoreError("truncated frame store record header in " + file_name);
             }
             std::array<std::uint8_t, kRecordHeaderSize> record_header{};
             input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
             input.read(reinterpret_cast<char*>(record_header.data()),
-                       static_cast<std::streamsize>(record_header.size()));
+                       static_cast<std::streamsize>(record_header_size));
             if (!input) {
                 throw FrameStoreError("failed to read frame store record header in " + file_name);
             }
             if (!std::equal(kRecordMagic.begin(), kRecordMagic.end(), record_header.begin())) {
                 throw FrameStoreError("invalid frame store record magic in " + file_name);
             }
-            if (read_u32(record_header, 4U) != kRecordHeaderSize) {
+            if (read_u32(record_header, 4U) != record_header_size) {
                 throw FrameStoreError("invalid frame store record header size in " + file_name);
             }
             FrameStoreRecordInfo info;
@@ -563,6 +610,32 @@ struct FrameStoreReader::Impl
             info.stride = read_u32(record_header, 64U);
             info.payload_crc32 = read_u32(record_header, 68U);
             info.payload_bytes = read_u64(record_header, 72U);
+            info.codec = FrameCodec::kRaw;
+            info.stored_bytes = info.payload_bytes;
+            info.stored_crc32 = info.payload_crc32;
+            if (version == kFrameStoreFormatVersion) {
+                const std::uint32_t codec_code = read_u32(record_header, 88U);
+                if (codec_code == static_cast<std::uint32_t>(FrameCodec::kRaw)) {
+                    info.codec = FrameCodec::kRaw;
+                } else if (codec_code == static_cast<std::uint32_t>(FrameCodec::kFrsq)) {
+                    info.codec = FrameCodec::kFrsq;
+                } else {
+                    throw FrameStoreError("unsupported frame store record codec in " + file_name);
+                }
+                info.stored_crc32 = read_u32(record_header, 92U);
+                info.stored_bytes = read_u64(record_header, 96U);
+                if (read_u64(record_header, 104U) != 0U) {
+                    throw FrameStoreError("non-zero reserved field in frame store record: " +
+                                          file_name);
+                }
+                if (info.codec == FrameCodec::kRaw && info.stored_bytes != info.payload_bytes) {
+                    throw FrameStoreError("raw frame store record stored size mismatch in " +
+                                          file_name);
+                }
+                if (info.codec == FrameCodec::kFrsq && info.stored_bytes == 0U) {
+                    throw FrameStoreError("empty compressed frame store record in " + file_name);
+                }
+            }
             if (has_previous_index && info.record_index <= previous_index) {
                 throw FrameStoreError("non-monotonic frame store record index in " + file_name);
             }
@@ -582,19 +655,24 @@ struct FrameStoreReader::Impl
             if (info.stride < minimum_stride) {
                 throw FrameStoreError("invalid row stride in frame store: " + file_name);
             }
+            if (info.codec == FrameCodec::kFrsq && info.stride != minimum_stride) {
+                throw FrameStoreError("compressed frame store record has padded stride in " +
+                                      file_name);
+            }
             const std::uint64_t expected_payload =
                 static_cast<std::uint64_t>(info.stride) * static_cast<std::uint64_t>(height);
             if (info.payload_bytes == 0U || info.payload_bytes != expected_payload) {
                 throw FrameStoreError("invalid payload size in frame store: " + file_name);
             }
-            if (info.payload_bytes > static_cast<std::uint64_t>(max_record_bytes)) {
+            if (info.payload_bytes > static_cast<std::uint64_t>(max_record_bytes) ||
+                info.stored_bytes > static_cast<std::uint64_t>(max_record_bytes)) {
                 throw FrameStoreError("frame store record exceeds payload limit: " + file_name);
             }
-            if (info.payload_bytes > file_size - offset - kRecordHeaderSize) {
+            if (info.stored_bytes > file_size - offset - record_header_size) {
                 throw FrameStoreError("truncated frame store record payload in " + file_name);
             }
-            info.payload_offset = offset + kRecordHeaderSize;
-            offset = info.payload_offset + info.payload_bytes;
+            info.payload_offset = offset + record_header_size;
+            offset = info.payload_offset + info.stored_bytes;
             records.push_back(info);
             has_previous_index = true;
             previous_index = info.record_index;
@@ -640,8 +718,8 @@ auto FrameStoreReader::find_record(std::uint64_t record_index) const noexcept
 auto FrameStoreReader::read_payload(FrameStoreRecordInfo const& record) const
     -> std::vector<std::uint8_t>
 {
-    if (record.payload_offset > impl_->file_size ||
-        record.payload_bytes > impl_->file_size - record.payload_offset) {
+    if (record.stored_bytes == 0U || record.payload_offset > impl_->file_size ||
+        record.stored_bytes > impl_->file_size - record.payload_offset) {
         throw FrameStoreError("frame store record payload lies outside file: " + impl_->file_name);
     }
     std::ifstream input(impl_->path, std::ios::binary);
@@ -652,11 +730,38 @@ auto FrameStoreReader::read_payload(FrameStoreRecordInfo const& record) const
     if (!input) {
         throw FrameStoreError("failed to seek frame store payload: " + impl_->file_name);
     }
-    std::vector<std::uint8_t> payload(static_cast<std::size_t>(record.payload_bytes));
-    input.read(reinterpret_cast<char*>(payload.data()),
-               static_cast<std::streamsize>(payload.size()));
-    if (input.gcount() != static_cast<std::streamsize>(payload.size())) {
+    std::vector<std::uint8_t> stored(static_cast<std::size_t>(record.stored_bytes));
+    input.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(stored.size()));
+    if (input.gcount() != static_cast<std::streamsize>(stored.size())) {
         throw FrameStoreError("truncated frame store payload read: " + impl_->file_name);
+    }
+    if (frame_store_crc32(stored) != record.stored_crc32) {
+        throw FrameStoreError("frame store stored payload CRC mismatch for record " +
+                              std::to_string(record.record_index) + " in " + impl_->file_name);
+    }
+    if (record.codec == FrameCodec::kRaw) {
+        if (stored.size() != record.payload_bytes) {
+            throw FrameStoreError("frame store raw payload size mismatch for record " +
+                                  std::to_string(record.record_index) + " in " + impl_->file_name);
+        }
+        if (frame_store_crc32(stored) != record.payload_crc32) {
+            throw FrameStoreError("frame store payload CRC mismatch for record " +
+                                  std::to_string(record.record_index) + " in " + impl_->file_name);
+        }
+        return stored;
+    }
+    std::vector<std::uint8_t> payload;
+    try {
+        payload = frsq_decompress(stored, static_cast<std::size_t>(record.payload_bytes),
+                                  record.width, record.height, record.pixel_format);
+    } catch (std::exception const& error) {
+        throw FrameStoreError("frame store FRSQ decode error for record " +
+                              std::to_string(record.record_index) + " in " + impl_->file_name +
+                              ": " + error.what());
+    }
+    if (payload.size() != record.payload_bytes) {
+        throw FrameStoreError("frame store decompressed size mismatch for record " +
+                              std::to_string(record.record_index) + " in " + impl_->file_name);
     }
     if (frame_store_crc32(payload) != record.payload_crc32) {
         throw FrameStoreError("frame store payload CRC mismatch for record " +

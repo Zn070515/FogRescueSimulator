@@ -1,0 +1,10 @@
+add_executable(fogrescue_frame_codec_bench main.cpp)
+target_link_libraries(fogrescue_frame_codec_bench PRIVATE FogRescue::Core)
+target_compile_features(fogrescue_frame_codec_bench PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(fogrescue_frame_codec_bench PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_frame_codec_bench PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+install(TARGETS fogrescue_frame_codec_bench RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

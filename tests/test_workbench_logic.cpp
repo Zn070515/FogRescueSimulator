@@ -618,7 +618,7 @@ int main()
                           {"frame_store",
                            {{"enabled", true},
                             {"format", "FGFS"},
-                            {"format_version", 1},
+                            {"format_version", 2},
                             {"file", file_name},
                             {"max_bytes", 1048576},
                             {"overflow", "drop_oldest"},
@@ -709,13 +709,23 @@ int main()
         std::filesystem::copy_file(sidecar_path, corrupt_dir / "experiment.frames.bin",
                                    std::filesystem::copy_options::overwrite_existing);
         {
+            std::uint64_t corrupt_offset = 0;
+            {
+                fogrescue::core::FrameStoreReader sidecar_reader(sidecar_path);
+                const auto* first_record = sidecar_reader.find_record(0);
+                FOGRE_CHECK(first_record != nullptr);
+                if (first_record != nullptr) {
+                    corrupt_offset = first_record->payload_offset;
+                }
+            }
+            FOGRE_CHECK(corrupt_offset > 0U);
             std::fstream corrupt_file(corrupt_dir / "experiment.frames.bin",
                                       std::ios::binary | std::ios::in | std::ios::out);
-            corrupt_file.seekg(static_cast<std::streamoff>(16U + 88U), std::ios::beg);
+            corrupt_file.seekg(static_cast<std::streamoff>(corrupt_offset), std::ios::beg);
             char byte = 0;
             corrupt_file.read(&byte, 1);
             byte = static_cast<char>(byte ^ 0x5A);
-            corrupt_file.seekp(static_cast<std::streamoff>(16U + 88U), std::ios::beg);
+            corrupt_file.seekp(static_cast<std::streamoff>(corrupt_offset), std::ios::beg);
             corrupt_file.write(&byte, 1);
         }
         {

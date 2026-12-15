@@ -15,6 +15,8 @@
 using fogrescue::core::ExperimentFrameStore;
 using fogrescue::core::Frame;
 using fogrescue::core::frame_store_crc32;
+using fogrescue::core::FrameCodec;
+using fogrescue::core::FrameStoreCompression;
 using fogrescue::core::FrameStoreConfig;
 using fogrescue::core::FrameStoreError;
 using fogrescue::core::FrameStoreOverflow;
@@ -88,6 +90,7 @@ int main()
         config.path = path;
         config.max_bytes = 1024ULL * 1024ULL;
         config.overflow = FrameStoreOverflow::kDropOldest;
+        config.compression = FrameStoreCompression::kRawOnly;
         ExperimentFrameStore store(config);
         FOGRE_CHECK(store.enabled());
         FOGRE_CHECK(store.healthy());
@@ -107,10 +110,12 @@ int main()
         const auto stats = store.stats();
         FOGRE_CHECK(stats.frames_stored == 2U);
         FOGRE_CHECK(stats.frames_evicted == 0U);
+        FOGRE_CHECK(stats.frames_compressed == 0U);
         FOGRE_CHECK(stats.payload_bytes_written == frame1.byte_size() + frame2.byte_size());
+        FOGRE_CHECK(stats.stored_payload_bytes_written == frame1.byte_size() + frame2.byte_size());
         FOGRE_CHECK(stats.active_records == 2U);
         FOGRE_CHECK(stats.current_bytes ==
-                    16U + 2U * 88U + frame1.byte_size() + frame2.byte_size());
+                    16U + 2U * 112U + frame1.byte_size() + frame2.byte_size());
         store.close();
 
         FrameStoreReader reader(path);
@@ -128,6 +133,9 @@ int main()
             FOGRE_CHECK(info1->stride == 12U);
             FOGRE_CHECK(info1->payload_bytes == frame1.byte_size());
             FOGRE_CHECK(info1->payload_crc32 == result1.ref.crc32);
+            FOGRE_CHECK(info1->codec == FrameCodec::kRaw);
+            FOGRE_CHECK(info1->stored_bytes == frame1.byte_size());
+            FOGRE_CHECK(info1->stored_crc32 == result1.ref.crc32);
             const auto payload = reader.read_payload(*info1);
             FOGRE_CHECK(payload == std::vector<std::uint8_t>(frame1.data(),
                                                              frame1.data() + frame1.byte_size()));
@@ -158,7 +166,7 @@ int main()
         {
             std::vector<std::uint8_t> corrupted = bytes;
             const std::size_t payload_pos =
-                static_cast<std::size_t>(info1 != nullptr ? info1->payload_offset : 16U + 88U);
+                static_cast<std::size_t>(info1 != nullptr ? info1->payload_offset : 16U + 112U);
             corrupted[payload_pos] ^= 0x5AU;
             std::ofstream out(corrupt_path, std::ios::binary | std::ios::trunc);
             out.write(reinterpret_cast<char const*>(corrupted.data()),
@@ -195,11 +203,12 @@ int main()
     // drop_new stops accepting records once the byte budget is exhausted.
     {
         const Frame frame = make_frame(1, 1, 4, 3, PixelFormat::kRgb8, 3);
-        const std::uint64_t one_record = 88U + frame.byte_size();
+        const std::uint64_t one_record = 112U + frame.byte_size();
         FrameStoreConfig config;
         config.path = temp_dir / "drop_new.frames.bin";
         config.max_bytes = 16U + 2U * one_record - 1U;
         config.overflow = FrameStoreOverflow::kDropNew;
+        config.compression = FrameStoreCompression::kRawOnly;
         ExperimentFrameStore store(config);
         FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
         const auto second = store.store(frame);
@@ -216,11 +225,12 @@ int main()
     // stale references to evicted records resolve to missing.
     {
         const Frame frame0 = make_frame(100, 4, 4, 3, PixelFormat::kRgb8, 10);
-        const std::uint64_t one_record = 88U + frame0.byte_size();
+        const std::uint64_t one_record = 112U + frame0.byte_size();
         FrameStoreConfig config;
         config.path = temp_dir / "ring.frames.bin";
         config.max_bytes = 16U + 4U * one_record;
         config.overflow = FrameStoreOverflow::kDropOldest;
+        config.compression = FrameStoreCompression::kRawOnly;
         ExperimentFrameStore store(config);
         std::vector<Frame> frames;
         std::vector<std::uint64_t> ref_indices;
@@ -341,12 +351,226 @@ int main()
         // A single frame larger than the budget is dropped as budget, not IO.
         FrameStoreConfig too_small;
         too_small.path = temp_dir / "too_small.frames.bin";
-        too_small.max_bytes = 16U + 88U + 4U;
+        too_small.max_bytes = 16U + 112U + 4U;
+        too_small.compression = FrameStoreCompression::kRawOnly;
         ExperimentFrameStore small_store(too_small);
         const auto too_big = small_store.store(frame);
         FOGRE_CHECK(too_big.status == FrameStoreStoreStatus::kDroppedBudget);
         FOGRE_CHECK(small_store.stats().frames_dropped_budget == 1U);
         FOGRE_CHECK(small_store.healthy());
+
+        FrameStoreConfig bad_compression;
+        bad_compression.path = temp_dir / "bad_compression.frames.bin";
+        bad_compression.max_bytes = 4096U;
+        bad_compression.compression = static_cast<FrameStoreCompression>(99);
+        FOGRE_CHECK(throws_invalid_argument([&] { ExperimentFrameStore failed(bad_compression); }));
+    }
+
+    // FRSQ lossless compression: flat/smooth synthetic frames shrink on disk,
+    // raw fallback keeps incompressible frames bounded, and the reader restores
+    // bit-exact pixels with both stored and raw CRC verification.
+    {
+        const auto compressed_path = temp_dir / "compressed.frames.bin";
+        constexpr int kWidth = 64;
+        constexpr int kHeight = 48;
+        std::vector<std::uint8_t> smooth(static_cast<std::size_t>(kWidth * kHeight * 3));
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const std::size_t index = static_cast<std::size_t>((y * kWidth + x) * 3);
+                smooth[index] = static_cast<std::uint8_t>(40 + x / 4);
+                smooth[index + 1U] = static_cast<std::uint8_t>(50 + y / 4);
+                smooth[index + 2U] = static_cast<std::uint8_t>(60 + (x + y) / 8);
+            }
+        }
+        const Frame smooth_frame(1, 77, 3, 1000, 1050, ObservationSource::kScreenCapture, kWidth,
+                                 kHeight, PixelFormat::kRgb8, smooth);
+        std::vector<std::uint8_t> noise(static_cast<std::size_t>(32 * 32 * 3));
+        std::uint32_t state = 0x12345678U;
+        for (auto& byte : noise) {
+            state = state * 1664525U + 1013904223U;
+            byte = static_cast<std::uint8_t>((state >> 16U) & 0xFFU);
+        }
+        const Frame noise_frame(1, 78, 3, 2000, 2050, ObservationSource::kVirtualCamera, 32, 32,
+                                PixelFormat::kRgb8, noise);
+        const Frame flat_gray(1, 79, 3, 3000, 3050, ObservationSource::kScreenCapture, 16, 16,
+                              PixelFormat::kGray8, std::vector<std::uint8_t>(16U * 16U, 0x33U));
+        FrameStoreConfig config;
+        config.path = compressed_path;
+        config.max_bytes = 1024U * 1024U;
+        ExperimentFrameStore store(config);
+        const auto r1 = store.store(smooth_frame);
+        const auto r2 = store.store(noise_frame);
+        const auto r3 = store.store(flat_gray);
+        FOGRE_CHECK(r1.status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(r2.status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(r3.status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(r1.ref.payload_bytes == smooth_frame.byte_size());
+        const auto stats = store.stats();
+        FOGRE_CHECK(stats.frames_stored == 3U);
+        FOGRE_CHECK(stats.frames_compressed == 2U);
+        FOGRE_CHECK(stats.payload_bytes_written ==
+                    smooth_frame.byte_size() + noise_frame.byte_size() + flat_gray.byte_size());
+        FOGRE_CHECK(stats.stored_payload_bytes_written < stats.payload_bytes_written);
+        store.close();
+
+        FrameStoreReader reader(compressed_path);
+        const auto* smooth_info = reader.find_record(0);
+        const auto* noise_info = reader.find_record(1);
+        const auto* gray_info = reader.find_record(2);
+        FOGRE_CHECK(smooth_info != nullptr && noise_info != nullptr && gray_info != nullptr);
+        if (smooth_info != nullptr && noise_info != nullptr && gray_info != nullptr) {
+            FOGRE_CHECK(smooth_info->codec == FrameCodec::kFrsq);
+            FOGRE_CHECK(smooth_info->payload_bytes == smooth_frame.byte_size());
+            FOGRE_CHECK(smooth_info->stored_bytes < smooth_info->payload_bytes);
+            FOGRE_CHECK(smooth_info->payload_crc32 == r1.ref.crc32);
+            FOGRE_CHECK(noise_info->codec == FrameCodec::kRaw);
+            FOGRE_CHECK(noise_info->stored_bytes == noise_info->payload_bytes);
+            FOGRE_CHECK(gray_info->codec == FrameCodec::kFrsq);
+            FOGRE_CHECK(gray_info->stored_bytes < gray_info->payload_bytes);
+            const auto smooth_payload = reader.read_payload(*smooth_info);
+            FOGRE_CHECK(smooth_payload == smooth);
+            const auto noise_payload = reader.read_payload(*noise_info);
+            FOGRE_CHECK(noise_payload == noise);
+            const auto gray_payload = reader.read_payload(*gray_info);
+            FOGRE_CHECK(gray_payload == std::vector<std::uint8_t>(16U * 16U, 0x33U));
+            FOGRE_CHECK(reader.file_size() == 16U + 3U * 112U + smooth_info->stored_bytes +
+                                                  noise_info->stored_bytes +
+                                                  gray_info->stored_bytes);
+        }
+
+        std::vector<std::uint8_t> bytes;
+        {
+            std::ifstream in(compressed_path, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        FOGRE_CHECK(!bytes.empty());
+        // Header-level validation: unknown codec or non-zero reserved field.
+        if (smooth_info != nullptr && bytes.size() > 16U + 112U) {
+            const auto bad_codec_path = temp_dir / "bad_codec.frames.bin";
+            auto bad_codec = bytes;
+            bad_codec[16U + 88U] = 9U;
+            std::ofstream out(bad_codec_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<char const*>(bad_codec.data()),
+                      static_cast<std::streamsize>(bad_codec.size()));
+            out.close();
+            FOGRE_CHECK(throws_frame_store_error([&] { (void)FrameStoreReader(bad_codec_path); }));
+
+            const auto nonzero_reserved_path = temp_dir / "reserved.frames.bin";
+            auto nonzero_reserved = bytes;
+            nonzero_reserved[16U + 104U] = 1U;
+            std::ofstream out2(nonzero_reserved_path, std::ios::binary | std::ios::trunc);
+            out2.write(reinterpret_cast<char const*>(nonzero_reserved.data()),
+                       static_cast<std::streamsize>(nonzero_reserved.size()));
+            out2.close();
+            FOGRE_CHECK(
+                throws_frame_store_error([&] { (void)FrameStoreReader(nonzero_reserved_path); }));
+
+            // Corrupting stored bytes fails stored CRC; corrupting logical raw CRC
+            // is only detected after decompression.
+            const auto corrupt_stored_path = temp_dir / "corrupt_stored.frames.bin";
+            auto corrupt_stored = bytes;
+            corrupt_stored[static_cast<std::size_t>(smooth_info->payload_offset)] ^= 0xFFU;
+            std::ofstream out3(corrupt_stored_path, std::ios::binary | std::ios::trunc);
+            out3.write(reinterpret_cast<char const*>(corrupt_stored.data()),
+                       static_cast<std::streamsize>(corrupt_stored.size()));
+            out3.close();
+            FrameStoreReader corrupt_stored_reader(corrupt_stored_path);
+            const auto* corrupted = corrupt_stored_reader.find_record(0);
+            FOGRE_CHECK(corrupted != nullptr);
+            if (corrupted != nullptr) {
+                FOGRE_CHECK(throws_frame_store_error(
+                    [&] { (void)corrupt_stored_reader.read_payload(*corrupted); }));
+            }
+
+            const auto wrong_raw_crc_path = temp_dir / "wrong_raw_crc.frames.bin";
+            auto wrong_raw_crc = bytes;
+            wrong_raw_crc[16U + 68U] ^= 0x01U;
+            std::ofstream out4(wrong_raw_crc_path, std::ios::binary | std::ios::trunc);
+            out4.write(reinterpret_cast<char const*>(wrong_raw_crc.data()),
+                       static_cast<std::streamsize>(wrong_raw_crc.size()));
+            out4.close();
+            FrameStoreReader wrong_raw_crc_reader(wrong_raw_crc_path);
+            const auto* wrong_crc_record = wrong_raw_crc_reader.find_record(0);
+            FOGRE_CHECK(wrong_crc_record != nullptr);
+            if (wrong_crc_record != nullptr) {
+                bool crc_error = false;
+                try {
+                    (void)wrong_raw_crc_reader.read_payload(*wrong_crc_record);
+                } catch (FrameStoreError const& error) {
+                    crc_error = std::string(error.what()).find("CRC mismatch") != std::string::npos;
+                }
+                FOGRE_CHECK(crc_error);
+            }
+        }
+    }
+
+    // Backward compatibility: legacy FGFS v1 files (88-byte raw records) remain
+    // readable by FrameStoreReader.
+    {
+        const auto v2_path = temp_dir / "v2_raw.frames.bin";
+        const Frame frame1 = make_frame(201, 2, 5, 4, PixelFormat::kRgb8, 6);
+        const Frame frame2 = make_frame(202, 2, 3, 2, PixelFormat::kGray8, 7);
+        {
+            FrameStoreConfig config;
+            config.path = v2_path;
+            config.max_bytes = 4096U;
+            config.compression = FrameStoreCompression::kRawOnly;
+            ExperimentFrameStore store(config);
+            FOGRE_CHECK(store.store(frame1).status == FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(store.store(frame2).status == FrameStoreStoreStatus::kStored);
+        }
+        std::vector<std::uint8_t> v2;
+        {
+            std::ifstream in(v2_path, std::ios::binary);
+            v2.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        auto read_u64_le = [](std::vector<std::uint8_t> const& data, std::size_t offset) {
+            std::uint64_t value = 0;
+            for (std::size_t i = 0; i < 8U; ++i) {
+                value |= static_cast<std::uint64_t>(data[offset + i]) << (8U * i);
+            }
+            return value;
+        };
+        std::vector<std::uint8_t> v1(v2.begin(), v2.begin() + 16);
+        v1[4] = 1U;
+        v1[5] = 0U;
+        v1[6] = 0U;
+        v1[7] = 0U;
+        std::size_t pos = 16;
+        while (pos + 112U <= v2.size()) {
+            const std::uint64_t payload_bytes = read_u64_le(v2, pos + 72U);
+            v1.insert(v1.end(), v2.begin() + static_cast<std::ptrdiff_t>(pos),
+                      v2.begin() + static_cast<std::ptrdiff_t>(pos + 88U));
+            v1[v1.size() - 88U + 4U] = 88U;
+            v1[v1.size() - 88U + 5U] = 0U;
+            v1[v1.size() - 88U + 6U] = 0U;
+            v1[v1.size() - 88U + 7U] = 0U;
+            v1.insert(v1.end(), v2.begin() + static_cast<std::ptrdiff_t>(pos + 112U),
+                      v2.begin() + static_cast<std::ptrdiff_t>(pos + 112U + payload_bytes));
+            pos += 112U + static_cast<std::size_t>(payload_bytes);
+        }
+        FOGRE_CHECK(pos == v2.size());
+        const auto v1_path = temp_dir / "legacy_v1.frames.bin";
+        {
+            std::ofstream out(v1_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<char const*>(v1.data()),
+                      static_cast<std::streamsize>(v1.size()));
+        }
+        FrameStoreReader reader(v1_path);
+        FOGRE_CHECK(reader.record_count() == 2U);
+        const auto* legacy1 = reader.find_record(0);
+        const auto* legacy2 = reader.find_record(1);
+        FOGRE_CHECK(legacy1 != nullptr && legacy2 != nullptr);
+        if (legacy1 != nullptr && legacy2 != nullptr) {
+            FOGRE_CHECK(legacy1->codec == FrameCodec::kRaw);
+            FOGRE_CHECK(legacy1->stored_bytes == frame1.byte_size());
+            FOGRE_CHECK(
+                reader.read_payload(*legacy1) ==
+                std::vector<std::uint8_t>(frame1.data(), frame1.data() + frame1.byte_size()));
+            FOGRE_CHECK(
+                reader.read_payload(*legacy2) ==
+                std::vector<std::uint8_t>(frame2.data(), frame2.data() + frame2.byte_size()));
+        }
     }
 
     std::filesystem::remove_all(temp_dir, ignored);

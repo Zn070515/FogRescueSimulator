@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "fogrescue/core/frame_codec.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/time.hpp"
 
@@ -16,7 +17,10 @@ namespace fogrescue::core {
 
 /// Default sidecar frame-store filename written next to an experiment JSON log.
 inline constexpr char const* kFrameStoreDefaultFileName = "experiment.frames.bin";
-inline constexpr std::uint32_t kFrameStoreFormatVersion = 1U;
+/// Current writer version (v2 adds per-record lossless codec metadata; reader
+/// still accepts legacy v1 raw records).
+inline constexpr std::uint32_t kFrameStoreFormatVersion = 2U;
+inline constexpr std::uint32_t kFrameStoreFormatVersionV1 = 1U;
 
 class FrameStoreError : public std::runtime_error
 {
@@ -31,6 +35,14 @@ enum class FrameStoreOverflow : std::uint8_t {
     kDropOldest = 2,
 };
 
+enum class FrameStoreCompression : std::uint8_t {
+    /// Store raw pixel payloads (no compression; still FGFS v2 framing).
+    kRawOnly = 1,
+    /// Attempt FRSQ lossless compression per frame and store compressed only
+    /// when strictly smaller than raw; otherwise fall back to raw per record.
+    kAutoFrsq = 2,
+};
+
 struct FrameStoreConfig
 {
     /// Sidecar file path. Empty path disables the store.
@@ -38,6 +50,7 @@ struct FrameStoreConfig
     /// Hard upper bound for the sidecar file size in bytes (including headers).
     std::uint64_t max_bytes = 256ULL * 1024ULL * 1024ULL;
     FrameStoreOverflow overflow = FrameStoreOverflow::kDropOldest;
+    FrameStoreCompression compression = FrameStoreCompression::kAutoFrsq;
 };
 
 enum class FrameStoreStoreStatus : std::uint8_t {
@@ -71,7 +84,11 @@ struct FrameStoreStats
     std::uint64_t frames_dropped_budget = 0;
     std::uint64_t frames_dropped_io = 0;
     std::uint64_t frames_evicted = 0;
+    std::uint64_t frames_compressed = 0;
+    /// Raw (logical) pixel bytes stored (cumulative).
     std::uint64_t payload_bytes_written = 0;
+    /// Encoded bytes actually written to disk payloads (cumulative; <= raw).
+    std::uint64_t stored_payload_bytes_written = 0;
     std::uint64_t current_bytes = 0;
     std::uint64_t max_bytes = 0;
     std::uint64_t active_records = 0;
@@ -91,19 +108,27 @@ struct FrameStoreRecordInfo
     PixelFormat pixel_format = PixelFormat::kRgb8;
     std::uint32_t channels = 0;
     std::uint32_t stride = 0;
+    /// File offset of the stored (possibly compressed) payload bytes.
     std::uint64_t payload_offset = 0;
+    /// Raw logical pixel byte size (uncompressed; matches frame byte_size).
     std::uint64_t payload_bytes = 0;
+    /// CRC-32 of the raw logical pixel bytes (reference compatibility).
     std::uint32_t payload_crc32 = 0;
+    /// Stored codec/bytes/CRC on disk (v2; legacy v1 records are raw).
+    FrameCodec codec = FrameCodec::kRaw;
+    std::uint64_t stored_bytes = 0;
+    std::uint32_t stored_crc32 = 0;
 };
 
 /// Standard IEEE CRC-32 used to detect sidecar record corruption.
 auto frame_store_crc32(std::span<const std::uint8_t> bytes) noexcept -> std::uint32_t;
 
-/// Append-only binary frame store with bounded size ("FGFS" v1 sidecar).
+/// Append-only binary frame store with bounded size ("FGFS" v2 sidecar).
 /// Events remain in the JSON experiment log; pixel payloads live in this
-/// sidecar so long recordings do not inflate JSON via Base64. Writes are
-/// flushed per frame; IO failures are surfaced via stats rather than throwing
-/// from the runtime callback path.
+/// sidecar so long recordings do not inflate JSON via Base64. v2 records carry
+/// a per-record codec (raw or FRSQ lossless); writes are flushed per frame and
+/// IO failures are surfaced via stats rather than throwing from the runtime
+/// callback path.
 class ExperimentFrameStore
 {
    public:
@@ -127,9 +152,9 @@ class ExperimentFrameStore
     std::unique_ptr<Impl> impl_;
 };
 
-/// Strict reader/index for an FGFS v1 sidecar file. Scans and validates record
+/// Strict reader/index for FGFS v1/v2 sidecar files. Scans and validates record
 /// headers on construction, builds an index by monotonic record_index and
-/// verifies payload CRC-32 when a frame is loaded.
+/// verifies stored/raw CRC-32 (decompressing FRSQ records) when a frame loads.
 class FrameStoreReader
 {
    public:

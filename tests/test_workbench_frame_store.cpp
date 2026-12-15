@@ -165,7 +165,8 @@ int main()
         const Json frame_store_meta = metadata.at("recording").at("frame_store");
         FOGRE_CHECK(frame_store_meta.at("enabled").get<bool>());
         FOGRE_CHECK(frame_store_meta.at("format") == "FGFS");
-        FOGRE_CHECK(frame_store_meta.at("format_version") == 1);
+        FOGRE_CHECK(frame_store_meta.at("format_version") == 2);
+        FOGRE_CHECK(frame_store_meta.at("compression") == "auto_frsq");
         FOGRE_CHECK(frame_store_meta.at("file") == "experiment.frames.bin");
         FOGRE_CHECK(frame_store_meta.at("frame_stride") == 2U);
         FOGRE_CHECK(frame_store_meta.at("max_bytes") == 1024U * 1024U);
@@ -197,7 +198,8 @@ int main()
         config.frame_store.enabled = true;
         config.frame_store.path = temp_dir / "budget.frames.bin";
         config.frame_store.overflow = fogrescue::core::FrameStoreOverflow::kDropNew;
-        config.frame_store.max_bytes = 16U + 88U + 36U;  // exactly one 4x3 RGB8 record
+        config.frame_store.compression = fogrescue::core::FrameStoreCompression::kRawOnly;
+        config.frame_store.max_bytes = 16U + 112U + 36U;  // exactly one 4x3 RGB8 record
         QuietAlgorithm algorithm;
         WorkbenchController controller(config, algorithm);
         for (std::uint64_t i = 1; i <= 2U; ++i) {
