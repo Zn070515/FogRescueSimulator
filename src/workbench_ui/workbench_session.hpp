@@ -74,6 +74,10 @@ struct WorkbenchSessionConfig
     double capture_k2 = -0.002;
 
     core::Pose2D initial_vehicle_pose{0.15, 1.2, 0.0};
+    /// Opt-in experimental uncalibrated kinematic bicycle test vehicle. All
+    /// mandatory parameters must be explicitly provided (no assumed defaults).
+    bool experimental_kinematic_vehicle = false;
+    core::ExperimentalKinematicVehicleConfig kinematic_vehicle{};
     algorithms::DemoVisionConfig algorithm{};
     /// Which backend initially controls the runtime vehicle commands.
     ActiveAlgorithmKind active_algorithm = ActiveAlgorithmKind::kDemo;
@@ -187,7 +191,7 @@ class WorkbenchSession
     std::shared_ptr<core::AlgorithmSlot> algorithm_slot_;
     std::string active_algorithm_id_;
     std::string active_algorithm_error_;
-    core::TestVehicleStub vehicle_;
+    std::unique_ptr<core::IVehicleModel> vehicle_;
     std::unique_ptr<core::WorkbenchController> controller_;
     std::unique_ptr<render::WorldRenderer> renderer_;
     std::unique_ptr<render::RenderObservationSource> source_;

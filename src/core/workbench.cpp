@@ -371,6 +371,7 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         vehicle["model_id"] = std::string(config.runtime.vehicle->model_id());
         vehicle["calibration_status"] = std::string(config.runtime.vehicle->calibration_status());
         vehicle["calibrated"] = config.runtime.vehicle->is_calibrated();
+        vehicle["parameters"] = parse_embedded_json(config.runtime.vehicle->parameters_json());
     } else {
         vehicle["model_id"] = "";
         vehicle["calibration_status"] = "NO_VEHICLE_MODEL";

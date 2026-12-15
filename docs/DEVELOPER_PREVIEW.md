@@ -41,7 +41,8 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
 - `core.sdk_examples`：通过公开 C ABI v2 动态加载并执行两个示例插件。
 - `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
-- `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
+- `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支、运动学测试车辆重建，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
+- `core.vehicle`：`TestVehicleStub`、`TestPoseProvider` 与 `ExperimentalKinematicVehicleModel`（参数校验、直线/圆弧、限幅、倒车、偏航率/舵机语义、复位、Manifest 参数标记）。
 
 ## 3. 生成可分发 ZIP 包
 
@@ -138,12 +139,27 @@ build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/resim_run/rec/exper
 # --algorithm=model --model-backend=onnx|tflite --model-profile=<json> --model-path=<model> --runtime-library=<lib>
 ```
 
-- 重建内容：场景 JSON、步长/seed、观察/指令延迟抖动容量/overflow、sensors、localization、collisions、target_timing（含 mode）、multirate、entity dynamics、mission rules、virtual frame transform/task pose source、control handoff、`TestVehicleStub` 初始物理位姿（由 renderer 初始虚拟位姿逆变换恢复）。
+- 重建内容：场景 JSON、步长/seed、观察/指令延迟抖动容量/overflow、sensors、localization、collisions、target_timing（含 mode）、multirate、entity dynamics、mission rules、virtual frame transform/task pose source、control handoff、`TestVehicleStub` / `ExperimentalKinematicVehicleModel` 参数与初始物理位姿（由 renderer 初始虚拟位姿逆变换恢复）。
 - 输入帧：仅重放原 `accepted` frame_submit；像素从 FGFS 侧车引用（校验 record_index/元数据/CRC）或旧内联 Base64 读取，不合成像素；末尾无观测的 pending 帧后缀会被跳过并告警，且其 frame_submit 不参与基线对比。
 - 对比：按 `(sim_time_ns, sequence)` 归一化比较 frame_submit/observation/debug_output/algorithm_timing/effective_command/mission_event/collision/error，剔除 generation、像素存储字段、frame_submit.delivery_time_ns、wall_duration_ns、target_deadline_missed；报告含 matched/mismatched 与前 10 条差异。
-- 显式不支持：异步 worker 模式、日志丢事件、中途 parameter_change、运行中算法切换、非 accepted 帧提交、已交付帧缺像素（如 stride>1 或预算淘汰导致）、非尾随缺帧、非 `TestVehicleStub` 车辆；重仿真不重新渲染拍屏/光学链路，也不保存任意时刻世界状态快照。
+- 显式不支持：异步 worker 模式、日志丢事件、中途 parameter_change、运行中算法切换、非 accepted 帧提交、已交付帧缺像素（如 stride>1 或预算淘汰导致）、非尾随缺帧、非 `TestVehicleStub`/`ExperimentalKinematicVehicleModel` 车辆；重仿真不重新渲染拍屏/光学链路，也不保存任意时刻世界状态快照。
 
-## 8. 可配置双视角显示（实验性，默认关闭）
+## 8. 实验性运动学测试车辆（未标定，参数必须显式）
+
+默认车辆仍是忽略转向的 `TestVehicleStub`。为验证转向/轨迹/任务交互，可显式启用 **未标定** 自行车/阿克曼等价运动学测试模型（`ExperimentalKinematicVehicleModel`）：
+
+```powershell
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/kinematic_run "ES1-142-B-P4=build/render_poc/qr.png" --vehicle-model=kinematic_test --wheelbase-m=0.4 --max-front-wheel-rad=0.5 --max-speed-mps=1.2 --frame-store=on --frame-store-budget-mb=32 --frame-store-stride=1 --auto-steps=120 --hidden --screenshot=build/kinematic_run/workbench.png
+uv run --extra poc python tools/poc/verify_workbench_gui.py build/kinematic_run --screenshot build/kinematic_run/workbench.png --expect-frame-store --expect-vehicle-model ExperimentalKinematicVehicleModel
+```
+
+- 必填参数：`--wheelbase-m`（>0）、`--max-front-wheel-rad`（(0, π/2)）、`--max-speed-mps`（>0）；不提供默认实车参数，缺少或非法会拒绝启动。
+- 可选：`--servo-to-wheel-rad` 显式舵机轴→前轮弧度映射；未提供时 `kServoShafRad` 命令按零转角处理，不猜测映射。
+- 行为：`kFrontWheelRad` 限幅转向；`kYawRateRadPerS` 按 `atan(r·L/v)` 转换并限幅；速度限幅；精确圆弧积分；有效指令采样保持；非有限命令安全忽略；reset 复位。
+- 标记：`vehicle_model_id=ExperimentalKinematicVehicleModel`、`calibration_status=UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL`、`vehicle_calibrated=false`；参数写入 Manifest `vehicle.parameters` 并可被 `fogrescue_resim` 重建。
+- **它不是实车动力学预测**：不含轮胎滑移、质量/惯量、转向间隙/延迟、舵机非线性或实测标定；A11/A12 仍 BLOCKED。不要把测试轨迹当作比赛实车参数或标定结果。
+
+## 9. 可配置双视角显示（实验性，默认关闭）
 
 为后续确认官方双视角规则预留了可配置能力，**不宣称官方协议**：
 
@@ -157,7 +173,7 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 
 `--display-layout` 支持 `single|dual`，角位置 `tr|tl|br|bl`，`inset_fraction ∈ (0, 0.8]`，`margin_fraction ∈ [0, 0.25)`，`border_px ∈ [0, 32]`。开启后副视角属于比赛显示缓冲，拍屏相机观测会看到该画中画；在官方规则确认前，不要将开启双视角的实验结果当作合规比赛输入或官方布局。
 
-## 9. 验证脚本与已知限制
+## 10. 验证脚本与已知限制
 
 ```powershell
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
@@ -167,7 +183,7 @@ uv run python tools/lint_cpp.py
 
 已知限制（保持显式，不得隐式抹平）：
 
-- A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub` 与全部实验参数未标定。
+- A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub`、`ExperimentalKinematicVehicleModel` 与全部实验参数均未标定，运动学测试模型不可作为实车预测。
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
 - 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
 - C ABI v1/v2 仍为实验性草案；无沙箱隔离、无插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务仅对进程内 C++ 算法开放。

@@ -11,6 +11,7 @@
 
 #include "fogrescue/core/experiment_log.hpp"
 #include "fogrescue/core/frame_store.hpp"
+#include "fogrescue/core/vehicle.hpp"
 #include "fogrescue/core/workbench.hpp"
 
 namespace fogrescue::core {
@@ -65,6 +66,8 @@ struct ResimulationPlan
     WorkbenchConfig workbench_config{};
     std::optional<Pose2D> vehicle_initial_pose{};
     std::string vehicle_model_id;
+    double vehicle_test_speed_scale = 1.0;
+    std::optional<ExperimentalKinematicVehicleConfig> kinematic_vehicle_config{};
 
     std::filesystem::path frame_store_path;
     std::shared_ptr<FrameStoreReader> frame_store;

@@ -94,6 +94,24 @@ void validate_config(WorkbenchSessionConfig const& config)
     if (config.frame_store_stride == 0U) {
         throw std::invalid_argument("frame store stride must be positive");
     }
+    if (config.experimental_kinematic_vehicle) {
+        if (!std::isfinite(config.kinematic_vehicle.wheelbase_m) ||
+            !(config.kinematic_vehicle.wheelbase_m > 0.0) ||
+            !std::isfinite(config.kinematic_vehicle.max_front_wheel_rad) ||
+            !(config.kinematic_vehicle.max_front_wheel_rad > 0.0) ||
+            !std::isfinite(config.kinematic_vehicle.max_speed_mps) ||
+            !(config.kinematic_vehicle.max_speed_mps > 0.0)) {
+            throw std::invalid_argument(
+                "experimental kinematic vehicle requires explicit positive wheelbase_m, "
+                "max_front_wheel_rad and max_speed_mps");
+        }
+        if (config.kinematic_vehicle.servo_shaft_to_front_wheel_rad.has_value() &&
+            (!std::isfinite(*config.kinematic_vehicle.servo_shaft_to_front_wheel_rad) ||
+             !(*config.kinematic_vehicle.servo_shaft_to_front_wheel_rad > 0.0))) {
+            throw std::invalid_argument(
+                "experimental kinematic vehicle servo mapping must be finite and > 0");
+        }
+    }
 }
 
 }  // namespace
@@ -103,11 +121,17 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
       demo_algorithm_(std::make_shared<algorithms::DemoVisionAlgorithm>(config_.algorithm)),
       algorithm_slot_(
           std::make_shared<core::AlgorithmSlot>(demo_algorithm_, "DemoVisionAlgorithm")),
-      active_algorithm_id_("DemoVisionAlgorithm"),
-      vehicle_(core::TestVehicleStubConfig{1.0}, config_.initial_vehicle_pose)
+      active_algorithm_id_("DemoVisionAlgorithm")
 {
     validate_config(config_);
     validate_scene_assets();
+    if (config_.experimental_kinematic_vehicle) {
+        vehicle_ = std::make_unique<core::ExperimentalKinematicVehicleModel>(
+            config_.kinematic_vehicle, config_.initial_vehicle_pose);
+    } else {
+        vehicle_ = std::make_unique<core::TestVehicleStub>(core::TestVehicleStubConfig{1.0},
+                                                           config_.initial_vehicle_pose);
+    }
 
     const core::SceneDefinition& scene = *config_.scene;
     const double arena_w = scene.arena_width_m > 0.0 ? scene.arena_width_m : 3.2;
@@ -243,7 +267,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.command.capacity = 64;
     workbench_config.runtime.command.noise =
         core::CommandNoiseConfig{config_.speed_noise_sigma_mps, config_.steering_noise_sigma_rad};
-    workbench_config.runtime.vehicle = &vehicle_;
+    workbench_config.runtime.vehicle = vehicle_.get();
     workbench_config.runtime.algorithm_mode = config_.algorithm_mode;
     workbench_config.runtime.entity_dynamics = config_.entity_dynamics;
     workbench_config.runtime.sensors = config_.sensors;

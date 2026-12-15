@@ -148,6 +148,13 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     double dual_view_margin = 0.02;
     int dual_view_border_px = 2;
     std::string localization_policy = "hold";
+    bool kinematic_vehicle = false;
+    bool vehicle_tuning_given = false;
+    double kinematic_wheelbase_m = 0.0;
+    double kinematic_max_front_wheel_rad = 0.0;
+    double kinematic_max_speed_mps = 0.0;
+    bool kinematic_servo_given = false;
+    double kinematic_servo_to_wheel_rad = 0.0;
     std::string virtual_task_pose = "ground_truth";
     bool collisions_enabled = false;
     std::filesystem::path mission_path;
@@ -362,6 +369,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--display-layout=single|dual] [--dual-view-corner=tr|tl|br|bl] "
             "[--dual-view-fraction=F] [--dual-view-margin=F] [--dual-view-border-px=N] "
             "[--virtual-task-pose=ground_truth|observed] "
+            "[--vehicle-model=stub|kinematic_test] [--wheelbase-m=F] "
+            "[--max-front-wheel-rad=F] [--max-speed-mps=F] [--servo-to-wheel-rad=F] "
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
             "[--target-realtime] "
             "[--entity-velocity=<id>=<vx>,<vy>] "
@@ -551,6 +560,42 @@ CliOptions parse_args(int argc, char** argv)
                 options.virtual_task_pose != "observed") {
                 throw std::invalid_argument("--virtual-task-pose must be ground_truth or observed");
             }
+        } else if (arg.rfind("--vehicle-model=", 0) == 0) {
+            const std::string value = arg.substr(16U);
+            if (value == "kinematic_test") {
+                options.kinematic_vehicle = true;
+            } else if (value == "stub") {
+                options.kinematic_vehicle = false;
+            } else {
+                throw std::invalid_argument("--vehicle-model must be stub or kinematic_test");
+            }
+        } else if (arg.rfind("--wheelbase-m=", 0) == 0) {
+            options.kinematic_wheelbase_m = parse_double(arg.substr(14U), "wheelbase");
+            options.vehicle_tuning_given = true;
+            if (!(options.kinematic_wheelbase_m > 0.0)) {
+                throw std::invalid_argument("--wheelbase-m must be positive");
+            }
+        } else if (arg.rfind("--max-front-wheel-rad=", 0) == 0) {
+            options.kinematic_max_front_wheel_rad =
+                parse_double(arg.substr(22U), "max front wheel angle");
+            options.vehicle_tuning_given = true;
+            if (!(options.kinematic_max_front_wheel_rad > 0.0)) {
+                throw std::invalid_argument("--max-front-wheel-rad must be positive");
+            }
+        } else if (arg.rfind("--max-speed-mps=", 0) == 0) {
+            options.kinematic_max_speed_mps = parse_double(arg.substr(16U), "max speed");
+            options.vehicle_tuning_given = true;
+            if (!(options.kinematic_max_speed_mps > 0.0)) {
+                throw std::invalid_argument("--max-speed-mps must be positive");
+            }
+        } else if (arg.rfind("--servo-to-wheel-rad=", 0) == 0) {
+            options.kinematic_servo_to_wheel_rad =
+                parse_double(arg.substr(21U), "servo to front wheel mapping");
+            options.kinematic_servo_given = true;
+            options.vehicle_tuning_given = true;
+            if (!(options.kinematic_servo_to_wheel_rad > 0.0)) {
+                throw std::invalid_argument("--servo-to-wheel-rad must be positive");
+            }
         } else if (arg.rfind("--display-layout=", 0) == 0) {
             const std::string value = arg.substr(17U);
             if (value == "dual") {
@@ -694,6 +739,18 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.frame_store_tuning_given && !options.frame_store_enabled) {
         throw std::invalid_argument("--frame-store-* options require --frame-store=on");
+    }
+    if (options.vehicle_tuning_given && !options.kinematic_vehicle) {
+        throw std::invalid_argument(
+            "--wheelbase-m/--max-front-wheel-rad/--max-speed-mps/--servo-to-wheel-rad require "
+            "--vehicle-model=kinematic_test");
+    }
+    if (options.kinematic_vehicle &&
+        (options.kinematic_wheelbase_m <= 0.0 || options.kinematic_max_front_wheel_rad <= 0.0 ||
+         options.kinematic_max_speed_mps <= 0.0)) {
+        throw std::invalid_argument(
+            "--vehicle-model=kinematic_test requires explicit --wheelbase-m, "
+            "--max-front-wheel-rad and --max-speed-mps");
     }
     if (options.auto_steps < 0 &&
         (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
@@ -2699,9 +2756,12 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                compact_top ? fmt("SCENE %s", scene.id.c_str())
                            : fmt("SCENE %s [%s]", scene.id.c_str(), scene.status.c_str()),
                kColorYellow);
+    const std::string vehicle_badge_id =
+        telemetry.vehicle_model_id == "ExperimentalKinematicVehicleModel"
+            ? "KinematicTestModel"
+            : (telemetry.vehicle_model_id.empty() ? "none" : telemetry.vehicle_model_id);
     draw_badge(font, bx, badge_y,
-               fmt("VEHICLE %s %s",
-                   telemetry.vehicle_model_id.empty() ? "none" : telemetry.vehicle_model_id.c_str(),
+               fmt("VEHICLE %s %s", vehicle_badge_id.c_str(),
                    telemetry.vehicle_calibrated ? "CALIBRATED" : "UNCALIBRATED"),
                telemetry.vehicle_calibrated ? kColorGreen : kColorRed);
     draw_badge(font, bx, badge_y, "OPTICS UNCALIBRATED", kColorYellow);
@@ -3286,6 +3346,16 @@ auto build_session_config(CliOptions const& options,
         options.virtual_task_pose == "observed"
             ? fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose
             : fogrescue::core::VirtualTaskPoseSource::kVirtualGroundTruth;
+    if (options.kinematic_vehicle) {
+        config.experimental_kinematic_vehicle = true;
+        config.kinematic_vehicle.wheelbase_m = options.kinematic_wheelbase_m;
+        config.kinematic_vehicle.max_front_wheel_rad = options.kinematic_max_front_wheel_rad;
+        config.kinematic_vehicle.max_speed_mps = options.kinematic_max_speed_mps;
+        if (options.kinematic_servo_given) {
+            config.kinematic_vehicle.servo_shaft_to_front_wheel_rad =
+                options.kinematic_servo_to_wheel_rad;
+        }
+    }
     config.display_dual_view.enabled = options.dual_view_enabled;
     config.display_dual_view.corner = options.dual_view_corner;
     config.display_dual_view.inset_fraction = options.dual_view_fraction;

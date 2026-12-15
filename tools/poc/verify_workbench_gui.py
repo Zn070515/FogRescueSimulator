@@ -39,6 +39,7 @@ def main() -> int:
     parser.add_argument("--expect-scene-id", default="demo_fog_rescue")
     parser.add_argument("--expect-sensor-triggered", action="store_true")
     parser.add_argument("--expect-frame-store", action="store_true")
+    parser.add_argument("--expect-vehicle-model", default=None)
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -83,6 +84,10 @@ def main() -> int:
     check(state.get("optics_calibrated") is False, "state marks optics as uncalibrated")
     check(state.get("vehicle_calibrated") is False, "state marks vehicle as uncalibrated")
     check(bool(state.get("vehicle_model_id")), "state records vehicle model id")
+    if args.expect_vehicle_model is not None:
+        check(state.get("vehicle_model_id") == args.expect_vehicle_model,
+              f"vehicle_model_id = {state.get('vehicle_model_id')!r} "
+              f"expected {args.expect_vehicle_model!r}")
     check(int(state.get("sim_time_ns", 0)) > 0, "state sim_time_ns advanced")
     check(state.get("healthy") is True, "state healthy is true")
 

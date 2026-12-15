@@ -23,6 +23,8 @@
 
 using fogrescue::algorithms::DemoVisionAlgorithm;
 using fogrescue::algorithms::DemoVisionConfig;
+using fogrescue::core::AlgorithmCommandIntent;
+using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
 using fogrescue::core::CollisionConfig;
 using fogrescue::core::DynamicAlgorithm;
@@ -30,15 +32,21 @@ using fogrescue::core::EntityDynamicsConfig;
 using fogrescue::core::EntityMotionSpec;
 using fogrescue::core::EntityPathMode;
 using fogrescue::core::EntityPathSpec;
+using fogrescue::core::ExperimentalKinematicVehicleConfig;
+using fogrescue::core::ExperimentalKinematicVehicleModel;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::IAlgorithm;
 using fogrescue::core::kDefaultPhysicsStepNs;
 using fogrescue::core::load_mission_from_file;
 using fogrescue::core::load_resimulation_plan;
 using fogrescue::core::load_scene_from_file;
 using fogrescue::core::LocalizationConfig;
 using fogrescue::core::MissionDefinition;
+using fogrescue::core::MissionRule;
+using fogrescue::core::MissionRuleType;
 using fogrescue::core::MultiRateScheduleConfig;
+using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::OverflowPolicy;
 using fogrescue::core::PixelFormat;
@@ -49,6 +57,7 @@ using fogrescue::core::ResimulationPlan;
 using fogrescue::core::ResimulationResult;
 using fogrescue::core::run_resimulation;
 using fogrescue::core::SensorSuiteConfig;
+using fogrescue::core::SteeringKind;
 using fogrescue::core::TargetTimingConfig;
 using fogrescue::core::TestVehicleStub;
 using fogrescue::core::TestVehicleStubConfig;
@@ -63,6 +72,36 @@ const std::filesystem::path kSourceDir = FOGRE_SOURCE_DIR;
 const std::filesystem::path kPluginV2Path = FOGRE_PLUGIN_V2_PATH;
 
 using Json = nlohmann::json;
+
+class ConstantSteerAlgorithm : public IAlgorithm
+{
+   public:
+    double speed_mps = 1.0;
+    double steering_rad = 0.4;
+
+    auto on_init() -> AlgorithmStatus override
+    {
+        return AlgorithmStatus::kOk;
+    }
+    auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+    {
+        AlgorithmResult result;
+        if (!observation.frame) {
+            result.debug.texts.push_back("no_frame");
+            return result;
+        }
+        result.debug = fogrescue::core::make_debug_output(*observation.frame);
+        result.debug.texts.push_back("constant_steer");
+        AlgorithmCommandIntent intent;
+        intent.speed_mps = speed_mps;
+        intent.steering_kind = SteeringKind::kFrontWheelRad;
+        intent.steering_value = steering_rad;
+        result.command = intent;
+        return result;
+    }
+    auto on_reset() -> void override {}
+    auto on_shutdown() -> void override {}
+};
 
 auto read_text(std::filesystem::path const& path) -> std::string
 {
@@ -560,6 +599,110 @@ int main()
         FOGRE_CHECK(gen_result.mismatched_events == 0U);
         FOGRE_CHECK(gen_result.frames_submitted == 1U);
         FOGRE_CHECK(gen_result.matched_events > 0U);
+    }
+
+    // Experimental kinematic vehicle reconstruction: the steering-driven arc
+    // enters a mission zone that the straight-line TestVehicleStub would miss,
+    // so a successful normalized match proves the model/parameters were rebuilt.
+    {
+        const auto kin_dir = temp_dir / "kinematic_vehicle";
+        std::filesystem::create_directories(kin_dir);
+        const auto kin_log = kin_dir / "experiment.json";
+        const auto kin_sidecar = kin_dir / "experiment.frames.bin";
+        constexpr char const* kKinematicSceneJson = R"({
+          "schema_version": 1,
+          "id": "kinematic_resim_scene",
+          "status": "experimental_not_official",
+          "arena": {"width_m": 3.0, "height_m": 2.0},
+          "entities": [
+            {"id": "fog_zone_1", "layer": "virtual", "kind": "fog_zone",
+             "shape": "zone", "position_m": [1.0, 0.95, 0.0], "yaw_rad": 0.0,
+             "extent_m": [0.8, 0.5, 0.5], "collidable": false,
+             "virtual_collidable": false, "visible": true,
+             "observation_visible": true, "sensor_visible": false,
+             "label": "fog"}
+          ]
+        })";
+        const auto kin_scene = fogrescue::core::load_scene_from_json(kKinematicSceneJson);
+        ExperimentalKinematicVehicleConfig kinematic_config;
+        kinematic_config.wheelbase_m = 0.4;
+        kinematic_config.max_front_wheel_rad = 0.6;
+        kinematic_config.max_speed_mps = 1.0;
+        ExperimentalKinematicVehicleModel model(kinematic_config, Pose2D{0.5, 0.5, 0.0});
+
+        WorkbenchConfig config;
+        config.runtime.session.scene =
+            std::make_shared<fogrescue::core::SceneDefinition>(kin_scene);
+        config.runtime.session.master_seed = 7ULL;
+        config.runtime.session.physics_step_ns = 10'000'000;
+        config.runtime.observation.base_delay_ns = 0;
+        config.runtime.observation.max_jitter_ns = 0;
+        config.runtime.command.base_delay_ns = 0;
+        config.runtime.command.max_jitter_ns = 0;
+        config.runtime.vehicle = &model;
+        fogrescue::core::MissionDefinition kinematic_mission;
+        kinematic_mission.schema_version = 1;
+        kinematic_mission.id = "kinematic_zone_mission";
+        kinematic_mission.status = "experimental_not_official";
+        MissionRule rule;
+        rule.id = "enter_fog";
+        rule.type = MissionRuleType::kEnterZone;
+        rule.zone_entity_id = "fog_zone_1";
+        rule.event_label = "entered_fog_zone";
+        kinematic_mission.rules.push_back(rule);
+        config.runtime.mission = kinematic_mission;
+        config.log.max_events = 1024;
+        config.frame_store.enabled = true;
+        config.frame_store.path = kin_sidecar;
+        config.frame_store.max_bytes = 1024U * 1024U;
+        config.frame_store.frame_stride = 1U;
+        config.metadata.scenario_id = kin_scene.id;
+        config.metadata.scenario_json = kKinematicSceneJson;
+        config.metadata.algorithm_id = "ConstantSteerAlgorithm";
+        config.metadata.renderer_config_json =
+            Json{{"initial_virtual_vehicle_pose", {{"x_m", 0.5}, {"y_m", 0.5}, {"yaw_rad", 0.0}}}}
+                .dump();
+        ConstantSteerAlgorithm original_algorithm;
+        WorkbenchController controller(config, original_algorithm);
+        const Frame frame = make_frame(1, controller.runtime().generation(), 0, 0);
+        FOGRE_CHECK(controller.submit_frame(frame) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(advance_to(controller, 800'000'000));
+        controller.save_experiment_json(kin_log);
+
+        ResimulationOptions kin_options;
+        kin_options.experiment_path = kin_log;
+        const ResimulationPlan kin_plan = load_resimulation_plan(kin_options);
+        FOGRE_CHECK(kin_plan.vehicle_model_id == "ExperimentalKinematicVehicleModel");
+        FOGRE_CHECK(kin_plan.kinematic_vehicle_config.has_value());
+        if (kin_plan.kinematic_vehicle_config.has_value()) {
+            FOGRE_CHECK_NEAR(kin_plan.kinematic_vehicle_config->wheelbase_m, 0.4, 1e-12);
+            FOGRE_CHECK_NEAR(kin_plan.kinematic_vehicle_config->max_front_wheel_rad, 0.6, 1e-12);
+            FOGRE_CHECK_NEAR(kin_plan.kinematic_vehicle_config->max_speed_mps, 1.0, 1e-12);
+            FOGRE_CHECK(
+                !kin_plan.kinematic_vehicle_config->servo_shaft_to_front_wheel_rad.has_value());
+        }
+        FOGRE_CHECK(has_event_kind(kin_plan, "mission_event"));
+        ConstantSteerAlgorithm resim_algorithm;
+        const ResimulationResult result =
+            run_resimulation(kin_plan, resim_algorithm, "ConstantSteerAlgorithm");
+        FOGRE_CHECK(result.ok);
+        if (!result.ok) {
+            FOGRE_CHECK(result.error.empty());
+        }
+        FOGRE_CHECK(result.matches_original);
+        FOGRE_CHECK(result.mismatched_events == 0U);
+        FOGRE_CHECK(result.frames_submitted == 1U);
+
+        // Corrupted/missing kinematic parameters are rejected explicitly.
+        Json bad_vehicle_log = Json::parse(read_text(kin_log));
+        bad_vehicle_log["metadata"]["vehicle"]["parameters"]["wheelbase_m"] = 0.0;
+        const auto bad_kin_log = kin_dir / "bad_parameters.json";
+        write_text(bad_kin_log, bad_vehicle_log.dump());
+        FOGRE_CHECK(throws_resimulation_error([&] {
+            ResimulationOptions bad;
+            bad.experiment_path = bad_kin_log;
+            (void)load_resimulation_plan(bad);
+        }));
     }
 
     std::filesystem::remove_all(temp_dir, ignored);

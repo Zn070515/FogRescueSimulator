@@ -26,6 +26,13 @@ class IVehicleModel
     /// Advances the vehicle/projected pose for one fixed physics step.
     virtual void step(TimeNs time_ns, DurationNs dt_ns,
                       std::optional<AppliedCommand> const& active_command, Pose2D& pose) = 0;
+    /// Optional JSON object describing explicitly uncalibrated test-model
+    /// parameters for experiment manifests and offline re-simulation. This is
+    /// never measurement/calibration data.
+    virtual auto parameters_json() const -> std::string
+    {
+        return "{}";
+    }
 };
 
 struct PoseWaypoint
@@ -84,11 +91,66 @@ class TestVehicleStub : public IVehicleModel
     auto config() const noexcept -> TestVehicleStubConfig const&;
     auto last_command() const noexcept -> std::optional<AppliedCommand> const&;
     auto initial_pose() const noexcept -> Pose2D const&;
+    auto parameters_json() const -> std::string override;
 
    private:
     TestVehicleStubConfig config_;
     Pose2D initial_pose_{};
     std::optional<AppliedCommand> last_command_;
+};
+
+/// Parameters for the explicitly uncalibrated experimental kinematic bicycle
+/// test model. No defaults are assumed for real vehicle dimensions: callers
+/// must provide all three mandatory parameters explicitly. This model is for
+/// steering/kinematics tests and replay research only; it is NOT a calibrated
+/// or validated real-vehicle dynamics model.
+struct ExperimentalKinematicVehicleConfig
+{
+    double wheelbase_m = 0.0;          ///< must be > 0 (explicit test parameter)
+    double max_front_wheel_rad = 0.0;  ///< must be in (0, pi/2) (explicit test parameter)
+    double max_speed_mps = 0.0;        ///< must be > 0 (explicit test parameter)
+    /// Optional servo-shaft -> front-wheel rad mapping. When absent, commands
+    /// with kServoShafRad produce zero steering rather than assuming a mapping.
+    std::optional<double> servo_shaft_to_front_wheel_rad{};
+};
+
+/// Experimental kinematic bicycle (Ackermann-equivalent) test model.
+///
+/// - Supports kFrontWheelRad, optional servo-shaft mapping, and
+///   kYawRateRadPerS (converted through the bicycle relation with clamping).
+/// - Integrates exact circular-arc motion per step using a sample-and-hold
+///   effective command; rejects non-finite values safely.
+/// - model_id="ExperimentalKinematicVehicleModel",
+///   calibration_status="UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL",
+///   is_calibrated()==false. Must never be presented as real-vehicle prediction.
+class ExperimentalKinematicVehicleModel : public IVehicleModel
+{
+   public:
+    ExperimentalKinematicVehicleModel(ExperimentalKinematicVehicleConfig config,
+                                      Pose2D initial_pose = {});
+
+    auto model_id() const noexcept -> std::string_view override;
+    auto calibration_status() const noexcept -> std::string_view override;
+    auto is_calibrated() const noexcept -> bool override;
+    void on_reset(Pose2D& pose) override;
+    void step(TimeNs time_ns, DurationNs dt_ns, std::optional<AppliedCommand> const& active_command,
+              Pose2D& pose) override;
+
+    auto config() const noexcept -> ExperimentalKinematicVehicleConfig const&;
+    auto initial_pose() const noexcept -> Pose2D const&;
+    auto last_command() const noexcept -> std::optional<AppliedCommand> const&;
+    auto applied_speed_mps() const noexcept -> double;
+    auto applied_front_wheel_rad() const noexcept -> double;
+    auto applied_yaw_rate_radps() const noexcept -> double;
+    auto parameters_json() const -> std::string override;
+
+   private:
+    ExperimentalKinematicVehicleConfig config_;
+    Pose2D initial_pose_{};
+    std::optional<AppliedCommand> last_command_;
+    double applied_speed_mps_ = 0.0;
+    double applied_front_wheel_rad_ = 0.0;
+    double applied_yaw_rate_radps_ = 0.0;
 };
 
 }  // namespace fogrescue::core

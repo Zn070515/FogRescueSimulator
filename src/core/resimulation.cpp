@@ -841,20 +841,61 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
     workbench.max_recorded_frame_bytes = 0U;
     workbench.frame_store = WorkbenchFrameStoreConfig{};
 
-    // Vehicle model reconstruction (uncalibrated test stub only; no calibrated
-    // vehicle dynamics are assumed or fabricated).
+    // Vehicle model reconstruction (explicitly uncalibrated test models only; no
+    // calibrated vehicle dynamics are assumed or fabricated).
     const Json vehicle_meta = object_or(metadata, "vehicle");
+    const Json vehicle_parameters = object_or(vehicle_meta, "parameters");
     plan.vehicle_model_id = string_or(vehicle_meta, "model_id", "");
-    if (plan.vehicle_model_id == "TestVehicleStub") {
+    const bool stub_vehicle = plan.vehicle_model_id == "TestVehicleStub";
+    const bool kinematic_vehicle = plan.vehicle_model_id == "ExperimentalKinematicVehicleModel";
+    if (stub_vehicle || kinematic_vehicle) {
         plan.vehicle_initial_pose = parse_inverse_initial_physical_pose(renderer, transform);
         if (!plan.vehicle_initial_pose.has_value()) {
             fail(
                 "manifest lacks renderer.initial_virtual_vehicle_pose needed to reconstruct "
-                "TestVehicleStub initial pose");
+                "vehicle initial pose");
+        }
+        if (stub_vehicle) {
+            const double scale = number_or(vehicle_parameters, "test_speed_scale", 1.0);
+            if (!finite(scale)) {
+                fail("manifest vehicle.parameters.test_speed_scale must be finite");
+            }
+            plan.vehicle_test_speed_scale = scale;
+        } else {
+            ExperimentalKinematicVehicleConfig kinematic;
+            kinematic.wheelbase_m = number_or(vehicle_parameters, "wheelbase_m", 0.0);
+            kinematic.max_front_wheel_rad =
+                number_or(vehicle_parameters, "max_front_wheel_rad", 0.0);
+            kinematic.max_speed_mps = number_or(vehicle_parameters, "max_speed_mps", 0.0);
+            if (!finite(kinematic.wheelbase_m) || !(kinematic.wheelbase_m > 0.0) ||
+                !finite(kinematic.max_front_wheel_rad) || !(kinematic.max_front_wheel_rad > 0.0) ||
+                kinematic.max_front_wheel_rad >= 1.5707963267948966 - 1e-3 ||
+                !finite(kinematic.max_speed_mps) || !(kinematic.max_speed_mps > 0.0)) {
+                fail(
+                    "manifest vehicle.parameters for ExperimentalKinematicVehicleModel are "
+                    "missing or invalid");
+            }
+            if (vehicle_parameters.contains("servo_shaft_to_front_wheel_rad") &&
+                !vehicle_parameters.at("servo_shaft_to_front_wheel_rad").is_null()) {
+                if (!vehicle_parameters.at("servo_shaft_to_front_wheel_rad").is_number()) {
+                    fail(
+                        "manifest kinematic servo_shaft_to_front_wheel_rad must be number or "
+                        "null");
+                }
+                const double ratio =
+                    number_or(vehicle_parameters, "servo_shaft_to_front_wheel_rad", 0.0);
+                if (!finite(ratio) || !(ratio > 0.0)) {
+                    fail("manifest kinematic servo_shaft_to_front_wheel_rad must be positive");
+                }
+                kinematic.servo_shaft_to_front_wheel_rad = ratio;
+            }
+            plan.kinematic_vehicle_config = kinematic;
         }
     } else if (!plan.vehicle_model_id.empty() && plan.vehicle_model_id != "NO_VEHICLE_MODEL") {
-        fail("resimulation supports TestVehicleStub only (manifest vehicle model_id='" +
-             plan.vehicle_model_id + "')");
+        fail(
+            "resimulation supports TestVehicleStub/ExperimentalKinematicVehicleModel only "
+            "(manifest vehicle model_id='" +
+            plan.vehicle_model_id + "')");
     }
 
     // Frame sidecar discovery/loading.
@@ -1123,10 +1164,17 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
         } else if (config.metadata.algorithm_id.empty()) {
             config.metadata.algorithm_id = "resimulated";
         }
-        std::optional<TestVehicleStub> stub;
+        std::unique_ptr<IVehicleModel> vehicle;
         if (plan.vehicle_initial_pose.has_value()) {
-            stub.emplace(TestVehicleStubConfig{1.0}, *plan.vehicle_initial_pose);
-            config.runtime.vehicle = &(*stub);
+            if (plan.kinematic_vehicle_config.has_value()) {
+                vehicle = std::make_unique<ExperimentalKinematicVehicleModel>(
+                    *plan.kinematic_vehicle_config, *plan.vehicle_initial_pose);
+            } else {
+                vehicle = std::make_unique<TestVehicleStub>(
+                    TestVehicleStubConfig{plan.vehicle_test_speed_scale},
+                    *plan.vehicle_initial_pose);
+            }
+            config.runtime.vehicle = vehicle.get();
         }
 
         WorkbenchController controller(std::move(config), algorithm);

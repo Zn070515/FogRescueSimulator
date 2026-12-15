@@ -24,6 +24,8 @@ using fogrescue::core::AppliedCommand;
 using fogrescue::core::camera_pose_from_vehicle_pose;
 using fogrescue::core::CameraIntrinsics;
 using fogrescue::core::CameraPose;
+using fogrescue::core::ExperimentalKinematicVehicleConfig;
+using fogrescue::core::ExperimentalKinematicVehicleModel;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::IAlgorithm;
@@ -461,6 +463,172 @@ void test_vehicle_camera_mapping()
     FOGRE_CHECK(nonfinite_threw);
 }
 
+void test_experimental_kinematic_model(SceneDefinition const& scene)
+{
+    auto expect_invalid = [](ExperimentalKinematicVehicleConfig config) {
+        bool threw = false;
+        try {
+            ExperimentalKinematicVehicleModel model(config);
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        return threw;
+    };
+    FOGRE_CHECK(expect_invalid(ExperimentalKinematicVehicleConfig{}));
+    ExperimentalKinematicVehicleConfig valid;
+    valid.wheelbase_m = 0.5;
+    valid.max_front_wheel_rad = 1.0;
+    valid.max_speed_mps = 2.0;
+    FOGRE_CHECK(!expect_invalid(valid));
+    {
+        auto bad = valid;
+        bad.wheelbase_m = 0.0;
+        FOGRE_CHECK(expect_invalid(bad));
+        bad = valid;
+        bad.max_front_wheel_rad = std::acos(-1.0) * 0.5;
+        FOGRE_CHECK(expect_invalid(bad));
+        bad = valid;
+        bad.max_speed_mps = -1.0;
+        FOGRE_CHECK(expect_invalid(bad));
+        bad = valid;
+        bad.servo_shaft_to_front_wheel_rad = 0.0;
+        FOGRE_CHECK(expect_invalid(bad));
+        bool bad_pose_threw = false;
+        try {
+            ExperimentalKinematicVehicleModel model(
+                valid, Pose2D{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0});
+        } catch (std::invalid_argument const&) {
+            bad_pose_threw = true;
+        }
+        FOGRE_CHECK(bad_pose_threw);
+    }
+
+    ExperimentalKinematicVehicleModel model(valid, Pose2D{1.0, 2.0, 0.3});
+    FOGRE_CHECK(model.model_id() == "ExperimentalKinematicVehicleModel");
+    FOGRE_CHECK(model.calibration_status() == "UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL");
+    FOGRE_CHECK(!model.is_calibrated());
+    const nlohmann::json parameters = nlohmann::json::parse(model.parameters_json());
+    FOGRE_CHECK(parameters.at("kind") == "experimental_kinematic_bicycle");
+    FOGRE_CHECK(parameters.at("uncalibrated").get<bool>());
+    FOGRE_CHECK(close_to(parameters.at("wheelbase_m").get<double>(), 0.5));
+    FOGRE_CHECK(close_to(parameters.at("max_front_wheel_rad").get<double>(), 1.0));
+    FOGRE_CHECK(close_to(parameters.at("max_speed_mps").get<double>(), 2.0));
+    FOGRE_CHECK(parameters.at("servo_shaft_to_front_wheel_rad").is_null());
+
+    // Straight motion at fixed heading; steering 0 -> zero yaw rate.
+    Pose2D straight_pose{1.0, 2.0, 0.3};
+    model.step(0, 500'000'000, make_command(1, 1.0, 0.0), straight_pose);
+    FOGRE_CHECK(close_to(straight_pose.x_m, 1.0 + std::cos(0.3) * 0.5, 1e-9));
+    FOGRE_CHECK(close_to(straight_pose.y_m, 2.0 + std::sin(0.3) * 0.5, 1e-9));
+    FOGRE_CHECK(close_to(straight_pose.yaw_rad, 0.3, 1e-12));
+    FOGRE_CHECK(close_to(model.applied_yaw_rate_radps(), 0.0, 1e-12));
+
+    // Exact circular arc: delta=atan(1), L=0.5, v=1 -> yaw_rate=2 rad/s.
+    Pose2D arc_pose{0.0, 0.0, 0.0};
+    const double delta = std::atan(0.5 / 0.5);
+    model.step(0, 500'000'000, make_command(2, 1.0, delta), arc_pose);
+    FOGRE_CHECK(close_to(model.applied_front_wheel_rad(), delta, 1e-12));
+    FOGRE_CHECK(close_to(model.applied_yaw_rate_radps(), 2.0, 1e-9));
+    FOGRE_CHECK(close_to(arc_pose.yaw_rad, 1.0, 1e-9));
+    FOGRE_CHECK(close_to(arc_pose.x_m, 0.5 * std::sin(1.0), 1e-9));
+    FOGRE_CHECK(close_to(arc_pose.y_m, 0.5 * (1.0 - std::cos(1.0)), 1e-9));
+    // Sample-and-hold effective command persists without a new command.
+    model.step(500'000'000, 500'000'000, std::nullopt, arc_pose);
+    FOGRE_CHECK(close_to(arc_pose.yaw_rad, 2.0, 1e-9));
+    FOGRE_CHECK(close_to(arc_pose.x_m, 0.5 * std::sin(2.0), 1e-9));
+    FOGRE_CHECK(close_to(arc_pose.y_m, 0.5 * (1.0 - std::cos(2.0)), 1e-9));
+
+    // Steering/speed limits clamp; non-finite commands are ignored safely.
+    Pose2D clamped_pose{0.0, 0.0, 0.0};
+    model.step(1'000'000'000, 100'000'000, make_command(3, 50.0, 50.0), clamped_pose);
+    FOGRE_CHECK(close_to(model.applied_speed_mps(), valid.max_speed_mps, 1e-12));
+    FOGRE_CHECK(close_to(model.applied_front_wheel_rad(), valid.max_front_wheel_rad, 1e-12));
+    const Pose2D before_invalid = clamped_pose;
+    AppliedCommand invalid = make_command(4, 1.0, 0.0);
+    invalid.effective_speed_mps = std::numeric_limits<double>::quiet_NaN();
+    model.step(1'100'000'000, 100'000'000, invalid, clamped_pose);
+    FOGRE_CHECK(close_to(clamped_pose.x_m, before_invalid.x_m));
+    FOGRE_CHECK(close_to(clamped_pose.y_m, before_invalid.y_m));
+    FOGRE_CHECK(close_to(clamped_pose.yaw_rad, before_invalid.yaw_rad));
+
+    // Reverse geometry: negative speed reverses yaw/position direction.
+    Pose2D reverse_pose{0.0, 0.0, 0.0};
+    model.step(1'200'000'000, 500'000'000, make_command(5, -1.0, delta), reverse_pose);
+    FOGRE_CHECK(close_to(reverse_pose.yaw_rad, -1.0, 1e-9));
+    FOGRE_CHECK(close_to(reverse_pose.x_m, -0.5 * std::sin(1.0), 1e-9));
+    FOGRE_CHECK(close_to(reverse_pose.y_m, 0.5 * (1.0 - std::cos(1.0)), 1e-9));
+
+    // Yaw-rate command converts through bicycle geometry and follows request.
+    AppliedCommand yaw_command = make_command(6, 1.0, 0.5);
+    yaw_command.steering_kind = SteeringKind::kYawRateRadPerS;
+    Pose2D yaw_pose{0.0, 0.0, 0.0};
+    model.step(1'700'000'000, 1'000'000'000, yaw_command, yaw_pose);
+    FOGRE_CHECK(close_to(model.applied_yaw_rate_radps(), 0.5, 1e-9));
+    FOGRE_CHECK(close_to(yaw_pose.yaw_rad, 0.5, 1e-9));
+    FOGRE_CHECK(close_to(yaw_pose.x_m, 2.0 * std::sin(0.5), 1e-9));
+    FOGRE_CHECK(close_to(yaw_pose.y_m, 2.0 * (1.0 - std::cos(0.5)), 1e-9));
+    // Yaw-rate request at zero speed produces no rotation.
+    AppliedCommand zero_speed_yaw = make_command(7, 0.0, 0.5);
+    zero_speed_yaw.steering_kind = SteeringKind::kYawRateRadPerS;
+    Pose2D stationary_pose{0.25, 0.5, 0.2};
+    model.step(2'700'000'000, 500'000'000, zero_speed_yaw, stationary_pose);
+    FOGRE_CHECK(close_to(stationary_pose.x_m, 0.25));
+    FOGRE_CHECK(close_to(stationary_pose.y_m, 0.5));
+    FOGRE_CHECK(close_to(stationary_pose.yaw_rad, 0.2));
+
+    // Servo mapping is explicit opt-in; without mapping servo commands steer 0.
+    ExperimentalKinematicVehicleConfig servo_config = valid;
+    servo_config.servo_shaft_to_front_wheel_rad = 0.5;
+    ExperimentalKinematicVehicleModel servo_model(servo_config);
+    AppliedCommand servo_command = make_command(8, 1.0, 0.6);
+    servo_command.steering_kind = SteeringKind::kServoShafRad;
+    Pose2D servo_pose{};
+    servo_model.step(0, 500'000'000, servo_command, servo_pose);
+    ExperimentalKinematicVehicleModel front_model(valid);
+    Pose2D front_pose{};
+    front_model.step(0, 500'000'000, make_command(8, 1.0, 0.3), front_pose);
+    FOGRE_CHECK(close_to(servo_pose.x_m, front_pose.x_m, 1e-9));
+    FOGRE_CHECK(close_to(servo_pose.y_m, front_pose.y_m, 1e-9));
+    FOGRE_CHECK(close_to(servo_pose.yaw_rad, front_pose.yaw_rad, 1e-9));
+    ExperimentalKinematicVehicleModel no_servo_map(valid);
+    Pose2D unmapped_pose{};
+    no_servo_map.step(0, 500'000'000, servo_command, unmapped_pose);
+    FOGRE_CHECK(close_to(unmapped_pose.x_m, 0.5, 1e-9));
+    FOGRE_CHECK(close_to(unmapped_pose.y_m, 0.0, 1e-9));
+    FOGRE_CHECK(close_to(unmapped_pose.yaw_rad, 0.0, 1e-12));
+
+    // Reset clears command state and restores the initial pose.
+    model.on_reset(arc_pose);
+    FOGRE_CHECK(close_to(arc_pose.x_m, 1.0));
+    FOGRE_CHECK(close_to(arc_pose.y_m, 2.0));
+    FOGRE_CHECK(close_to(arc_pose.yaw_rad, 0.3));
+    FOGRE_CHECK(!model.last_command().has_value());
+    model.step(3'000'000'000, 100'000'000, std::nullopt, arc_pose);
+    FOGRE_CHECK(close_to(arc_pose.x_m, 1.0));
+    FOGRE_CHECK(close_to(arc_pose.y_m, 2.0));
+
+    // Workbench manifest records the uncalibrated model identity and explicit
+    // test parameters so offline re-simulation can reconstruct it.
+    CommandingAlgorithm algorithm;
+    WorkbenchConfig config;
+    config.runtime.session.scene = std::make_shared<SceneDefinition>(scene);
+    config.runtime.vehicle = &model;
+    config.metadata.scenario_id = scene.id;
+    config.metadata.algorithm_id = "CommandingAlgorithm";
+    WorkbenchController controller(std::move(config), algorithm);
+    FOGRE_CHECK(controller.telemetry().vehicle_model_id == "ExperimentalKinematicVehicleModel");
+    FOGRE_CHECK(!controller.telemetry().vehicle_calibrated);
+    const nlohmann::json manifest = nlohmann::json::parse(controller.export_json());
+    const nlohmann::json& vehicle = manifest.at("metadata").at("vehicle");
+    FOGRE_CHECK(vehicle.at("model_id") == "ExperimentalKinematicVehicleModel");
+    FOGRE_CHECK(vehicle.at("calibration_status") ==
+                "UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL");
+    FOGRE_CHECK(!vehicle.at("calibrated").get<bool>());
+    FOGRE_CHECK(close_to(vehicle.at("parameters").at("wheelbase_m").get<double>(), 0.5));
+    FOGRE_CHECK(close_to(vehicle.at("parameters").at("max_front_wheel_rad").get<double>(), 1.0));
+    FOGRE_CHECK(close_to(vehicle.at("parameters").at("max_speed_mps").get<double>(), 2.0));
+}
+
 void test_workbench_vehicle_markers(SceneDefinition const& scene)
 {
     TestPoseProvider provider(Pose2D{1.5, 2.5, 0.2});
@@ -496,6 +664,7 @@ int main()
     test_runtime_vehicle_integration(scene);
     test_command_timing_boundaries(scene);
     test_vehicle_camera_mapping();
+    test_experimental_kinematic_model(scene);
     test_workbench_vehicle_markers(scene);
     return fogrescue::test::summary("test_vehicle");
 }
