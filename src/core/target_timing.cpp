@@ -8,12 +8,35 @@
 namespace fogrescue::core {
 namespace {
 
+constexpr std::size_t kMaxStickyEmergencyJobs = 64U;
+constexpr std::array<std::uint32_t, 3> kNormalWeights{1U, 1U, 2U};  // obs, decision, control
+
 auto checked_add(TimeNs base, DurationNs delta) -> TimeNs
 {
     if (delta > 0 && base > std::numeric_limits<TimeNs>::max() - delta) {
         throw std::overflow_error("target timing timestamp overflow");
     }
     return base + delta;
+}
+
+auto valid_task_kind(AlgorithmTaskKind kind) noexcept -> bool
+{
+    return kind == AlgorithmTaskKind::kObservation || kind == AlgorithmTaskKind::kDecision ||
+           kind == AlgorithmTaskKind::kControl || kind == AlgorithmTaskKind::kEmergency;
+}
+
+auto kind_priority(AlgorithmTaskKind kind) noexcept -> int
+{
+    switch (kind) {
+        case AlgorithmTaskKind::kControl:
+            return 3;
+        case AlgorithmTaskKind::kDecision:
+            return 2;
+        case AlgorithmTaskKind::kObservation:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 }  // namespace
@@ -23,12 +46,18 @@ TargetTimingScheduler::TargetTimingScheduler(TargetTimingConfig config) : config
     if (config_.enabled && config_.service_time_ns <= 0) {
         throw std::invalid_argument("target timing service_time_ns must be positive when enabled");
     }
+    normal_credits_ = kNormalWeights;
 }
 
 void TargetTimingScheduler::reset(TimeNs start_ns)
 {
     current_.reset();
     pending_.reset();
+    pending_observation_.reset();
+    pending_decision_.reset();
+    pending_control_.reset();
+    pending_emergency_.clear();
+    normal_credits_ = kNormalWeights;
     completed_.clear();
     server_free_ns_ = start_ns;
     next_job_id_ = 1;
@@ -42,12 +71,33 @@ auto TargetTimingScheduler::start_job_at(Job job, TimeNs earliest_start_ns) cons
     return job;
 }
 
+auto TargetTimingScheduler::normal_slot(AlgorithmTaskKind kind) noexcept -> std::optional<Job>*
+{
+    switch (kind) {
+        case AlgorithmTaskKind::kObservation:
+            return &pending_observation_;
+        case AlgorithmTaskKind::kDecision:
+            return &pending_decision_;
+        case AlgorithmTaskKind::kControl:
+            return &pending_control_;
+        default:
+            return nullptr;
+    }
+}
+
+auto TargetTimingScheduler::has_execution_pending() const noexcept -> bool
+{
+    return pending_observation_.has_value() || pending_decision_.has_value() ||
+           pending_control_.has_value() || !pending_emergency_.empty();
+}
+
 void TargetTimingScheduler::advance_result_latency(TimeNs now_ns)
 {
     while (true) {
         if (current_.has_value() && current_->finish_ns <= now_ns) {
-            completed_.push_back(
-                TargetTimingCompletion{current_->id, current_->start_ns, current_->finish_ns});
+            completed_.push_back(TargetTimingCompletion{
+                current_->id, current_->start_ns, current_->finish_ns, current_->task_kind,
+                current_->release_time_ns, current_->deadline_ns, false});
             server_free_ns_ = current_->finish_ns;
             current_.reset();
             continue;
@@ -66,7 +116,8 @@ void TargetTimingScheduler::advance_result_latency(TimeNs now_ns)
     }
 }
 
-auto TargetTimingScheduler::submit(TimeNs arrival_ns) -> TargetTimingSubmitResult
+auto TargetTimingScheduler::submit(TimeNs arrival_ns, AlgorithmTaskKind task_kind)
+    -> TargetTimingSubmitResult
 {
     TargetTimingSubmitResult result;
     if (!config_.enabled) {
@@ -76,14 +127,20 @@ auto TargetTimingScheduler::submit(TimeNs arrival_ns) -> TargetTimingSubmitResul
         throw std::invalid_argument(
             "result-latency submit() requires TargetTimingMode::kResultLatency");
     }
+    if (!valid_task_kind(task_kind)) {
+        throw std::invalid_argument("invalid target timing task kind");
+    }
     // Settle service grants/completions strictly earlier than this arrival so a
     // later result cannot modify a decision that already happened.
     advance_result_latency(arrival_ns);
 
     Job job;
     job.id = next_job_id_++;
+    job.task_kind = task_kind;
     job.arrival_ns = arrival_ns;
+    job.release_time_ns = arrival_ns;
     result.job_id = job.id;
+    result.task_kind = task_kind;
 
     if (!current_.has_value()) {
         current_ = start_job_at(job, server_free_ns_);
@@ -95,6 +152,7 @@ auto TargetTimingScheduler::submit(TimeNs arrival_ns) -> TargetTimingSubmitResul
     if (pending_.has_value()) {
         result.replaced_pending = true;
         result.dropped_job_id = pending_->id;
+        result.dropped_task_kind = pending_->task_kind;
         ++dropped_jobs_;
     }
     pending_ = job;
@@ -104,7 +162,8 @@ auto TargetTimingScheduler::submit(TimeNs arrival_ns) -> TargetTimingSubmitResul
     return result;
 }
 
-auto TargetTimingScheduler::submit_task(TimeNs arrival_ns) -> TargetTimingSubmitResult
+auto TargetTimingScheduler::submit_task(TimeNs arrival_ns, AlgorithmTaskKind task_kind,
+                                        TimeNs deadline_ns) -> TargetTimingSubmitResult
 {
     TargetTimingSubmitResult result;
     if (!config_.enabled) {
@@ -114,39 +173,134 @@ auto TargetTimingScheduler::submit_task(TimeNs arrival_ns) -> TargetTimingSubmit
         throw std::invalid_argument(
             "execution-service submit_task() requires TargetTimingMode::kExecutionService");
     }
+    if (!valid_task_kind(task_kind)) {
+        throw std::invalid_argument("invalid target timing task kind");
+    }
     Job job;
     job.id = next_job_id_++;
+    job.task_kind = task_kind;
     job.arrival_ns = arrival_ns;
+    job.release_time_ns = arrival_ns;
+    job.deadline_ns = deadline_ns;
     result.job_id = job.id;
+    result.task_kind = task_kind;
 
-    if (!current_.has_value() && !pending_.has_value()) {
+    if (!current_.has_value() && !has_execution_pending()) {
         const TimeNs start = std::max(server_free_ns_, arrival_ns);
-        if (start > arrival_ns) {
-            // Previous work was not drained by the caller; queue instead of
-            // silently changing an already-due service grant.
-            pending_ = job;
-            result.target_start_ns = start;
-            result.target_finish_ns = checked_add(start, config_.service_time_ns);
+        if (start <= arrival_ns) {
+            current_ = start_job_at(job, server_free_ns_);
+            result.target_start_ns = current_->start_ns;
+            result.target_finish_ns = current_->finish_ns;
+            result.started_immediately = true;
             return result;
         }
-        current_ = start_job_at(job, server_free_ns_);
-        result.target_start_ns = current_->start_ns;
-        result.target_finish_ns = current_->finish_ns;
-        result.started_immediately = true;
-        return result;
     }
 
-    if (pending_.has_value()) {
-        result.replaced_pending = true;
-        result.dropped_job_id = pending_->id;
-        ++dropped_jobs_;
+    if (task_kind == AlgorithmTaskKind::kEmergency) {
+        if (pending_emergency_.size() >= kMaxStickyEmergencyJobs) {
+            result.accepted = false;
+            return result;
+        }
+        pending_emergency_.push_back(job);
+    } else {
+        std::optional<Job>* slot = normal_slot(task_kind);
+        if (slot == nullptr) {
+            throw std::invalid_argument("invalid normal target timing task kind");
+        }
+        if (slot->has_value()) {
+            result.replaced_pending = true;
+            result.dropped_job_id = slot->value().id;
+            result.dropped_task_kind = slot->value().task_kind;
+            result.dropped_deadline_missed =
+                slot->value().deadline_ns != 0 && arrival_ns >= slot->value().deadline_ns;
+            ++dropped_jobs_;
+        }
+        *slot = job;
     }
-    pending_ = job;
-    const TimeNs predicted_start = current_.has_value() ? std::max(current_->finish_ns, arrival_ns)
-                                                        : std::max(server_free_ns_, arrival_ns);
+
+    const TimeNs busy_until =
+        current_.has_value() ? std::max(server_free_ns_, current_->finish_ns) : server_free_ns_;
+    const TimeNs predicted_start = std::max(busy_until, arrival_ns);
     result.target_start_ns = predicted_start;
     result.target_finish_ns = checked_add(predicted_start, config_.service_time_ns);
     return result;
+}
+
+auto TargetTimingScheduler::pick_execution_job(TimeNs now_ns, Job& out) -> bool
+{
+    std::optional<Job>* const slots[3] = {&pending_observation_, &pending_decision_,
+                                          &pending_control_};
+    bool any_startable_normal = false;
+    bool any_credit_for_pending = false;
+    for (std::size_t i = 0; i < 3U; ++i) {
+        if (!slots[i]->has_value()) {
+            continue;
+        }
+        if (normal_credits_[i] > 0U) {
+            any_credit_for_pending = true;
+        }
+        if (std::max(server_free_ns_, slots[i]->value().arrival_ns) <= now_ns) {
+            any_startable_normal = true;
+        }
+    }
+    if (!any_startable_normal && pending_emergency_.empty()) {
+        return false;
+    }
+    if (!pending_emergency_.empty()) {
+        const TimeNs start = std::max(server_free_ns_, pending_emergency_.front().arrival_ns);
+        if (start <= now_ns) {
+            out = pending_emergency_.front();
+            pending_emergency_.pop_front();
+            return true;
+        }
+    }
+    if (!any_startable_normal) {
+        return false;
+    }
+    if (!any_credit_for_pending) {
+        normal_credits_ = kNormalWeights;
+    }
+    bool found = false;
+    std::size_t best_index = 0U;
+    for (std::size_t i = 0; i < 3U; ++i) {
+        if (!slots[i]->has_value() || normal_credits_[i] == 0U) {
+            continue;
+        }
+        const Job& candidate = slots[i]->value();
+        if (std::max(server_free_ns_, candidate.arrival_ns) > now_ns) {
+            continue;
+        }
+        if (!found) {
+            found = true;
+            best_index = i;
+            continue;
+        }
+        const Job& best = slots[best_index]->value();
+        const TimeNs candidate_deadline =
+            candidate.deadline_ns != 0 ? candidate.deadline_ns : candidate.release_time_ns;
+        const TimeNs best_deadline =
+            best.deadline_ns != 0 ? best.deadline_ns : best.release_time_ns;
+        bool better = false;
+        if (candidate_deadline != best_deadline) {
+            better = candidate_deadline < best_deadline;
+        } else if (kind_priority(candidate.task_kind) != kind_priority(best.task_kind)) {
+            better = kind_priority(candidate.task_kind) > kind_priority(best.task_kind);
+        } else if (candidate.release_time_ns != best.release_time_ns) {
+            better = candidate.release_time_ns < best.release_time_ns;
+        } else {
+            better = candidate.id < best.id;
+        }
+        if (better) {
+            best_index = i;
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    out = slots[best_index]->value();
+    slots[best_index]->reset();
+    --normal_credits_[best_index];
+    return true;
 }
 
 auto TargetTimingScheduler::poll(TimeNs now_ns) -> std::vector<TargetTimingCompletion>
@@ -172,17 +326,20 @@ auto TargetTimingScheduler::process_next(TimeNs now_ns) -> std::optional<TargetT
         event.job_id = current_->id;
         event.target_start_ns = current_->start_ns;
         event.target_finish_ns = current_->finish_ns;
+        event.task_kind = current_->task_kind;
+        event.release_time_ns = current_->release_time_ns;
+        event.deadline_ns = current_->deadline_ns;
+        event.deadline_missed =
+            current_->deadline_ns != 0 && current_->finish_ns > current_->deadline_ns;
         server_free_ns_ = current_->finish_ns;
         current_.reset();
         return event;
     }
-    if (!current_.has_value() && pending_.has_value()) {
-        Job next = *pending_;
-        const TimeNs start = std::max(server_free_ns_, next.arrival_ns);
-        if (start > now_ns) {
+    if (!current_.has_value()) {
+        Job next;
+        if (!pick_execution_job(now_ns, next)) {
             return std::nullopt;
         }
-        pending_.reset();
         next = start_job_at(next, server_free_ns_);
         current_ = next;
         TargetTimingEvent event;
@@ -190,6 +347,11 @@ auto TargetTimingScheduler::process_next(TimeNs now_ns) -> std::optional<TargetT
         event.job_id = current_->id;
         event.target_start_ns = current_->start_ns;
         event.target_finish_ns = current_->finish_ns;
+        event.task_kind = current_->task_kind;
+        event.release_time_ns = current_->release_time_ns;
+        event.deadline_ns = current_->deadline_ns;
+        event.deadline_missed =
+            current_->deadline_ns != 0 && current_->finish_ns > current_->deadline_ns;
         return event;
     }
     return std::nullopt;
@@ -207,10 +369,18 @@ auto TargetTimingScheduler::dropped_jobs() const noexcept -> std::uint64_t
 
 auto TargetTimingScheduler::pending_job_id() const -> std::optional<std::uint64_t>
 {
-    if (!pending_.has_value()) {
-        return std::nullopt;
+    if (pending_.has_value()) {
+        return pending_->id;
     }
-    return pending_->id;
+    if (!pending_emergency_.empty()) {
+        return pending_emergency_.front().id;
+    }
+    for (const auto* slot : {&pending_observation_, &pending_decision_, &pending_control_}) {
+        if (slot->has_value()) {
+            return slot->value().id;
+        }
+    }
+    return std::nullopt;
 }
 
 auto TargetTimingScheduler::current_job_id() const -> std::optional<std::uint64_t>

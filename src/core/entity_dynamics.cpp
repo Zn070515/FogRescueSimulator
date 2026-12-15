@@ -562,6 +562,12 @@ auto EntityDynamicsEngine::path_pose(TrackedEntity const& entity, double distanc
     return state;
 }
 
+auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns, Pose2D const& vehicle_pose)
+    -> EntityStateUpdate
+{
+    return update_step(time_ns, dt_ns, vehicle_pose, vehicle_pose);
+}
+
 auto EntityDynamicsEngine::update(TimeNs time_ns) const -> EntityStateUpdate
 {
     EntityStateUpdate update;
@@ -589,8 +595,9 @@ auto EntityDynamicsEngine::update(TimeNs time_ns) const -> EntityStateUpdate
     return update;
 }
 
-auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns, Pose2D const& vehicle_pose)
-    -> EntityStateUpdate
+auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns,
+                                       Pose2D const& physical_vehicle_pose,
+                                       Pose2D const& virtual_vehicle_pose) -> EntityStateUpdate
 {
     if (dt_ns < 0) {
         throw std::invalid_argument("entity dynamics update_step dt_ns must be non-negative");
@@ -619,6 +626,8 @@ auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns, Pose2D 
                     if (entity.behavior.behavior == EntityBehaviorMode::kYieldToVehicle) {
                         const EntityRuntimeState current =
                             path_pose(entity, runtime.path_distance_m);
+                        const Pose2D& vehicle_pose =
+                            entity.physical ? physical_vehicle_pose : virtual_vehicle_pose;
                         const double dx = current.position_m.x - vehicle_pose.x_m;
                         const double dy = current.position_m.y - vehicle_pose.y_m;
                         const double vehicle_distance = std::sqrt(dx * dx + dy * dy);

@@ -76,6 +76,36 @@ auto handoff_name(ControlHandoffBehavior handoff) -> char const*
     return handoff == ControlHandoffBehavior::kHold ? "hold" : "stop";
 }
 
+auto localization_pose_policy_name(LocalizationPosePolicy policy) -> char const*
+{
+    switch (policy) {
+        case LocalizationPosePolicy::kHoldLast:
+            return "hold_last";
+        case LocalizationPosePolicy::kInitialPose:
+            return "initial_pose";
+        case LocalizationPosePolicy::kInvalidDisplay:
+            return "invalid_display";
+        case LocalizationPosePolicy::kGroundTruthFallback:
+            return "ground_truth_fallback";
+    }
+    return "hold_last";
+}
+
+auto task_kind_name(AlgorithmTaskKind kind) -> char const*
+{
+    switch (kind) {
+        case AlgorithmTaskKind::kObservation:
+            return "observation";
+        case AlgorithmTaskKind::kDecision:
+            return "decision";
+        case AlgorithmTaskKind::kControl:
+            return "control";
+        case AlgorithmTaskKind::kEmergency:
+            return "emergency";
+    }
+    return "observation";
+}
+
 auto range_sensor_kind_name(RangeSensorKind kind) -> char const*
 {
     return kind == RangeSensorKind::kRadar ? "radar" : "tof";
@@ -355,6 +385,8 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         config.runtime.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose
             ? "virtual_observed_pose"
             : "virtual_ground_truth";
+    run["localization_pose_policy"] =
+        localization_pose_policy_name(config.runtime.localization_pose_policy);
     Json multirate = Json::object();
     multirate["configured"] = config.runtime.multirate.has_value();
     if (config.runtime.multirate.has_value()) {
@@ -681,6 +713,11 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     telemetry.decision_task_steps = runtime_.decision_task_steps();
     telemetry.control_task_steps = runtime_.control_task_steps();
     telemetry.emergency_task_steps = runtime_.emergency_task_steps();
+    telemetry.observation_task_stats =
+        runtime_.algorithm_task_stats(AlgorithmTaskKind::kObservation);
+    telemetry.decision_task_stats = runtime_.algorithm_task_stats(AlgorithmTaskKind::kDecision);
+    telemetry.control_task_stats = runtime_.algorithm_task_stats(AlgorithmTaskKind::kControl);
+    telemetry.emergency_task_stats = runtime_.algorithm_task_stats(AlgorithmTaskKind::kEmergency);
     telemetry.control_handoffs = runtime_.control_handoffs();
     telemetry.epoch_discarded_results = runtime_.epoch_discarded_results();
     return telemetry;
@@ -897,6 +934,9 @@ void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRec
     payload["frame_id"] = timing.frame_id;
     payload["session_generation"] = timing.generation;
     payload["observation_time_ns"] = timing.observation_time_ns;
+    payload["task_kind"] = task_kind_name(timing.task_kind);
+    payload["release_time_ns"] = timing.release_time_ns;
+    payload["start_time_ns"] = timing.start_time_ns;
     payload["application_time_ns"] = timing.application_time_ns;
     payload["wall_duration_ns"] = timing.wall_duration_ns;
     payload["applied"] = timing.applied;

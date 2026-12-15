@@ -1,6 +1,7 @@
 // Experimental target-compute timing scheduler: serial server, latest-wins
 // pending, deterministic simulation-time delay, realtime deadline miss recording
 // and reset isolation.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -19,6 +20,7 @@
 
 using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::AlgorithmTaskKind;
 using fogrescue::core::CommandNoiseConfig;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
@@ -504,6 +506,222 @@ int main()
         }
         FOGRE_CHECK(runtime.effective_commands().empty());
         FOGRE_CHECK(runtime.target_timing_dropped_jobs() == 0U);
+    }
+
+    // FRS-35: per-kind scheduling policies - separate Decision/Control slots,
+    // sticky Emergency, deadlines and weighted fair credits.
+    {
+        TargetTimingConfig config;
+        config.enabled = true;
+        config.service_time_ns = 20;
+        config.mode = TargetTimingMode::kExecutionService;
+        TargetTimingScheduler scheduler(config);
+        const auto first = scheduler.submit_task(0, AlgorithmTaskKind::kEmergency);
+        FOGRE_CHECK(first.started_immediately);
+        FOGRE_CHECK(first.task_kind == AlgorithmTaskKind::kEmergency);
+        const auto decision = scheduler.submit_task(1, AlgorithmTaskKind::kDecision, 100);
+        const auto control = scheduler.submit_task(2, AlgorithmTaskKind::kControl, 50);
+        const auto second_emergency = scheduler.submit_task(3, AlgorithmTaskKind::kEmergency);
+        FOGRE_CHECK(!decision.replaced_pending);
+        FOGRE_CHECK(!control.replaced_pending);
+        FOGRE_CHECK(!second_emergency.replaced_pending);
+        FOGRE_CHECK(scheduler.dropped_jobs() == 0U);
+
+        auto event = scheduler.process_next(20);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kCompletion);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kEmergency);
+            FOGRE_CHECK(!event->deadline_missed);
+        }
+        // Emergency is sticky and selected before pending Decision/Control.
+        event = scheduler.process_next(20);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kServiceStart);
+            FOGRE_CHECK(event->job_id == second_emergency.job_id);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kEmergency);
+            FOGRE_CHECK(event->target_start_ns == 20);
+            FOGRE_CHECK(event->target_finish_ns == 40);
+        }
+        event = scheduler.process_next(40);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kCompletion);
+        event = scheduler.process_next(40);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kServiceStart);
+            FOGRE_CHECK(event->job_id == control.job_id);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kControl);
+            FOGRE_CHECK(event->target_start_ns == 40);
+            FOGRE_CHECK(event->target_finish_ns == 60);
+        }
+        event = scheduler.process_next(60);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kCompletion);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kControl);
+            FOGRE_CHECK(event->deadline_missed);  // finish 60 > deadline 50
+        }
+        event = scheduler.process_next(60);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kServiceStart);
+            FOGRE_CHECK(event->job_id == decision.job_id);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kDecision);
+            FOGRE_CHECK(!event->deadline_missed);  // finish 80 <= deadline 100
+        }
+        event = scheduler.process_next(80);
+        FOGRE_CHECK(event.has_value());
+        if (event.has_value()) {
+            FOGRE_CHECK(event->kind == TargetTimingEventKind::kCompletion);
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kDecision);
+            FOGRE_CHECK(!event->deadline_missed);
+        }
+
+        // Observation latest-wins only replaces the Observation slot; Decision
+        // and Control remain queued and all kinds eventually receive service.
+        TargetTimingScheduler mixed(config);
+        const auto obs1 = mixed.submit_task(0, AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(obs1.started_immediately);
+        (void)mixed.submit_task(1, AlgorithmTaskKind::kDecision, 200);
+        (void)mixed.submit_task(1, AlgorithmTaskKind::kControl, 100);
+        const auto obs2 = mixed.submit_task(2, AlgorithmTaskKind::kObservation);
+        const auto obs3 = mixed.submit_task(3, AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(!obs2.replaced_pending);
+        FOGRE_CHECK(obs3.replaced_pending);
+        FOGRE_CHECK(obs3.dropped_job_id == obs2.job_id);
+        FOGRE_CHECK(obs3.dropped_task_kind == AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(mixed.dropped_jobs() == 1U);
+        std::vector<AlgorithmTaskKind> served;
+        for (TimeNs now = 0; now <= 200; now += 10) {
+            while (const auto next = mixed.process_next(now)) {
+                if (next->kind == TargetTimingEventKind::kServiceStart) {
+                    served.push_back(next->task_kind);
+                }
+            }
+        }
+        auto served_kind = [&](AlgorithmTaskKind kind) {
+            return std::find(served.begin(), served.end(), kind) != served.end();
+        };
+        FOGRE_CHECK(served_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(served_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(served_kind(AlgorithmTaskKind::kControl));
+    }
+
+    // FRS-36: runtime separates released/started/completed/dropped/deadline-missed
+    // for each task kind and records task kind + release/start timestamps.
+    {
+        struct TaskStatsAlgorithm : IAlgorithm
+        {
+            std::vector<std::pair<AlgorithmTaskKind, TimeNs>> calls;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
+                -> AlgorithmResult override
+            {
+                calls.emplace_back(observation.task_kind, sim_time_ns);
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool override
+            {
+                return kind == AlgorithmTaskKind::kObservation ||
+                       kind == AlgorithmTaskKind::kDecision ||
+                       kind == AlgorithmTaskKind::kControl || kind == AlgorithmTaskKind::kEmergency;
+            }
+        };
+        auto scene = make_scene();
+        RuntimeConfig config = base_runtime_config(scene);
+        config.session.physics_step_ns = 5'000'000;
+        TargetTimingConfig target;
+        target.enabled = true;
+        target.service_time_ns = 25'000'000;
+        target.mode = TargetTimingMode::kExecutionService;
+        config.target_timing = target;
+        fogrescue::core::MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 20'000'000;
+        schedule.control_enabled = true;
+        schedule.control_period_ns = 5'000'000;
+        config.multirate = schedule;
+        TaskStatsAlgorithm algorithm;
+        SimulationRuntime runtime(config, algorithm);
+        for (int step = 0; step < 40; ++step) {
+            if (step == 3) {
+                runtime.request_emergency_task();
+            }
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        auto count_calls = [&](AlgorithmTaskKind kind) {
+            std::size_t count = 0U;
+            for (const auto& call : algorithm.calls) {
+                if (call.first == kind) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+        for (AlgorithmTaskKind kind : {AlgorithmTaskKind::kDecision, AlgorithmTaskKind::kControl}) {
+            const auto stats = runtime.algorithm_task_stats(kind);
+            FOGRE_CHECK(stats.released > 0U);
+            FOGRE_CHECK(stats.started > 0U);
+            FOGRE_CHECK(stats.completed > 0U);
+            FOGRE_CHECK(stats.dropped > 0U);
+            FOGRE_CHECK(stats.deadline_missed > 0U);
+            FOGRE_CHECK(stats.started <= stats.released);
+            FOGRE_CHECK(stats.completed <= stats.started);
+            FOGRE_CHECK(stats.started + stats.dropped <= stats.released);
+            FOGRE_CHECK(count_calls(kind) == stats.started);
+        }
+        const auto emergency_stats = runtime.algorithm_task_stats(AlgorithmTaskKind::kEmergency);
+        FOGRE_CHECK(emergency_stats.released == 1U);
+        FOGRE_CHECK(emergency_stats.started == 1U);
+        FOGRE_CHECK(emergency_stats.completed == 1U);
+        FOGRE_CHECK(emergency_stats.dropped == 0U);
+        FOGRE_CHECK(count_calls(AlgorithmTaskKind::kEmergency) == 1U);
+
+        bool saw_decision_timing = false;
+        bool saw_control_timing = false;
+        bool saw_emergency_timing = false;
+        for (const auto& timing : runtime.algorithm_timings()) {
+            FOGRE_CHECK(timing.release_time_ns <= timing.start_time_ns);
+            FOGRE_CHECK(timing.start_time_ns <= timing.application_time_ns);
+            FOGRE_CHECK(timing.observation_time_ns == timing.release_time_ns);
+            if (timing.target_start_time_ns.has_value()) {
+                FOGRE_CHECK(timing.start_time_ns == *timing.target_start_time_ns);
+            }
+            if (timing.task_kind == AlgorithmTaskKind::kDecision) {
+                saw_decision_timing = true;
+            } else if (timing.task_kind == AlgorithmTaskKind::kControl) {
+                saw_control_timing = true;
+            } else if (timing.task_kind == AlgorithmTaskKind::kEmergency) {
+                saw_emergency_timing = true;
+                FOGRE_CHECK(timing.release_time_ns == 15'000'000);
+                FOGRE_CHECK(timing.start_time_ns == 30'000'000);
+                FOGRE_CHECK(timing.application_time_ns == 55'000'000);
+                FOGRE_CHECK(timing.target_start_time_ns.has_value() &&
+                            *timing.target_start_time_ns == 30'000'000);
+            }
+        }
+        FOGRE_CHECK(saw_decision_timing);
+        FOGRE_CHECK(saw_control_timing);
+        FOGRE_CHECK(saw_emergency_timing);
+
+        runtime.reset(0);
+        for (AlgorithmTaskKind kind :
+             {AlgorithmTaskKind::kObservation, AlgorithmTaskKind::kDecision,
+              AlgorithmTaskKind::kControl, AlgorithmTaskKind::kEmergency}) {
+            const auto stats = runtime.algorithm_task_stats(kind);
+            FOGRE_CHECK(stats.released == 0U);
+            FOGRE_CHECK(stats.started == 0U);
+            FOGRE_CHECK(stats.completed == 0U);
+            FOGRE_CHECK(stats.dropped == 0U);
+            FOGRE_CHECK(stats.deadline_missed == 0U);
+        }
     }
 
     return fogrescue::test::summary("test_target_timing");

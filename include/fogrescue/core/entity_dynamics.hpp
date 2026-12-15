@@ -98,9 +98,17 @@ class EntityDynamicsEngine
     auto update(TimeNs time_ns) const -> EntityStateUpdate;
 
     /// Stepwise deterministic update used by SimulationRuntime. Advances
-    /// stateful EntityBehaviorSpec actors by dt_ns using the authoritative
-    /// vehicle pose; non-behavior entities match update(time_ns). dt_ns==0
-    /// initializes/returns current behavior state without advancing.
+    /// stateful EntityBehaviorSpec actors by dt_ns using explicit dual-domain
+    /// vehicle poses: physical entities observe `physical_vehicle_pose`, while
+    /// virtual entities observe `virtual_vehicle_pose` (the virtual task pose
+    /// after the localization fallback policy; non-finite coordinates mean the
+    /// virtual pose is unavailable and yield behaviour must not infer truth).
+    /// dt_ns==0 initializes/returns current behavior state without advancing.
+    auto update_step(TimeNs time_ns, DurationNs dt_ns, Pose2D const& physical_vehicle_pose,
+                     Pose2D const& virtual_vehicle_pose) -> EntityStateUpdate;
+
+    /// Backward-compatible single-pose overload (uses the same pose for both
+    /// domains; intended for unit tests/legacy callers with an identity mapping).
     auto update_step(TimeNs time_ns, DurationNs dt_ns, Pose2D const& vehicle_pose)
         -> EntityStateUpdate;
 

@@ -283,6 +283,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.multirate = config_.multirate;
     workbench_config.runtime.virtual_frame_transform = config_.vehicle_pose_transform;
     workbench_config.runtime.virtual_task_pose_source = config_.virtual_task_pose_source;
+    workbench_config.runtime.localization_pose_policy = config_.localization_pose_policy;
     workbench_config.runtime.sensor_triggered_algorithm = config_.sensor_triggered_algorithm;
     workbench_config.runtime.algorithm_epoch_provider = [this]() {
         return algorithm_slot_->switch_count();
@@ -918,6 +919,17 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["decision_task_steps"] = t.decision_task_steps;
     telemetry_json["control_task_steps"] = t.control_task_steps;
     telemetry_json["emergency_task_steps"] = t.emergency_task_steps;
+    auto task_stats_json = [](core::AlgorithmTaskStats const& stats) {
+        return Json{{"released", stats.released},
+                    {"started", stats.started},
+                    {"completed", stats.completed},
+                    {"dropped", stats.dropped},
+                    {"deadline_missed", stats.deadline_missed}};
+    };
+    telemetry_json["task_stats"] = {{"observation", task_stats_json(t.observation_task_stats)},
+                                    {"decision", task_stats_json(t.decision_task_stats)},
+                                    {"control", task_stats_json(t.control_task_stats)},
+                                    {"emergency", task_stats_json(t.emergency_task_stats)}};
     telemetry_json["control_handoffs"] = t.control_handoffs;
     telemetry_json["epoch_discarded_results"] = t.epoch_discarded_results;
     root["telemetry"] = std::move(telemetry_json);

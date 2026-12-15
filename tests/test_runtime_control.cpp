@@ -428,6 +428,43 @@ int main()
             FOGRE_CHECK(gt_runtime.step_physics());
             FOGRE_CHECK(gt_runtime.current_snapshot()->virtual_world.mission_events_recorded == 0U);
         }
+        // FRS-38: before any valid localization sample, VirtualObservedPose task
+        // judgement must follow the configured fallback policy instead of
+        // silently using virtual ground truth.
+        auto startup_mission_events = [&](fogrescue::core::LocalizationPosePolicy policy) {
+            auto scene = make_contract_scene();
+            // Move zone to x~2.0 so truth reaches it while initial pose (0,0) is outside.
+            scene->entities[2].placement.position_m = fogrescue::core::Vec3{2.0, 0.8, 0.0};
+            fogrescue::core::TestPoseProvider vehicle(Pose2D{0.0, 0.0, 0.0});
+            vehicle.add_waypoint(10'000'000, Pose2D{2.0, 0.8, 0.0});
+            fogrescue::core::LocalizationConfig localization;
+            localization.enabled = false;  // configured but no sample yet
+            localization.period_ns = 10'000'000;
+            RuntimeConfig config;
+            config.session.scene = scene;
+            config.session.physics_step_ns = 10'000'000;
+            config.vehicle = &vehicle;
+            config.mission = make_enter_mission();
+            config.localization = localization;
+            config.virtual_task_pose_source =
+                fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose;
+            config.localization_pose_policy = policy;
+            NoCommandAlgorithm algo;
+            SimulationRuntime runtime(config, algo);
+            FOGRE_CHECK(runtime.step_physics());
+            const auto snapshot = runtime.current_snapshot();
+            FOGRE_CHECK_NEAR(snapshot->physical.vehicle_pose.x_m, 2.0, 1e-12);
+            FOGRE_CHECK(!snapshot->virtual_world.vehicle_pose.has_observed_pose);
+            return snapshot->virtual_world.mission_events_recorded;
+        };
+        FOGRE_CHECK(startup_mission_events(fogrescue::core::LocalizationPosePolicy::kHoldLast) ==
+                    0U);
+        FOGRE_CHECK(startup_mission_events(fogrescue::core::LocalizationPosePolicy::kInitialPose) ==
+                    0U);
+        FOGRE_CHECK(
+            startup_mission_events(fogrescue::core::LocalizationPosePolicy::kInvalidDisplay) == 0U);
+        FOGRE_CHECK(startup_mission_events(
+                        fogrescue::core::LocalizationPosePolicy::kGroundTruthFallback) >= 1U);
     }
 
     // FRS-28: fixed-period decision/control tasks and emergency tasks are

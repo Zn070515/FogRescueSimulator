@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -59,11 +61,27 @@ struct AlgorithmTimingRecord
     TimeNs application_time_ns = 0;
     std::uint64_t wall_duration_ns = 0;
     bool applied = false;
+    /// Task kind and explicit release/start timestamps (FRS-36). For frame tasks
+    /// observation_time_ns remains the frame delivery time; for sensor/periodic
+    /// tasks it equals release_time_ns instead of the application time.
+    AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
+    TimeNs release_time_ns = 0;
+    TimeNs start_time_ns = 0;
     /// Present when target timing is enabled (experimental chip service model).
     std::optional<TimeNs> target_start_time_ns;
     std::optional<TimeNs> target_completion_time_ns;
     std::optional<DurationNs> target_service_time_ns;
     bool target_deadline_missed = false;
+};
+
+/// Per-task-kind scheduling/execution counters (FRS-36).
+struct AlgorithmTaskStats
+{
+    std::uint64_t released = 0;
+    std::uint64_t started = 0;
+    std::uint64_t completed = 0;
+    std::uint64_t dropped = 0;
+    std::uint64_t deadline_missed = 0;
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
@@ -170,6 +188,10 @@ struct RuntimeConfig
     /// Optional independent off-board localization chain attached to
     /// ObservationBundle; measurement state never writes back to WorldState.
     std::optional<LocalizationConfig> localization;
+    /// Fallback policy when virtual_task_pose_source == kVirtualObservedPose and
+    /// no valid localization sample exists (matches renderer pose policy; never
+    /// silently falls back to virtual ground truth unless kGroundTruthFallback).
+    LocalizationPosePolicy localization_pose_policy = LocalizationPosePolicy::kHoldLast;
     /// Optional experimental vehicle/entity collision event detection.
     std::optional<CollisionConfig> collisions;
     /// Optional experimental target-compute timing service model.
@@ -287,10 +309,13 @@ class SimulationRuntime
     auto epoch_discarded_results() const noexcept -> std::uint64_t;
     /// Number of algorithm steps triggered by sensor samples without a frame.
     auto sensor_triggered_algorithm_steps() const noexcept -> std::uint64_t;
-    /// Multi-rate task dispatch counters (only algorithms accepting task kinds).
+    /// Multi-rate task dispatch (released/triggered) counters; see
+    /// algorithm_task_stats() for started/completed/dropped/deadline_missed.
     auto decision_task_steps() const noexcept -> std::uint64_t;
     auto control_task_steps() const noexcept -> std::uint64_t;
     auto emergency_task_steps() const noexcept -> std::uint64_t;
+    /// Precise per-task-kind scheduling/execution counters (FRS-36).
+    auto algorithm_task_stats(AlgorithmTaskKind kind) const noexcept -> AlgorithmTaskStats;
     /// Request one emergency task dispatch on the next physics step.
     void request_emergency_task() noexcept;
 
@@ -318,7 +343,8 @@ class SimulationRuntime
     void submit_command(AlgorithmCommandIntent const& intent, TimeNs issued_time_ns);
     void record_error(std::string message);
     void sync_algorithm_epoch(TimeNs now_ns);
-    void execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns);
+    void execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns,
+                                  TimeNs release_time_ns);
     auto make_sensor_bundle(std::uint64_t generation, AlgorithmTaskKind kind) const
         -> ObservationBundle;
     void dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t generation);
@@ -326,13 +352,15 @@ class SimulationRuntime
     void process_target_execution(TimeNs now_ns);
     void handle_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                  std::uint64_t wall_duration_ns, TimeNs result_ready_time_ns,
-                                 bool stale, std::uint64_t epoch);
+                                 bool stale, std::uint64_t epoch, TimeNs release_time_ns,
+                                 TimeNs start_time_ns);
     void drain_target_timing(TimeNs now_ns);
     void apply_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                 std::uint64_t wall_duration_ns, TimeNs application_time_ns,
                                 bool stale,
                                 std::optional<TargetTimingCompletion> target_timing = {},
-                                bool target_deadline_missed = false);
+                                bool target_deadline_missed = false, TimeNs release_time_ns = 0,
+                                TimeNs start_time_ns = 0);
 
     RuntimeConfig config_;
     IAlgorithm* algorithm_ = nullptr;
@@ -357,6 +385,8 @@ class SimulationRuntime
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;
+    std::array<std::atomic<std::uint64_t>, 4> async_started_counts_{};
+    std::array<AlgorithmTaskStats, 4> task_stats_{};
     std::unique_ptr<Worker> worker_;
     std::vector<DeliveredObservation> delivered_observations_;
     std::size_t observation_history_bytes_ = 0;
@@ -385,6 +415,7 @@ class SimulationRuntime
     std::uint64_t emergency_task_steps_ = 0;
     TimeNs next_decision_ns_ = 0;
     TimeNs next_control_ns_ = 0;
+    TimeNs emergency_requested_ns_ = 0;
     bool emergency_task_pending_ = false;
     bool init_failed_ = false;
     bool shutdown_called_ = false;

@@ -412,6 +412,115 @@ int main()
         FOGRE_CHECK(negative_threw);
     }
 
+    // FRS-37: dual-domain vehicle poses. Virtual actors observe the virtual
+    // vehicle pose; physical actors observe the physical vehicle pose.
+    {
+        EntityDynamicsConfig yield_config;
+        EntityBehaviorSpec pedestrian;
+        pedestrian.entity_id = "pedestrian_1";
+        pedestrian.behavior = EntityBehaviorMode::kYieldToVehicle;
+        pedestrian.path_mode = EntityPathMode::kPingPong;
+        pedestrian.speed_mps = 1.0;
+        pedestrian.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{3.0, 1.0, 0.0}};
+        pedestrian.yield_distance_m = 0.5;
+        pedestrian.resume_delay_s = 0.1;
+        yield_config.behaviors.push_back(pedestrian);
+        const fogrescue::core::Pose2D far_physical{10.0, 10.0, 0.0};
+        const fogrescue::core::Pose2D near_physical{1.1, 1.0, 0.0};
+        const fogrescue::core::Pose2D far_virtual{20.0, 20.0, 0.0};
+        const fogrescue::core::Pose2D near_virtual{1.1, 1.0, 0.0};
+        auto virtual_x_after = [&](fogrescue::core::Pose2D physical,
+                                   fogrescue::core::Pose2D virtual_pose) -> double {
+            EntityDynamicsEngine engine(*scene, yield_config, 0);
+            const auto update = engine.update_step(0, 1'000'000'000, physical, virtual_pose);
+            const EntityRuntimeState* state = find_state(update.virtual_entities, "pedestrian_1");
+            FOGRE_CHECK(state != nullptr);
+            return state != nullptr ? state->position_m.x : -1.0;
+        };
+        // Virtual pedestrian yields to near virtual pose even though physical is far.
+        FOGRE_CHECK_NEAR(virtual_x_after(far_physical, near_virtual), 1.0, 1e-12);
+        // Near physical pose must NOT pause a virtual pedestrian when virtual is far.
+        FOGRE_CHECK_NEAR(virtual_x_after(near_physical, far_virtual), 2.0, 1e-12);
+
+        EntityDynamicsConfig physical_yield_config;
+        EntityBehaviorSpec barrel;
+        barrel.entity_id = "barrel_1";
+        barrel.behavior = EntityBehaviorMode::kYieldToVehicle;
+        barrel.path_mode = EntityPathMode::kPingPong;
+        barrel.speed_mps = 1.0;
+        barrel.waypoints = {Vec3{2.0, 1.2, 0.0}, Vec3{4.0, 1.2, 0.0}};
+        barrel.yield_distance_m = 0.5;
+        barrel.resume_delay_s = 0.1;
+        physical_yield_config.behaviors.push_back(barrel);
+        auto physical_x_after = [&](fogrescue::core::Pose2D physical,
+                                    fogrescue::core::Pose2D virtual_pose) -> double {
+            EntityDynamicsEngine engine(*scene, physical_yield_config, 0);
+            const auto update = engine.update_step(0, 1'000'000'000, physical, virtual_pose);
+            const EntityRuntimeState* state = find_state(update.physical_entities, "barrel_1");
+            FOGRE_CHECK(state != nullptr);
+            return state != nullptr ? state->position_m.x : -1.0;
+        };
+        // Physical obstacle yields to near physical pose even though virtual is far.
+        FOGRE_CHECK_NEAR(physical_x_after(fogrescue::core::Pose2D{2.1, 1.2, 0.0}, far_virtual), 2.0,
+                         1e-12);
+        // Near virtual pose must NOT pause a physical obstacle when physical is far.
+        FOGRE_CHECK_NEAR(physical_x_after(far_physical, fogrescue::core::Pose2D{2.1, 1.2, 0.0}),
+                         3.0, 1e-12);
+
+        // Runtime integration with a non-identity physical->virtual offset:
+        // virtual pedestrian at virtual (5.2, 0) sees mapped vehicle (5, 0).
+        auto runtime_scene = std::make_shared<SceneDefinition>();
+        runtime_scene->schema_version = 1;
+        runtime_scene->id = "entity_dual_pose_runtime";
+        runtime_scene->status = "experimental";
+        runtime_scene->arena_width_m = 8.0;
+        runtime_scene->arena_height_m = 4.0;
+        runtime_scene->entities.push_back(make_entity("pedestrian_1", WorldLayer::kVirtual,
+                                                      EntityKind::kVirtualEntity,
+                                                      Vec3{5.2, 0.0, 0.0}, Vec3{0.2, 0.2, 0.5}));
+        EntityDynamicsConfig runtime_dynamics;
+        EntityBehaviorSpec runtime_ped;
+        runtime_ped.entity_id = "pedestrian_1";
+        runtime_ped.behavior = EntityBehaviorMode::kYieldToVehicle;
+        runtime_ped.path_mode = EntityPathMode::kPingPong;
+        runtime_ped.speed_mps = 1.0;
+        runtime_ped.waypoints = {Vec3{5.2, 0.0, 0.0}, Vec3{6.2, 0.0, 0.0}};
+        runtime_ped.yield_distance_m = 0.5;
+        runtime_ped.resume_delay_s = 0.1;
+        runtime_dynamics.behaviors.push_back(runtime_ped);
+        RuntimeConfig runtime_config;
+        runtime_config.session.scene = runtime_scene;
+        runtime_config.session.physics_step_ns = 10'000'000;
+        runtime_config.entity_dynamics = runtime_dynamics;
+        runtime_config.virtual_frame_transform.offset_x_m = 5.0;
+        struct QuietAlgorithm : fogrescue::core::IAlgorithm
+        {
+            auto on_init() -> fogrescue::core::AlgorithmStatus override
+            {
+                return fogrescue::core::AlgorithmStatus::kOk;
+            }
+            auto on_step(fogrescue::core::ObservationBundle const&, TimeNs)
+                -> fogrescue::core::AlgorithmResult override
+            {
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+        } algorithm;
+        SimulationRuntime runtime(runtime_config, algorithm);
+        for (int i = 0; i < 10; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        const auto snapshot = runtime.current_snapshot();
+        const EntityRuntimeState* ped =
+            find_state(snapshot->virtual_world.entity_states, "pedestrian_1");
+        FOGRE_CHECK(ped != nullptr);
+        if (ped != nullptr) {
+            FOGRE_CHECK_NEAR(ped->position_m.x, 5.2, 1e-9);
+            FOGRE_CHECK_NEAR(ped->position_m.y, 0.0, 1e-9);
+        }
+    }
+
     // Behavior validation and strict JSON loader.
     {
         auto rejects = [&](EntityDynamicsConfig const& config) -> bool {

@@ -44,3 +44,4 @@
 | [041](041-frsq-lossless-frame-compression.md) | FGFS v2 与 FRSQ 面向仿真帧的无损压缩 | Accepted | 2026-12-15 | QOI 风格 FRSQ 帧编码、FGFS v2 逐记录 codec/stored CRC、v1 兼容读取、自动回退 raw、工作台/Manifest/统计/CLI 集成与实测 44–48x |
 | [042](042-frsq-inter-frame-compression.md) | 参考 H.264/H.265 的 FRSQ 帧间预测与 FGFS v3 | Accepted | 2026-12-15 | 16×16 块 SKIP、±8 整数 MV 两阶段运动估计、无损运动补偿、残差 COPY/DIFF/LUMA/INDEX/RAW、INTRA raw 回退、GOP 关键帧与淘汰链完整性、实测 71–208x |
 | [043](043-experiment-video-export.md) | 实验录制视频导出（离线 HTML 播放器与 H.264 MP4） | Accepted | 2026-12-15 | `fogrescue_video_export` CLI、内置 PNG/Base64 离线 HTML5 播放器、外部 ffmpeg H.264/yuv420p/faststart MP4、poster/summary、`core.video_export` 与 verify 脚本 |
+| [044](044-system-correctness-sprint.md) | 系统正确性冲刺（任务调度/统计、双域实体、定位失效策略） | Accepted | 2026-12-15 | 按任务类型独立调度槽+deadline+公平 credits+Emergency 粘性队列、AlgorithmTaskStats/TimingRecord 元数据、双域实体车辆位姿、LocalizationPosePolicy 启动/失效一致回退 |

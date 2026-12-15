@@ -146,7 +146,7 @@ build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/resim_run/rec/exper
 # --algorithm=model --model-backend=onnx|tflite --model-profile=<json> --model-path=<model> --runtime-library=<lib>
 ```
 
-- 重建内容：场景 JSON、步长/seed、观察/指令延迟抖动容量/overflow、sensors、localization、collisions、target_timing（含 mode）、multirate、entity dynamics、mission rules、virtual frame transform/task pose source、control handoff、`TestVehicleStub` / `ExperimentalKinematicVehicleModel` 参数与初始物理位姿（由 renderer 初始虚拟位姿逆变换恢复）。
+- 重建内容：场景 JSON、步长/seed、观察/指令延迟抖动容量/overflow、sensors、localization、collisions、target_timing（含 mode）、multirate、entity dynamics、mission rules、virtual frame transform/task pose source、`localization_pose_policy`、control handoff、`TestVehicleStub` / `ExperimentalKinematicVehicleModel` 参数与初始物理位姿（由 renderer 初始虚拟位姿逆变换恢复）。
 - 输入帧：仅重放原 `accepted` frame_submit；像素从 FGFS 侧车引用（校验 record_index/元数据/CRC）或旧内联 Base64 读取，不合成像素；末尾无观测的 pending 帧后缀会被跳过并告警，且其 frame_submit 不参与基线对比。
 - 对比：按 `(sim_time_ns, sequence)` 归一化比较 frame_submit/observation/debug_output/algorithm_timing/effective_command/mission_event/collision/error，剔除 generation、像素存储字段、frame_submit.delivery_time_ns、wall_duration_ns、target_deadline_missed；报告含 matched/mismatched 与前 10 条差异。
 - 显式不支持：异步 worker 模式、日志丢事件、中途 parameter_change、运行中算法切换、非 accepted 帧提交、已交付帧缺像素（如 stride>1 或预算淘汰导致）、非尾随缺帧、非 `TestVehicleStub`/`ExperimentalKinematicVehicleModel` 车辆；重仿真不重新渲染拍屏/光学链路，也不保存任意时刻世界状态快照。
@@ -225,4 +225,6 @@ uv run python tools/lint_cpp.py
 - 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 离线重渲染工具 `fogrescue_rerender`（`FOGRE_BUILD_RENDERER=ON` 时构建）可基于确定性重仿真 + 录制输入帧，按请求时间（零阶保持最近快照）以 developer/referee/competition/vehicle 任意视角输出 PNG；它使用 Virtual Ground Truth 位姿与权威实体状态，不重放定位噪声/丢包、拍屏曝光/滚动快门/畸变或录制时显示刷新时序，`competition` 输出是直接渲染的虚拟显示画面而非拍屏观测帧；需要外部 QR 纹理，不包含在默认 core-only 包中；详见 ADR-040 与 `verify_rerender.py`。
 - 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或完整 H.264/H.265 级视频编码；`fogrescue_video_export` 的 HTML 预览为未压缩 PNG 数据 URI（约 1.55 MB/帧，默认抽样 30 帧），MP4 导出依赖外部 ffmpeg（含 libx264），否则仅能生成 HTML；导出为恒定帧率观测帧视频，无音频/调试叠加，混尺寸侧车需拆分。
+- 目标时序执行服务的任务权重（Observation 1 / Decision 1 / Control 2）与 Emergency 粘性队列上限（64）是内部实验常数，未通过 CLI/Manifest 暴露；result-latency 模式仍保留 legacy 单 latest-wins 结果队列；Invalid Display 下虚拟任务/虚拟碰撞判定被抑制、任务引擎该步不推进（物理碰撞继续），官方定位失效规则未确认。详见 ADR-044。
+- 虚拟实体 `yield_to_vehicle` 使用虚拟任务位姿、物理实体使用物理真值（双域位姿契约）；定位缺失窗口按 Hold Last/Initial Pose/Invalid Display 策略处理，不隐式回退当前真值（仅显式 `ground_truth_fallback` 调试策略），详见 ADR-044。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

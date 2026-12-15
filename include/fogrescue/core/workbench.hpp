@@ -127,6 +127,10 @@ struct WorkbenchTelemetry
     std::uint64_t decision_task_steps = 0;
     std::uint64_t control_task_steps = 0;
     std::uint64_t emergency_task_steps = 0;
+    AlgorithmTaskStats observation_task_stats{};
+    AlgorithmTaskStats decision_task_stats{};
+    AlgorithmTaskStats control_task_stats{};
+    AlgorithmTaskStats emergency_task_stats{};
     std::uint64_t control_handoffs = 0;
     std::uint64_t epoch_discarded_results = 0;
 };

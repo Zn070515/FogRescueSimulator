@@ -860,6 +860,19 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
                 "virtual_observed_pose"
             ? VirtualTaskPoseSource::kVirtualObservedPose
             : VirtualTaskPoseSource::kVirtualGroundTruth;
+    {
+        const std::string policy = string_or(run, "localization_pose_policy", "hold_last");
+        if (policy == "initial_pose") {
+            workbench.runtime.localization_pose_policy = LocalizationPosePolicy::kInitialPose;
+        } else if (policy == "invalid_display") {
+            workbench.runtime.localization_pose_policy = LocalizationPosePolicy::kInvalidDisplay;
+        } else if (policy == "ground_truth_fallback") {
+            workbench.runtime.localization_pose_policy =
+                LocalizationPosePolicy::kGroundTruthFallback;
+        } else {
+            workbench.runtime.localization_pose_policy = LocalizationPosePolicy::kHoldLast;
+        }
+    }
 
     workbench.runtime.sensors = parse_sensors(run, "manifest");
     workbench.runtime.localization = parse_localization(run, "manifest");

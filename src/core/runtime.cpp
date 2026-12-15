@@ -17,6 +17,21 @@
 namespace fogrescue::core {
 namespace {
 
+auto task_kind_slot(AlgorithmTaskKind kind) noexcept -> std::size_t
+{
+    switch (kind) {
+        case AlgorithmTaskKind::kObservation:
+            return 0U;
+        case AlgorithmTaskKind::kDecision:
+            return 1U;
+        case AlgorithmTaskKind::kControl:
+            return 2U;
+        case AlgorithmTaskKind::kEmergency:
+            return 3U;
+    }
+    return 0U;
+}
+
 auto elapsed_ns(std::chrono::steady_clock::time_point start,
                 std::chrono::steady_clock::time_point finish) noexcept -> std::uint64_t
 {
@@ -64,6 +79,7 @@ struct SimulationRuntime::Worker
     {
         ObservationBundle observation;
         TimeNs observation_time_ns = 0;
+        TimeNs release_time_ns = 0;
         std::uint64_t generation = 0;
         std::uint64_t epoch = 0;
     };
@@ -75,7 +91,10 @@ struct SimulationRuntime::Worker
         std::uint64_t wall_duration_ns = 0;
     };
 
-    explicit Worker(IAlgorithm* algorithm) : algorithm_(algorithm), thread_(&Worker::run, this) {}
+    Worker(IAlgorithm* algorithm, std::array<std::atomic<std::uint64_t>, 4>* started_counts)
+        : algorithm_(algorithm), started_counts_(started_counts), thread_(&Worker::run, this)
+    {
+    }
 
     ~Worker()
     {
@@ -89,7 +108,7 @@ struct SimulationRuntime::Worker
 
     /// Stores a job in the single pending slot (latest-wins).
     /// Returns true when an older pending job was replaced/dropped.
-    auto submit(Job job) -> bool
+    auto submit(Job job, AlgorithmTaskKind& dropped_kind) -> bool
     {
         bool replaced = false;
         {
@@ -98,6 +117,9 @@ struct SimulationRuntime::Worker
                 return false;
             }
             replaced = pending_.has_value();
+            if (replaced) {
+                dropped_kind = pending_->observation.task_kind;
+            }
             pending_ = std::move(job);
         }
         cv_.notify_one();
@@ -166,6 +188,10 @@ struct SimulationRuntime::Worker
             }
 
             const auto started = std::chrono::steady_clock::now();
+            if (started_counts_ != nullptr) {
+                started_counts_->at(task_kind_slot(job->observation.task_kind))
+                    .fetch_add(1U, std::memory_order_relaxed);
+            }
             AlgorithmResult result;
             try {
                 result = algorithm_->on_step(job->observation, job->observation_time_ns);
@@ -191,6 +217,7 @@ struct SimulationRuntime::Worker
     }
 
     IAlgorithm* algorithm_ = nullptr;
+    std::array<std::atomic<std::uint64_t>, 4>* started_counts_ = nullptr;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::condition_variable idle_cv_;
@@ -210,12 +237,16 @@ struct SimulationRuntime::TargetTimingState
         std::uint64_t wall_duration_ns = 0;
         bool stale = false;
         std::uint64_t epoch = 0;
+        TimeNs release_time_ns = 0;
+        TimeNs start_time_ns = 0;
     };
 
     struct ExecutionRequest
     {
         ObservationBundle bundle;
         std::uint64_t epoch = 0;
+        TimeNs release_time_ns = 0;
+        TimeNs deadline_ns = 0;
     };
 
     struct RunningExecution
@@ -224,6 +255,8 @@ struct SimulationRuntime::TargetTimingState
         AlgorithmResult result;
         std::uint64_t wall_duration_ns = 0;
         std::uint64_t epoch = 0;
+        TimeNs release_time_ns = 0;
+        TimeNs start_time_ns = 0;
     };
 
     explicit TargetTimingState(TargetTimingConfig config) : scheduler(config) {}
@@ -266,12 +299,6 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     if (config_.mission.has_value()) {
         mission_engine_ = std::make_unique<MissionEngine>(*config_.session.scene, *config_.mission);
     }
-    if (config_.entity_dynamics.has_value()) {
-        entity_engine_ = std::make_unique<EntityDynamicsEngine>(
-            *config_.session.scene, *config_.entity_dynamics, session_.now_ns());
-        session_.set_entity_states(entity_engine_->update_step(
-            session_.now_ns(), 0, session_.current_snapshot()->physical.vehicle_pose));
-    }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);
@@ -281,6 +308,24 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         session_.current_snapshot()->physical.vehicle_pose, config_.virtual_frame_transform);
     has_last_valid_virtual_observed_ = false;
     last_valid_virtual_observed_pose_ = Pose2D{};
+    if (config_.entity_dynamics.has_value()) {
+        entity_engine_ = std::make_unique<EntityDynamicsEngine>(
+            *config_.session.scene, *config_.entity_dynamics, session_.now_ns());
+        const Pose2D physical_pose = session_.current_snapshot()->physical.vehicle_pose;
+        const Pose2D virtual_pose =
+            (config_.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose &&
+             config_.localization_pose_policy == LocalizationPosePolicy::kInvalidDisplay)
+                ? Pose2D{std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN()}
+                : initial_virtual_pose_;
+        session_.set_entity_states(
+            entity_engine_->update_step(session_.now_ns(), 0, physical_pose, virtual_pose));
+    }
+    for (auto& counter : async_started_counts_) {
+        counter.store(0U, std::memory_order_relaxed);
+    }
+    task_stats_.fill(AlgorithmTaskStats{});
     if (config_.sensors.has_value()) {
         sensor_suite_ =
             std::make_unique<SensorSuite>(*config_.sensors, *config_.session.scene, session_.rng());
@@ -324,7 +369,7 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     }
 
     if (!init_failed_ && config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker) {
-        worker_ = std::make_unique<Worker>(algorithm_);
+        worker_ = std::make_unique<Worker>(algorithm_, &async_started_counts_);
     }
 }
 
@@ -466,17 +511,9 @@ auto SimulationRuntime::step_physics() -> bool
     if (vehicle_ != nullptr) {
         vehicle_->step(step_target, step_ns, active_vehicle_command_, next_pose);
     }
-    EntityStateUpdate entity_update;
-    const WorldSnapshot before_snapshot = session_.current_snapshot();
-    if (entity_engine_ != nullptr) {
-        entity_update = entity_engine_->update_step(step_target, step_ns, next_pose);
-    } else {
-        entity_update.physical_entities = before_snapshot->physical.entity_states;
-        entity_update.virtual_entities = before_snapshot->virtual_world.entity_states;
-    }
 
     // Off-board localization measurement is sampled at the new authoritative
-    // physical pose before virtual task/collision judgement for this step.
+    // physical pose before virtual task/entity/collision judgement for this step.
     if (localization_pipeline_ != nullptr) {
         localization_pipeline_->observe(step_target, next_pose);
         auto localization_sample = localization_pipeline_->update(step_target);
@@ -490,6 +527,8 @@ auto SimulationRuntime::step_physics() -> bool
     virtual_vehicle_pose.ground_truth_pose =
         map_physical_pose_to_virtual(next_pose, config_.virtual_frame_transform);
     Pose2D virtual_task_pose = virtual_vehicle_pose.ground_truth_pose;
+    bool virtual_task_pose_valid = true;
+    bool has_mapped_observed = false;
     if (localization_pipeline_ != nullptr && has_localization_) {
         const Pose2D measured_physical{latest_localization_.x_m, latest_localization_.y_m,
                                        latest_localization_.yaw_rad};
@@ -504,15 +543,44 @@ auto SimulationRuntime::step_physics() -> bool
             has_last_valid_virtual_observed_ = true;
             last_valid_virtual_observed_pose_ = mapped_observed;
         }
-        if (config_.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose) {
-            if (latest_localization_.valid) {
-                virtual_task_pose = mapped_observed;
-            } else if (has_last_valid_virtual_observed_) {
-                virtual_task_pose = last_valid_virtual_observed_pose_;
-            } else {
-                virtual_task_pose = initial_virtual_pose_;
+        has_mapped_observed = true;
+    }
+    if (config_.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose) {
+        if (has_mapped_observed && virtual_vehicle_pose.observed_valid) {
+            virtual_task_pose = virtual_vehicle_pose.observed_pose;
+        } else {
+            switch (config_.localization_pose_policy) {
+                case LocalizationPosePolicy::kGroundTruthFallback:
+                    virtual_task_pose = virtual_vehicle_pose.ground_truth_pose;
+                    break;
+                case LocalizationPosePolicy::kInitialPose:
+                    virtual_task_pose = initial_virtual_pose_;
+                    break;
+                case LocalizationPosePolicy::kHoldLast:
+                    virtual_task_pose = has_last_valid_virtual_observed_
+                                            ? last_valid_virtual_observed_pose_
+                                            : initial_virtual_pose_;
+                    break;
+                case LocalizationPosePolicy::kInvalidDisplay:
+                    virtual_task_pose_valid = false;
+                    break;
             }
         }
+    }
+
+    EntityStateUpdate entity_update;
+    const WorldSnapshot before_snapshot = session_.current_snapshot();
+    if (entity_engine_ != nullptr) {
+        const Pose2D virtual_entity_pose = virtual_task_pose_valid
+                                               ? virtual_task_pose
+                                               : Pose2D{std::numeric_limits<double>::quiet_NaN(),
+                                                        std::numeric_limits<double>::quiet_NaN(),
+                                                        std::numeric_limits<double>::quiet_NaN()};
+        entity_update =
+            entity_engine_->update_step(step_target, step_ns, next_pose, virtual_entity_pose);
+    } else {
+        entity_update.physical_entities = before_snapshot->physical.entity_states;
+        entity_update.virtual_entities = before_snapshot->virtual_world.entity_states;
     }
 
     std::vector<EntityCollisionEvent> new_collision_events;
@@ -521,16 +589,28 @@ auto SimulationRuntime::step_physics() -> bool
             config_.collisions.has_value()
                 ? config_.collisions->vehicle_radius_m * config_.virtual_frame_transform.scale
                 : 0.0;
-        new_collision_events = collision_detector_->update(
-            step_target, next_pose, virtual_task_pose, entity_update.physical_entities,
-            entity_update.virtual_entities, virtual_vehicle_radius);
+        if (virtual_task_pose_valid) {
+            new_collision_events = collision_detector_->update(
+                step_target, next_pose, virtual_task_pose, entity_update.physical_entities,
+                entity_update.virtual_entities, virtual_vehicle_radius);
+        } else {
+            std::vector<EntityRuntimeState> hidden_virtual = entity_update.virtual_entities;
+            for (auto& state : hidden_virtual) {
+                state.active = false;
+            }
+            new_collision_events = collision_detector_->update(
+                step_target, next_pose, Pose2D{}, entity_update.physical_entities, hidden_virtual,
+                virtual_vehicle_radius);
+        }
     }
     std::vector<MissionEvent> new_mission_events;
     std::uint64_t mission_count =
         session_.current_snapshot()->virtual_world.mission_events_recorded;
     if (mission_engine_ != nullptr) {
-        new_mission_events =
-            mission_engine_->update(step_target, virtual_task_pose, new_collision_events);
+        if (virtual_task_pose_valid) {
+            new_mission_events =
+                mission_engine_->update(step_target, virtual_task_pose, new_collision_events);
+        }
         mission_count = mission_engine_->total_events();
     }
     if (!session_.step_physics_with_state(next_pose, mission_count, entity_update,
@@ -606,7 +686,7 @@ auto SimulationRuntime::step_physics() -> bool
         if (has_localization_ && config_.expose_localization_to_algorithm) {
             bundle.localization = latest_localization_;
         }
-        execute_algorithm_bundle(bundle, now);
+        execute_algorithm_bundle(bundle, now, observation.frame.delivery_time_ns());
     }
 
     const bool delivered_frame = !delivered.empty();
@@ -614,7 +694,7 @@ auto SimulationRuntime::step_physics() -> bool
         sensor_suite_ != nullptr && sensor_fresh_this_step_) {
         ++sensor_triggered_algorithm_steps_;
         execute_algorithm_bundle(make_sensor_bundle(generation, AlgorithmTaskKind::kObservation),
-                                 now);
+                                 now, now);
     }
     dispatch_multirate_tasks(now, generation);
 
@@ -631,7 +711,8 @@ auto SimulationRuntime::step_physics() -> bool
                 ++stale_algorithm_results_;
             }
             handle_algorithm_result(item.job.observation, std::move(item.result),
-                                    item.wall_duration_ns, now, stale, item.job.epoch);
+                                    item.wall_duration_ns, now, stale, item.job.epoch,
+                                    item.job.release_time_ns, item.job.observation_time_ns);
         }
     }
 
@@ -700,11 +781,6 @@ void SimulationRuntime::reset(TimeNs start_ns)
     if (mission_engine_ != nullptr) {
         mission_engine_->reset(start_ns);
     }
-    if (entity_engine_ != nullptr) {
-        entity_engine_->reset(start_ns);
-        session_.set_entity_states(entity_engine_->update_step(
-            start_ns, 0, session_.current_snapshot()->physical.vehicle_pose));
-    }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);
@@ -714,6 +790,19 @@ void SimulationRuntime::reset(TimeNs start_ns)
         session_.current_snapshot()->physical.vehicle_pose, config_.virtual_frame_transform);
     has_last_valid_virtual_observed_ = false;
     last_valid_virtual_observed_pose_ = Pose2D{};
+    if (entity_engine_ != nullptr) {
+        entity_engine_->reset(start_ns);
+        const Pose2D physical_pose = session_.current_snapshot()->physical.vehicle_pose;
+        const Pose2D virtual_pose =
+            (config_.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose &&
+             config_.localization_pose_policy == LocalizationPosePolicy::kInvalidDisplay)
+                ? Pose2D{std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN()}
+                : initial_virtual_pose_;
+        session_.set_entity_states(
+            entity_engine_->update_step(start_ns, 0, physical_pose, virtual_pose));
+    }
     if (config_.sensors.has_value()) {
         sensor_suite_ =
             std::make_unique<SensorSuite>(*config_.sensors, *config_.session.scene, session_.rng());
@@ -753,6 +842,11 @@ void SimulationRuntime::reset(TimeNs start_ns)
         next_control_ns_ = 0;
     }
     emergency_task_pending_ = false;
+    emergency_requested_ns_ = 0;
+    for (auto& counter : async_started_counts_) {
+        counter.store(0U, std::memory_order_relaxed);
+    }
+    task_stats_.fill(AlgorithmTaskStats{});
     delivered_observations_.clear();
     observation_history_bytes_ = 0;
     collision_events_.clear();
@@ -886,8 +980,20 @@ auto SimulationRuntime::emergency_task_steps() const noexcept -> std::uint64_t
     return emergency_task_steps_;
 }
 
+auto SimulationRuntime::algorithm_task_stats(AlgorithmTaskKind kind) const noexcept
+    -> AlgorithmTaskStats
+{
+    const std::size_t slot = task_kind_slot(kind);
+    AlgorithmTaskStats stats = task_stats_[slot];
+    stats.started += async_started_counts_[slot].load(std::memory_order_relaxed);
+    return stats;
+}
+
 void SimulationRuntime::request_emergency_task() noexcept
 {
+    if (!emergency_task_pending_) {
+        emergency_requested_ns_ = session_.now_ns();
+    }
     emergency_task_pending_ = true;
 }
 
@@ -1057,13 +1163,15 @@ void SimulationRuntime::dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t ge
     const MultiRateScheduleConfig& schedule = *config_.multirate;
     if (emergency_task_pending_) {
         emergency_task_pending_ = false;
+        const TimeNs release_ns = emergency_requested_ns_;
         if (algorithm_ != nullptr && algorithm_->accepts_task_kind(AlgorithmTaskKind::kEmergency)) {
             ++emergency_task_steps_;
             execute_algorithm_bundle(make_sensor_bundle(generation, AlgorithmTaskKind::kEmergency),
-                                     now_ns);
+                                     now_ns, release_ns);
         }
     }
     if (schedule.decision_enabled && now_ns >= next_decision_ns_) {
+        const TimeNs release_ns = next_decision_ns_;
         while (next_decision_ns_ <= now_ns &&
                next_decision_ns_ <=
                    std::numeric_limits<TimeNs>::max() - schedule.decision_period_ns) {
@@ -1072,10 +1180,11 @@ void SimulationRuntime::dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t ge
         if (algorithm_ != nullptr && algorithm_->accepts_task_kind(AlgorithmTaskKind::kDecision)) {
             ++decision_task_steps_;
             execute_algorithm_bundle(make_sensor_bundle(generation, AlgorithmTaskKind::kDecision),
-                                     now_ns);
+                                     now_ns, release_ns);
         }
     }
     if (schedule.control_enabled && now_ns >= next_control_ns_) {
+        const TimeNs release_ns = next_control_ns_;
         while (next_control_ns_ <= now_ns &&
                next_control_ns_ <=
                    std::numeric_limits<TimeNs>::max() - schedule.control_period_ns) {
@@ -1084,22 +1193,52 @@ void SimulationRuntime::dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t ge
         if (algorithm_ != nullptr && algorithm_->accepts_task_kind(AlgorithmTaskKind::kControl)) {
             ++control_task_steps_;
             execute_algorithm_bundle(make_sensor_bundle(generation, AlgorithmTaskKind::kControl),
-                                     now_ns);
+                                     now_ns, release_ns);
         }
     }
 }
 
-void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns)
+void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns,
+                                                 TimeNs release_time_ns)
 {
+    AlgorithmTaskStats& kind_stats = task_stats_[task_kind_slot(bundle.task_kind)];
+    ++kind_stats.released;
     if (target_timing_ != nullptr && config_.target_timing.has_value() &&
         config_.target_timing->mode == TargetTimingMode::kExecutionService) {
-        const TargetTimingSubmitResult scheduled = target_timing_->scheduler.submit_task(now_ns);
+        TimeNs deadline_ns = 0;
+        if (config_.multirate.has_value() && config_.multirate->enabled) {
+            if (bundle.task_kind == AlgorithmTaskKind::kDecision &&
+                config_.multirate->decision_enabled &&
+                release_time_ns <=
+                    std::numeric_limits<TimeNs>::max() - config_.multirate->decision_period_ns) {
+                deadline_ns = release_time_ns + config_.multirate->decision_period_ns;
+            } else if (bundle.task_kind == AlgorithmTaskKind::kControl &&
+                       config_.multirate->control_enabled &&
+                       release_time_ns <= std::numeric_limits<TimeNs>::max() -
+                                              config_.multirate->control_period_ns) {
+                deadline_ns = release_time_ns + config_.multirate->control_period_ns;
+            }
+        }
+        const TargetTimingSubmitResult scheduled =
+            target_timing_->scheduler.submit_task(now_ns, bundle.task_kind, deadline_ns);
         if (scheduled.replaced_pending && scheduled.dropped_job_id != 0U) {
             target_timing_->execution_requests.erase(scheduled.dropped_job_id);
+            AlgorithmTaskStats& dropped_stats =
+                task_stats_[task_kind_slot(scheduled.dropped_task_kind)];
+            ++dropped_stats.dropped;
+            if (scheduled.dropped_deadline_missed) {
+                ++dropped_stats.deadline_missed;
+            }
+        }
+        if (!scheduled.accepted) {
+            ++kind_stats.dropped;
+            return;
         }
         TargetTimingState::ExecutionRequest request;
         request.bundle = bundle;
         request.epoch = algorithm_epoch_;
+        request.release_time_ns = release_time_ns;
+        request.deadline_ns = deadline_ns;
         target_timing_->execution_requests[scheduled.job_id] = std::move(request);
         if (scheduled.started_immediately) {
             invoke_target_execution_task(scheduled.job_id, scheduled.target_start_ns);
@@ -1111,14 +1250,18 @@ void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle
         Worker::Job job;
         job.observation = bundle;
         job.observation_time_ns = now_ns;
+        job.release_time_ns = release_time_ns;
         job.generation = session_.generation();
         job.epoch = algorithm_epoch_;
-        if (worker_->submit(std::move(job))) {
+        AlgorithmTaskKind dropped_kind = AlgorithmTaskKind::kObservation;
+        if (worker_->submit(std::move(job), dropped_kind)) {
             ++dropped_algorithm_jobs_;
+            ++task_stats_[task_kind_slot(dropped_kind)].dropped;
         }
         return;
     }
 
+    ++kind_stats.started;
     const auto started = std::chrono::steady_clock::now();
     AlgorithmResult result;
     try {
@@ -1130,7 +1273,7 @@ void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle
     }
     const auto finished = std::chrono::steady_clock::now();
     handle_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now_ns, false,
-                            algorithm_epoch_);
+                            algorithm_epoch_, release_time_ns, now_ns);
 }
 
 void SimulationRuntime::invoke_target_execution_task(std::uint64_t job_id, TimeNs sim_time_ns)
@@ -1144,6 +1287,7 @@ void SimulationRuntime::invoke_target_execution_task(std::uint64_t job_id, TimeN
     }
     TargetTimingState::ExecutionRequest request = std::move(request_it->second);
     target_timing_->execution_requests.erase(request_it);
+    ++task_stats_[task_kind_slot(request.bundle.task_kind)].started;
 
     const auto started = std::chrono::steady_clock::now();
     AlgorithmResult result;
@@ -1162,6 +1306,8 @@ void SimulationRuntime::invoke_target_execution_task(std::uint64_t job_id, TimeN
     running.result = std::move(result);
     running.wall_duration_ns = elapsed_ns(started, finished);
     running.epoch = request.epoch;
+    running.release_time_ns = request.release_time_ns;
+    running.start_time_ns = sim_time_ns;
     target_timing_->running_executions[job_id] = std::move(running);
 }
 
@@ -1194,14 +1340,18 @@ void SimulationRuntime::process_target_execution(TimeNs now_ns)
         if (stale) {
             ++stale_algorithm_results_;
         }
-        const bool deadline_missed =
+        const bool realtime_miss =
             config_.target_timing.has_value() && config_.target_timing->realtime &&
             running.wall_duration_ns >
                 static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
-        const TargetTimingCompletion completion{event->job_id, event->target_start_ns,
-                                                event->target_finish_ns};
+        const bool deadline_missed = event->deadline_missed || realtime_miss;
+        const TargetTimingCompletion completion{event->job_id,           event->target_start_ns,
+                                                event->target_finish_ns, event->task_kind,
+                                                running.release_time_ns, event->deadline_ns,
+                                                deadline_missed};
         apply_algorithm_result(running.bundle, std::move(running.result), running.wall_duration_ns,
-                               now_ns, stale, completion, deadline_missed);
+                               now_ns, stale, completion, deadline_missed, running.release_time_ns,
+                               event->target_start_ns);
     }
 }
 
@@ -1209,12 +1359,14 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
                                                 AlgorithmResult result,
                                                 std::uint64_t wall_duration_ns,
                                                 TimeNs result_ready_time_ns, bool stale,
-                                                std::uint64_t epoch)
+                                                std::uint64_t epoch, TimeNs release_time_ns,
+                                                TimeNs start_time_ns)
 {
     if (target_timing_ == nullptr || !config_.target_timing.has_value() ||
         config_.target_timing->mode != TargetTimingMode::kResultLatency) {
         apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
-                               stale || (target_timing_ != nullptr && epoch != algorithm_epoch_));
+                               stale || (target_timing_ != nullptr && epoch != algorithm_epoch_),
+                               {}, false, release_time_ns, start_time_ns);
         return;
     }
     // Stale/old-epoch results are isolated before they can occupy the target
@@ -1224,13 +1376,14 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
             ++epoch_discarded_results_;
         }
         apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
-                               true);
+                               true, {}, false, release_time_ns, start_time_ns);
         return;
     }
     const TargetTimingSubmitResult scheduled =
-        target_timing_->scheduler.submit(result_ready_time_ns);
+        target_timing_->scheduler.submit(result_ready_time_ns, bundle.task_kind);
     if (scheduled.replaced_pending && scheduled.dropped_job_id != 0U) {
         target_timing_->pending.erase(scheduled.dropped_job_id);
+        ++task_stats_[task_kind_slot(scheduled.dropped_task_kind)].dropped;
     }
     TargetTimingState::PendingResult payload;
     payload.bundle = bundle;
@@ -1238,6 +1391,8 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
     payload.wall_duration_ns = wall_duration_ns;
     payload.stale = false;
     payload.epoch = epoch;
+    payload.release_time_ns = release_time_ns;
+    payload.start_time_ns = start_time_ns;
     target_timing_->pending[scheduled.job_id] = std::move(payload);
 }
 
@@ -1264,28 +1419,36 @@ void SimulationRuntime::drain_target_timing(TimeNs now_ns)
             ++epoch_discarded_results_;
             stale = true;
         }
-        const bool deadline_missed =
+        const bool realtime_miss =
             config_.target_timing.has_value() && config_.target_timing->realtime &&
             payload.wall_duration_ns >
                 static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
+        const bool deadline_missed = completion.deadline_missed || realtime_miss;
         apply_algorithm_result(payload.bundle, std::move(payload.result), payload.wall_duration_ns,
-                               now_ns, stale, completion, deadline_missed);
+                               now_ns, stale, completion, deadline_missed, payload.release_time_ns,
+                               payload.start_time_ns);
     }
 }
 
-void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
-                                               AlgorithmResult result,
-                                               std::uint64_t wall_duration_ns,
-                                               TimeNs application_time_ns, bool stale,
-                                               std::optional<TargetTimingCompletion> target_timing,
-                                               bool target_deadline_missed)
+void SimulationRuntime::apply_algorithm_result(
+    ObservationBundle const& bundle, AlgorithmResult result, std::uint64_t wall_duration_ns,
+    TimeNs application_time_ns, bool stale, std::optional<TargetTimingCompletion> target_timing,
+    bool target_deadline_missed, TimeNs release_time_ns, TimeNs start_time_ns)
 {
+    AlgorithmTaskStats& kind_stats = task_stats_[task_kind_slot(bundle.task_kind)];
+    ++kind_stats.completed;
+    if (target_deadline_missed) {
+        ++kind_stats.deadline_missed;
+    }
     AlgorithmTimingRecord timing;
+    timing.task_kind = bundle.task_kind;
+    timing.release_time_ns = release_time_ns;
+    timing.start_time_ns = start_time_ns;
     if (bundle.frame) {
         timing.frame_id = bundle.frame->frame_id();
         timing.observation_time_ns = bundle.frame->delivery_time_ns();
     } else {
-        timing.observation_time_ns = application_time_ns;
+        timing.observation_time_ns = release_time_ns;
     }
     timing.generation = bundle.session_generation;
     timing.application_time_ns = application_time_ns;
