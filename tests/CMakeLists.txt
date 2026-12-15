@@ -56,6 +56,13 @@ fogrescue_add_test(test_target_timing test_target_timing.cpp core.target_timing)
 fogrescue_add_test(test_runtime_control test_runtime_control.cpp core.runtime_control)
 fogrescue_add_test(test_config_pack test_config_pack.cpp core.config_pack)
 target_compile_definitions(test_config_pack PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+fogrescue_add_test(test_frame_store test_frame_store.cpp core.frame_store)
+target_compile_definitions(test_frame_store PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+fogrescue_add_test(test_workbench_frame_store test_workbench_frame_store.cpp
+    core.workbench_frame_store)
+target_compile_definitions(test_workbench_frame_store PRIVATE
+    FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(test_workbench_frame_store PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
 if(TARGET fogrescue_example_cv_road_centering AND TARGET fogrescue_example_sensor_fusion_speed_guard)
     fogrescue_add_test(test_sdk_examples test_sdk_examples.cpp core.sdk_examples)

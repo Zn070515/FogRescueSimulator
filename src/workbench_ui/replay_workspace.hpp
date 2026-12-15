@@ -2,10 +2,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/frame_store.hpp"
 #include "fogrescue/core/time.hpp"
 
 namespace fogrescue::workbench_ui {
@@ -26,6 +28,7 @@ struct ReplayFramePreview
     std::uint64_t generation = 0;
     std::uint64_t capture_time_ns = 0;
     std::vector<std::uint8_t> rgb;  // RGB8
+    bool from_frame_store = false;
     std::string note;
 };
 
@@ -63,6 +66,12 @@ struct ReplayWorkspaceState
     std::vector<std::string> metadata_lines;
     ReplayFramePreview frame;
     std::uint64_t frames_with_pixels = 0;
+
+    /// Binary FGFS sidecar status (separate from log load success/error).
+    std::string frame_store_file;
+    bool frame_store_loaded = false;
+    std::uint64_t frame_store_records = 0;
+    std::string frame_store_error;
 };
 
 /// Offline experiment replay/inspection workspace. Loads a recorded experiment
@@ -100,12 +109,17 @@ class ReplayWorkspace
     void rebuild_generation(bool preserve_time);
     void update_cursor_state();
     void update_frame_preview();
+    void load_frame_store_sidecar();
 
     ReplayWorkspaceConfig config_;
     ReplayWorkspaceState state_;
     fogrescue::core::ExperimentLog log_;
     std::vector<fogrescue::core::ExperimentEvent> generation_events_;
+    std::unique_ptr<fogrescue::core::FrameStoreReader> frame_store_reader_;
     std::uint64_t cached_frame_id_ = 0;
+    std::uint64_t cached_generation_ = 0;
+    std::int64_t cached_record_index_ = -1;
+    bool cached_from_store_ = false;
     bool has_cached_frame_ = false;
     std::vector<fogrescue::core::TimeNs> event_times_;
 };

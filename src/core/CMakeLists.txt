@@ -10,6 +10,7 @@ add_library(fogrescue_core STATIC
     event_scheduler.cpp
     experiment_log.cpp
     fog.cpp
+    frame_store.cpp
     geometry.cpp
     image_preprocess.cpp
     litert_model.cpp

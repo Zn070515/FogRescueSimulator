@@ -108,6 +108,12 @@ struct WorkbenchSessionConfig
     /// experiment logs so the Replay workspace can display them.
     bool record_frame_pixels = false;
     std::size_t record_frame_budget_bytes = 8U * 1024U * 1024U;
+    /// Bounded binary sidecar frame recording ("experiment.frames.bin" in
+    /// output_dir). Takes precedence over inline base64 pixel recording.
+    bool frame_store_enabled = false;
+    std::uint64_t frame_store_budget_bytes = 256ULL * 1024ULL * 1024ULL;
+    core::FrameStoreOverflow frame_store_overflow = core::FrameStoreOverflow::kDropOldest;
+    std::uint32_t frame_store_stride = 1U;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

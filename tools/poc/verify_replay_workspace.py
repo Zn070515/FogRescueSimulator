@@ -3,8 +3,9 @@
 
 Usage:
     uv run python tools/poc/verify_replay_workspace.py <out_dir> --screenshot <png> \
-        --expect-status loaded|error|not_configured [--expect-frame] [--expect-generation N] \
-        [--width 1600] [--height 900]
+        --expect-status loaded|error|not_configured [--expect-frame] \
+        [--expect-frame-store] [--expect-frame-source store|inline] \
+        [--expect-generation N] [--width 1600] [--height 900]
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ def main() -> int:
     parser.add_argument("--screenshot", required=True)
     parser.add_argument("--expect-status", choices=["loaded", "error", "not_configured"], required=True)
     parser.add_argument("--expect-frame", action="store_true")
+    parser.add_argument("--expect-frame-store", action="store_true")
+    parser.add_argument("--expect-frame-source", choices=["store", "inline"], default=None)
     parser.add_argument("--expect-generation", type=int, default=None)
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
@@ -86,6 +89,18 @@ def main() -> int:
         metadata_lines = state.get("metadata_lines") or []
         check(len(metadata_lines) >= 6, "manifest metadata lines present")
         frame = state.get("frame") or {}
+        if args.expect_frame_store:
+            frame_store = state.get("frame_store") or {}
+            check(frame_store.get("loaded") is True,
+                  "replay loaded binary FGFS frame store sidecar")
+            check(int(frame_store.get("records", 0)) >= 1,
+                  "frame store sidecar has indexed records")
+            check(bool(frame_store.get("file")), "replay records frame store file name")
+            check(not (frame_store.get("error") or ""), "frame store sidecar loaded without error")
+        if args.expect_frame_source is not None:
+            expected_source = args.expect_frame_source == "store"
+            check(frame.get("from_frame_store") is expected_source,
+                  f"replay frame source is {args.expect_frame_source}")
         if args.expect_frame:
             check(state.get("has_frame") is True, "replay decoded recorded observation frame")
             check(int(frame.get("width", 0)) > 0 and int(frame.get("height", 0)) > 0,

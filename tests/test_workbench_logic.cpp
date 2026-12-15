@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -19,6 +20,7 @@
 #include "fogrescue/core/algorithm_slot.hpp"
 #include "fogrescue/core/dynamic_algorithm.hpp"
 #include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/frame_store.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/world.hpp"
 #include "latest_wins_task_runner.hpp"
@@ -568,6 +570,221 @@ int main()
         FOGRE_CHECK(unconfigured.state().status == "not_configured");
         FOGRE_CHECK(!unconfigured.reload());
         std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
+
+    // Binary FGFS sidecar replay: observation frame_store references resolve
+    // through the indexed sidecar; missing/corrupt/invalid sidecars are explicit
+    // non-fatal notes instead of breaking log loading or fabricating pixels.
+    {
+        using Json = nlohmann::json;
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_replay_framestore_test";
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+        std::filesystem::create_directories(temp_dir);
+        const auto sidecar_path = temp_dir / "experiment.frames.bin";
+        const std::vector<std::uint8_t> pixels1{255, 0, 0, 0, 255, 0, 0, 0, 255, 1, 2, 3};
+        const std::vector<std::uint8_t> pixels2{9, 8, 7, 6, 5, 4, 3, 2, 1, 10, 20, 30};
+        const Frame frame1(1, 1, 1, 5'000'000, 6'000'000, ObservationSource::kScreenCapture, 2, 2,
+                           PixelFormat::kRgb8, pixels1);
+        const Frame frame2(1, 2, 1, 15'000'000, 16'000'000, ObservationSource::kScreenCapture, 2, 2,
+                           PixelFormat::kRgb8, pixels2);
+        fogrescue::core::FrameStoreRecordRef ref1;
+        fogrescue::core::FrameStoreRecordRef ref2;
+        {
+            fogrescue::core::FrameStoreConfig fs_config;
+            fs_config.path = sidecar_path;
+            fs_config.max_bytes = 1024U * 1024U;
+            fogrescue::core::ExperimentFrameStore store(fs_config);
+            const auto result1 = store.store(frame1);
+            const auto result2 = store.store(frame2);
+            FOGRE_CHECK(result1.status == fogrescue::core::FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(result2.status == fogrescue::core::FrameStoreStoreStatus::kStored);
+            ref1 = result1.ref;
+            ref2 = result2.ref;
+            store.close();
+        }
+        auto make_metadata = [](std::string const& file_name) {
+            return Json{{"manifest_version", 4},
+                        {"scenario_id", "framestore_replay"},
+                        {"algorithm_id", "DemoVisionAlgorithm"},
+                        {"model_id", "none"},
+                        {"build_version", "test-build"},
+                        {"determinism", "deterministic"},
+                        {"recording",
+                         {{"record_frame_pixels", false},
+                          {"frame_store",
+                           {{"enabled", true},
+                            {"format", "FGFS"},
+                            {"format_version", 1},
+                            {"file", file_name},
+                            {"max_bytes", 1048576},
+                            {"overflow", "drop_oldest"},
+                            {"frame_stride", 1}}}}}};
+        };
+        auto observation_payload = [](std::uint64_t frame_id, std::int64_t capture_ns, int width,
+                                      int height, fogrescue::core::FrameStoreRecordRef const& ref,
+                                      std::uint64_t record_override = UINT64_MAX) {
+            const std::uint64_t index =
+                record_override == UINT64_MAX ? ref.record_index : record_override;
+            return Json{{"frame_id", frame_id},
+                        {"session_generation", 1},
+                        {"capture_time_ns", capture_ns},
+                        {"width", width},
+                        {"height", height},
+                        {"pixel_format", "rgb8"},
+                        {"frame_pixels_recorded", true},
+                        {"frame_store",
+                         {{"file", ref.file},
+                          {"record_index", index},
+                          {"payload_bytes", ref.payload_bytes},
+                          {"crc32", ref.crc32}}}}
+                .dump();
+        };
+        const auto log_path = temp_dir / "experiment.json";
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 32;
+            fogrescue::core::ExperimentRecorder recorder(
+                rec_config, make_metadata("experiment.frames.bin").dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            recorder.record(10'000'000, "observation",
+                            observation_payload(1, 5'000'000, 2, 2, ref1), 1);
+            recorder.record(20'000'000, "observation",
+                            observation_payload(2, 15'000'000, 2, 2, ref2), 1);
+            recorder.save_json(log_path);
+        }
+        ReplayWorkspaceConfig config;
+        config.log_path = log_path;
+        config.supplied_any_option = true;
+        ReplayWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "loaded");
+        FOGRE_CHECK(workspace.state().frame_store_loaded);
+        FOGRE_CHECK(workspace.state().frame_store_file == "experiment.frames.bin");
+        FOGRE_CHECK(workspace.state().frame_store_records == 2U);
+        FOGRE_CHECK(workspace.state().frame_store_error.empty());
+        FOGRE_CHECK(workspace.state().frames_with_pixels == 2U);
+        FOGRE_CHECK(workspace.state().metadata_lines.size() >= 7U);
+        workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(!workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(workspace.state().frame.rgb == pixels1);
+        FOGRE_CHECK(workspace.state().frame.from_frame_store);
+        workspace.set_cursor_time(20'000'000);
+        FOGRE_CHECK(workspace.state().frame.rgb == pixels2);
+        FOGRE_CHECK(workspace.state().frame.from_frame_store);
+        const std::string replay_state = workspace.state_json();
+        FOGRE_CHECK(replay_state.find("\"from_frame_store\": true") != std::string::npos);
+        FOGRE_CHECK(replay_state.find("\"loaded\": true") != std::string::npos);
+
+        // Missing sidecar: log still loads, frame preview explains failure.
+        const auto missing_dir = temp_dir / "missing_sidecar";
+        std::filesystem::create_directories(missing_dir);
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(
+                rec_config, make_metadata("experiment.frames.bin").dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            recorder.record(10'000'000, "observation",
+                            observation_payload(1, 5'000'000, 2, 2, ref1), 1);
+            recorder.save_json(missing_dir / "experiment.json");
+        }
+        ReplayWorkspaceConfig missing_config;
+        missing_config.log_path = missing_dir / "experiment.json";
+        missing_config.supplied_any_option = true;
+        ReplayWorkspace missing_workspace(missing_config);
+        FOGRE_CHECK(missing_workspace.state().status == "loaded");
+        FOGRE_CHECK(!missing_workspace.state().frame_store_loaded);
+        FOGRE_CHECK(!missing_workspace.state().frame_store_error.empty());
+        missing_workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(missing_workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(missing_workspace.state().frame.note.find("frame store sidecar") !=
+                    std::string::npos);
+
+        // Corrupted payload fails CRC on read before any pixels are returned.
+        const auto corrupt_dir = temp_dir / "corrupt_sidecar";
+        std::filesystem::create_directories(corrupt_dir);
+        std::filesystem::copy_file(sidecar_path, corrupt_dir / "experiment.frames.bin",
+                                   std::filesystem::copy_options::overwrite_existing);
+        {
+            std::fstream corrupt_file(corrupt_dir / "experiment.frames.bin",
+                                      std::ios::binary | std::ios::in | std::ios::out);
+            corrupt_file.seekg(static_cast<std::streamoff>(16U + 88U), std::ios::beg);
+            char byte = 0;
+            corrupt_file.read(&byte, 1);
+            byte = static_cast<char>(byte ^ 0x5A);
+            corrupt_file.seekp(static_cast<std::streamoff>(16U + 88U), std::ios::beg);
+            corrupt_file.write(&byte, 1);
+        }
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(
+                rec_config, make_metadata("experiment.frames.bin").dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            recorder.record(10'000'000, "observation",
+                            observation_payload(1, 5'000'000, 2, 2, ref1), 1);
+            recorder.save_json(corrupt_dir / "experiment.json");
+        }
+        ReplayWorkspaceConfig corrupt_config;
+        corrupt_config.log_path = corrupt_dir / "experiment.json";
+        corrupt_config.supplied_any_option = true;
+        ReplayWorkspace corrupt_workspace(corrupt_config);
+        FOGRE_CHECK(corrupt_workspace.state().status == "loaded");
+        FOGRE_CHECK(corrupt_workspace.state().frame_store_loaded);
+        corrupt_workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(corrupt_workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(corrupt_workspace.state().frame.note.find("CRC mismatch") != std::string::npos);
+
+        // Invalid filename traversal and unknown/evicted record references are
+        // rejected with explicit notes.
+        const auto invalid_dir = temp_dir / "invalid_ref";
+        std::filesystem::create_directories(invalid_dir);
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(
+                rec_config, make_metadata("../escape.frames.bin").dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            recorder.record(10'000'000, "observation",
+                            observation_payload(1, 5'000'000, 2, 2, ref1), 1);
+            recorder.save_json(invalid_dir / "experiment.json");
+        }
+        ReplayWorkspaceConfig invalid_config;
+        invalid_config.log_path = invalid_dir / "experiment.json";
+        invalid_config.supplied_any_option = true;
+        ReplayWorkspace invalid_workspace(invalid_config);
+        FOGRE_CHECK(invalid_workspace.state().status == "loaded");
+        FOGRE_CHECK(!invalid_workspace.state().frame_store_loaded);
+        FOGRE_CHECK(invalid_workspace.state().frame_store_error.find("invalid") !=
+                    std::string::npos);
+        invalid_workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(invalid_workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(invalid_workspace.state().frame.note.find("sidecar") != std::string::npos);
+
+        {
+            const auto evicted_dir = temp_dir / "evicted_ref";
+            std::filesystem::create_directories(evicted_dir);
+            std::filesystem::copy_file(sidecar_path, evicted_dir / "experiment.frames.bin",
+                                       std::filesystem::copy_options::overwrite_existing);
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(
+                rec_config, make_metadata("experiment.frames.bin").dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            recorder.record(10'000'000, "observation",
+                            observation_payload(1, 5'000'000, 2, 2, ref1, 99U), 1);
+            recorder.save_json(evicted_dir / "experiment.json");
+            ReplayWorkspaceConfig evicted_config;
+            evicted_config.log_path = evicted_dir / "experiment.json";
+            evicted_config.supplied_any_option = true;
+            ReplayWorkspace evicted_workspace(evicted_config);
+            evicted_workspace.set_cursor_time(10'000'000);
+            FOGRE_CHECK(evicted_workspace.state().frame.rgb.empty());
+            FOGRE_CHECK(evicted_workspace.state().frame.note.find("not found") !=
+                        std::string::npos);
+        }
         std::filesystem::remove_all(temp_dir, ignored);
     }
 

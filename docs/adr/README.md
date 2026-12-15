@@ -35,3 +35,4 @@
 | [032](032-local-ci-model-runtime-environment.md) | 本地/CI 模型运行库环境自动接入 | Accepted | 2026-12-15 | pip 安装 ONNX Runtime/LiteRT 运行库、环境发射脚本、CI 测试 job 注入、cross 环境隔离与 coverage 排除收敛 |
 | [033](033-system-semantics-sprint.md) | System Semantics Sprint | Accepted | 2026-12-15 | Target Execution Service/因果队列、虚实位姿契约、定位失效策略、多速率任务调度、编码器基准、Manifest v3 资产哈希、Replay 排序与像素预算回收 |
 | [034](034-developer-preview-and-experimental-scenes.md) | Developer Preview、C SDK 示例、实验场景包与可配置双视角 | Accepted | 2026-12-15 | C ABI v2 示例插件、结构化实验场景/任务库、可配置双视角（默认关闭/非官方协议）、install/export/CPack ZIP 与 Developer Preview 文档 |
+| [035](035-binary-frame-store-and-replay.md) | 二进制帧侧车存储（FGFS v1）与回放解析 | Accepted | 2026-12-15 | 独立二进制帧侧车、CRC/索引、stride 抽帧与有界压缩淘汰、Manifest v4 引用、Replay 侧车解析与显式损坏/淘汰提示 |

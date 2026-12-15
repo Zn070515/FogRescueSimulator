@@ -1,5 +1,6 @@
 #include "fogrescue/core/workbench.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <span>
@@ -63,6 +64,11 @@ auto mission_rule_type_name(MissionRuleType type) -> char const*
 auto experiment_overflow_name(ExperimentLogOverflow overflow) -> char const*
 {
     return overflow == ExperimentLogOverflow::kDropOldest ? "drop_oldest" : "drop_new";
+}
+
+auto frame_store_overflow_name(FrameStoreOverflow overflow) -> char const*
+{
+    return overflow == FrameStoreOverflow::kDropOldest ? "drop_oldest" : "drop_new";
 }
 
 auto handoff_name(ControlHandoffBehavior handoff) -> char const*
@@ -161,7 +167,7 @@ auto submission_result_name(FrameSubmissionResult result) -> char const*
 auto build_metadata_json(WorkbenchConfig const& config) -> std::string
 {
     Json metadata = Json::object();
-    metadata["manifest_version"] = 3;
+    metadata["manifest_version"] = 4;
     metadata["scenario_id"] = config.metadata.scenario_id;
     metadata["scenario_json"] = config.metadata.scenario_json;
     metadata["algorithm_id"] = config.metadata.algorithm_id;
@@ -339,6 +345,15 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     recording["max_recorded_frame_bytes"] = config.max_recorded_frame_bytes;
     recording["max_events"] = config.log.max_events;
     recording["overflow"] = experiment_overflow_name(config.log.overflow);
+    const bool frame_store_active = config.frame_store.enabled && !config.frame_store.path.empty();
+    recording["frame_store"] = {
+        {"enabled", frame_store_active},
+        {"format", "FGFS"},
+        {"format_version", kFrameStoreFormatVersion},
+        {"file", frame_store_active ? config.frame_store.path.filename().string() : ""},
+        {"max_bytes", config.frame_store.max_bytes},
+        {"overflow", frame_store_overflow_name(config.frame_store.overflow)},
+        {"frame_stride", config.frame_store.frame_stride}};
     metadata["recording"] = std::move(recording);
     metadata["determinism"] =
         "fixed-seed synchronous simulation is deterministic in simulation time; "
@@ -399,6 +414,16 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
       recorder_(config_.log, build_metadata_json(config_)),
       runtime_(config_.runtime, algorithm)
 {
+    if (config_.frame_store.frame_stride == 0U) {
+        throw std::invalid_argument("workbench frame_store.frame_stride must be positive");
+    }
+    if (config_.frame_store.enabled && !config_.frame_store.path.empty()) {
+        FrameStoreConfig store_config;
+        store_config.path = config_.frame_store.path;
+        store_config.max_bytes = config_.frame_store.max_bytes;
+        store_config.overflow = config_.frame_store.overflow;
+        frame_store_ = std::make_unique<ExperimentFrameStore>(store_config);
+    }
     runtime_.set_event_callbacks(RuntimeEventCallbacks{
         [this](DeliveredObservation const& observation) {
             record_observation(runtime_.now_ns(), observation);
@@ -620,6 +645,19 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     return telemetry;
 }
 
+auto WorkbenchController::frame_store_stats() const -> FrameStoreStats
+{
+    if (frame_store_) {
+        return frame_store_->stats();
+    }
+    FrameStoreStats stats;
+    stats.enabled = false;
+    stats.healthy = true;
+    stats.max_bytes = config_.frame_store.max_bytes;
+    stats.file = config_.frame_store.path.filename().string();
+    return stats;
+}
+
 auto WorkbenchController::recorder() noexcept -> ExperimentRecorder&
 {
     return recorder_;
@@ -642,6 +680,9 @@ auto WorkbenchController::export_csv() const -> std::string
 
 void WorkbenchController::save_experiment_json(std::filesystem::path const& path, int indent) const
 {
+    if (frame_store_) {
+        (void)frame_store_->flush();
+    }
     recorder_.save_json(path, indent);
 }
 
@@ -725,7 +766,33 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
 
     bool recorded_pixels = false;
     std::size_t recorded_pixel_bytes = 0;
-    if (config_.record_frame_pixels) {
+    const bool frame_store_active = frame_store_ && frame_store_->enabled();
+    if (frame_store_active) {
+        const std::uint32_t stride = std::max(1U, config_.frame_store.frame_stride);
+        const bool due = (frame_store_offer_index_ % stride) == 0U;
+        ++frame_store_offer_index_;
+        const FrameStoreStoreResult stored =
+            due ? frame_store_->store(observation.frame)
+                : FrameStoreStoreResult{FrameStoreStoreStatus::kDisabled, {}};
+        if (stored.status == FrameStoreStoreStatus::kStored) {
+            payload["frame_store"] = {{"file", stored.ref.file},
+                                      {"record_index", stored.ref.record_index},
+                                      {"payload_bytes", stored.ref.payload_bytes},
+                                      {"crc32", stored.ref.crc32}};
+            payload["frame_pixels_recorded"] = true;
+        } else if (!due) {
+            payload["frame_pixels_recorded"] = false;
+            payload["frame_pixels_omitted_reason"] = "frame_store_stride";
+        } else if (stored.status == FrameStoreStoreStatus::kDroppedBudget) {
+            payload["frame_pixels_recorded"] = false;
+            payload["frame_pixels_omitted_reason"] = "frame_store_budget";
+            frame_pixels_truncated_ = true;
+        } else {
+            payload["frame_pixels_recorded"] = false;
+            payload["frame_pixels_omitted_reason"] = "frame_store_io";
+            frame_pixels_truncated_ = true;
+        }
+    } else if (config_.record_frame_pixels) {
         const std::size_t bytes = observation.frame.byte_size();
         const std::size_t available = recorded_frame_bytes_ <= config_.max_recorded_frame_bytes
                                           ? config_.max_recorded_frame_bytes - recorded_frame_bytes_

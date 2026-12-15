@@ -31,8 +31,9 @@
 
 - **目标芯片算法服务时序（Target Timing，实验/未标定）**：新增 `TargetTimingScheduler` 与 Runtime 集成，模拟单服务台串行目标处理时间与 latest-wins pending 队列；结果在真实计算完成且目标完成时间到达后才应用，`--target-service-ms=<ms>` / `--target-realtime` 配置，实验日志/遥测/状态导出分别记录 PC 墙钟耗时、目标开始/完成时间与 deadline miss，不宣称仿真真实龙芯微架构；
 - **Developer Preview、C SDK 与实验场景包**：`examples/algorithms/` 提供无依赖 C ABI v2 示例插件（传统 CV 道路质心转向 + IMU/编码器/距离限速、无帧传感器融合限速）；CMake install/export（`find_package(FogRescue CONFIG REQUIRED)` 链接 `FogRescue::Core` / `FogRescue::Algorithms`）与 CPack ZIP 包（含头文件、静态库、示例 DLL/SO、配置与文档）；新增 `config/scenes/exp_intersection_signs.json`（交叉口/斑马线/停止线/标牌/QR/雾区/物理桶/虚拟行人）与 `config/scenes/exp_fog_corridor.json`（雾区走廊/路肩/双雾区/标牌/路障/虚拟行人）及配套实验任务；实验性可配置双视角显示（`DualViewDisplayConfig`、`--display-layout=dual --dual-view-corner=tr|tl|br|bl --dual-view-fraction=F --dual-view-margin=F --dual-view-border-px=N`，默认关闭，非官方协议），主视角 + 可配置副视角画中画经核心合成进入比赛显示/拍屏链路，状态与 Manifest 显式记录 `experimental_not_official`；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md)；
+- **二进制帧旁路存储与回放（FGFS v1）**：`ExperimentFrameStore` / `FrameStoreReader` 将观测帧像素写入独立侧车文件 `experiment.frames.bin`（逐帧 CRC-32、按 `record_index` 索引、`frame_stride` 抽帧、`max_bytes` 硬上限，支持 `drop_new` 与 `drop_oldest` 原地压缩淘汰），观测事件只保留紧凑 `frame_store` 引用，不再用 Base64 膨胀 JSON；Manifest 升级为 v4 并记录 frame_store 身份；工作台 CLI `--frame-store=on|off --frame-store-budget-mb=N --frame-store-stride=N --frame-store-overflow=drop_oldest|drop_new`，状态 JSON 导出存储统计；Replay Workspace 自动加载侧车并按引用校验/解码，显式报告缺失、损坏 CRC、无效文件名与已淘汰记录，同时兼容旧 Base64 日志；长时录制可通过较小 stride 与有界预算控制磁盘占用；
 
-**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、长时连续视觉回放的独立二进制帧存储；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）；正式官方任务规则/评分/HIL 适配。
+**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、视频编码压缩与可重新执行的仿真回放（当前帧存储为有界原始帧侧车，Replay 仍为离线证据查看器）；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）；正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -92,6 +93,12 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_
 # 实验性双视角显示（默认关闭，非官方协议）
 build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/preview_dual "ES1-142-B-P4=build/render_poc/qr.png" --display-layout=dual --dual-view-corner=tr --dual-view-fraction=0.30 --auto-steps=120 --screenshot=build/preview_dual/workbench.png --hidden
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/preview_dual --screenshot build/preview_dual/workbench.png --expect-dual-view --expect-dual-view-corner tr
+
+# 二进制帧侧车录制（输出 experiment.json + experiment.frames.bin）与离线回放
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/frame_store_out "ES1-142-B-P4=build/render_poc/qr.png" --frame-store=on --frame-store-budget-mb=64 --frame-store-stride=2 --auto-steps=160 --screenshot=build/frame_store_out/workbench.png --hidden
+uv run --extra poc python tools/poc/verify_workbench_gui.py build/frame_store_out --screenshot build/frame_store_out/workbench.png --expect-frame-store
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/frame_store_replay "ES1-142-B-P4=build/render_poc/qr.png" --replay-log=build/frame_store_out/experiment.json --page=replay --auto-steps=1 --screenshot=build/frame_store_replay/workbench.png --hidden
+uv run --extra poc python tools/poc/verify_replay_workspace.py build/frame_store_replay --screenshot build/frame_store_replay/workbench.png --expect-status loaded --expect-frame --expect-frame-store --expect-frame-source store
 ```
 
 ### Python 工具环境（uv）
@@ -201,7 +208,7 @@ FogRescueSimulator/
 ├── include/fogrescue/     # 公共头文件（c_api / core / algorithms / render）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 算法实现（DemoVisionAlgorithm、OnnxModelAlgorithm；独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件（43 项；ONNX/LiteRT 运行库相关推理项在无运行库配置时 Skipped）
+├── tests/                 # CTest 测试套件（45 项；ONNX/LiteRT 运行库相关推理项在无运行库配置时 Skipped）
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API、LiteRT C API 头文件）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）

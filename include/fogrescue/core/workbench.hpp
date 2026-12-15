@@ -5,12 +5,14 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/frame_store.hpp"
 #include "fogrescue/core/runtime.hpp"
 
 namespace fogrescue::core {
@@ -40,14 +42,30 @@ struct WorkbenchMetadata
     std::vector<WorkbenchAssetFingerprint> assets;
 };
 
+/// Bounded binary sidecar frame recording configuration for WorkbenchController.
+/// When enabled, delivered observation frames are written to an FGFS v1 sidecar
+/// file and observation events carry a compact `frame_store` reference instead
+/// of inline Base64 pixel payloads. `frame_stride` stores every Nth delivered
+/// observation (1 = every frame; >1 reduces disk use for long recordings).
+struct WorkbenchFrameStoreConfig
+{
+    bool enabled = false;
+    std::filesystem::path path;
+    std::uint64_t max_bytes = 256ULL * 1024ULL * 1024ULL;
+    FrameStoreOverflow overflow = FrameStoreOverflow::kDropOldest;
+    std::uint32_t frame_stride = 1;
+};
+
 struct WorkbenchConfig
 {
     RuntimeConfig runtime{};
     ExperimentRecorderConfig log{};
     /// When true, delivered observation pixel bytes are base64-encoded into the
     /// observation event up to max_recorded_frame_bytes; further frames omit pixels.
+    /// Ignored for pixel payloads when `frame_store` is enabled.
     bool record_frame_pixels = false;
     std::size_t max_recorded_frame_bytes = 8U * 1024U * 1024U;
+    WorkbenchFrameStoreConfig frame_store{};
     WorkbenchMetadata metadata{};
 };
 
@@ -153,6 +171,8 @@ class WorkbenchController
                                 std::function<void()> apply = {});
 
     auto telemetry() const -> WorkbenchTelemetry;
+    /// Live binary frame sidecar statistics (disabled defaults when not configured).
+    auto frame_store_stats() const -> FrameStoreStats;
 
     auto recorder() noexcept -> ExperimentRecorder&;
     auto recorder() const noexcept -> ExperimentRecorder const&;
@@ -171,10 +191,12 @@ class WorkbenchController
     void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
 
     WorkbenchConfig config_;
-    // Recorder is declared before runtime so runtime (whose callbacks capture
-    // this and write into recorder_) is destroyed first.
+    // Sidecar store and recorder are declared before runtime so runtime (whose
+    // callbacks capture this and write into them) is destroyed first.
+    std::unique_ptr<ExperimentFrameStore> frame_store_;
     ExperimentRecorder recorder_;
     SimulationRuntime runtime_;
+    std::uint32_t frame_store_offer_index_ = 0;
     std::size_t recorded_frame_bytes_ = 0;
     /// (event sequence, pixel bytes) for observations with embedded pixels, used
     /// to reclaim the pixel budget when the ring-buffer evicts old events.

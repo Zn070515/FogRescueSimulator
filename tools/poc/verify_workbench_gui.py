@@ -38,6 +38,7 @@ def main() -> int:
     parser.add_argument("--expect-dual-view-corner", choices=["tr", "tl", "br", "bl"], default=None)
     parser.add_argument("--expect-scene-id", default="demo_fog_rescue")
     parser.add_argument("--expect-sensor-triggered", action="store_true")
+    parser.add_argument("--expect-frame-store", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -167,6 +168,46 @@ def main() -> int:
               "runtime virtual entity states present in snapshot")
 
     check("collision_events_recorded" in state, "collision event counter present in state")
+
+    if args.expect_frame_store:
+        frame_store = state.get("frame_store") or {}
+        check(frame_store.get("enabled") is True, "frame store enabled in state")
+        check(frame_store.get("healthy") is True, "frame store healthy in state")
+        check(frame_store.get("format") == "FGFS" and frame_store.get("format_version") == 1,
+              "frame store format is FGFS v1")
+        check(frame_store.get("file") == "experiment.frames.bin",
+              "frame store sidecar file name recorded")
+        check(int(frame_store.get("frames_stored", 0)) >= 1,
+              "frame store stored frames >= 1")
+        check(int(frame_store.get("active_records", 0)) >= 1,
+              "frame store has active records")
+        check(int(frame_store.get("current_bytes", 0)) > 0,
+              "frame store current bytes > 0")
+        sidecar = out_dir / "experiment.frames.bin"
+        check(sidecar.is_file() and sidecar.stat().st_size == int(frame_store.get("current_bytes", -1)),
+              "binary sidecar exists with reported byte size")
+        check(not (frame_store.get("error") or ""), "frame store has no error")
+        experiment_path_for_store = out_dir / "experiment.json"
+        if experiment_path_for_store.is_file():
+            manifest = json.loads(experiment_path_for_store.read_text(encoding="utf-8"))
+            metadata_frame_store = ((manifest.get("metadata") or {}).get("recording") or {}).get(
+                "frame_store") or {}
+            check(metadata_frame_store.get("enabled") is True and
+                  metadata_frame_store.get("format") == "FGFS" and
+                  metadata_frame_store.get("file") == "experiment.frames.bin",
+                  "experiment manifest records FGFS frame store identity")
+            observations = [
+                event for event in manifest.get("events", [])
+                if event.get("kind") == "observation"
+            ]
+            check(any((event.get("payload") or {}).get("frame_store", {}).get("file") ==
+                      "experiment.frames.bin" for event in observations),
+                  "observation events contain frame_store references")
+            check(not any("frame_pixels_base64" in (event.get("payload") or {})
+                          for event in observations),
+                  "frame store path does not duplicate inline base64 pixels")
+        else:
+            check(False, "experiment.json exists for frame store manifest check")
     check(state.get("collisions_calibrated") is False,
           "collision envelope is explicitly marked uncalibrated")
     check("latest_collision" in state, "latest_collision field present in state")

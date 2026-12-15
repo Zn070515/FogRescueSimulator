@@ -456,7 +456,7 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     FOGRE_CHECK(metadata.at("run_config").at("algorithm_mode") == "deterministic_synchronous");
     FOGRE_CHECK(metadata.at("run_config").at("scene_id") == "demo_fog_rescue");
     FOGRE_CHECK(metadata.at("recording").at("record_frame_pixels").get<bool>());
-    FOGRE_CHECK(metadata.at("manifest_version") == 3);
+    FOGRE_CHECK(metadata.at("manifest_version") == 4);
     FOGRE_CHECK(metadata.contains("assets"));
     FOGRE_CHECK(metadata.at("run_config").contains("virtual_frame_transform"));
     FOGRE_CHECK(metadata.at("run_config").contains("virtual_task_pose_source"));

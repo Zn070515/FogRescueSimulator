@@ -88,6 +88,12 @@ void validate_config(WorkbenchSessionConfig const& config)
         !finite(config.capture_k1) || !finite(config.capture_k2)) {
         throw std::invalid_argument("capture optic parameters are invalid");
     }
+    if (config.frame_store_enabled && config.output_dir.empty()) {
+        throw std::invalid_argument("frame store requires a non-empty output directory");
+    }
+    if (config.frame_store_stride == 0U) {
+        throw std::invalid_argument("frame store stride must be positive");
+    }
 }
 
 }  // namespace
@@ -256,6 +262,13 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.log.overflow = core::ExperimentLogOverflow::kDropOldest;
     workbench_config.record_frame_pixels = config_.record_frame_pixels;
     workbench_config.max_recorded_frame_bytes = config_.record_frame_budget_bytes;
+    workbench_config.frame_store.enabled = config_.frame_store_enabled;
+    if (config_.frame_store_enabled) {
+        workbench_config.frame_store.path = config_.output_dir / core::kFrameStoreDefaultFileName;
+    }
+    workbench_config.frame_store.max_bytes = config_.frame_store_budget_bytes;
+    workbench_config.frame_store.overflow = config_.frame_store_overflow;
+    workbench_config.frame_store.frame_stride = config_.frame_store_stride;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
     workbench_config.metadata.renderer_config_json = renderer_meta.dump();
@@ -749,6 +762,26 @@ auto WorkbenchSession::export_state_json() const -> std::string
     root["generation"] = t.generation;
     root["paused"] = t.paused;
     root["healthy"] = t.healthy;
+    const core::FrameStoreStats frame_store = controller_->frame_store_stats();
+    root["frame_store"] = {
+        {"enabled", frame_store.enabled},
+        {"healthy", frame_store.healthy},
+        {"format", "FGFS"},
+        {"format_version", core::kFrameStoreFormatVersion},
+        {"file", frame_store.file},
+        {"max_bytes", frame_store.max_bytes},
+        {"current_bytes", frame_store.current_bytes},
+        {"active_records", frame_store.active_records},
+        {"frames_stored", frame_store.frames_stored},
+        {"frames_dropped_budget", frame_store.frames_dropped_budget},
+        {"frames_dropped_io", frame_store.frames_dropped_io},
+        {"frames_evicted", frame_store.frames_evicted},
+        {"payload_bytes_written", frame_store.payload_bytes_written},
+        {"frame_stride", config_.frame_store_stride},
+        {"overflow", config_.frame_store_overflow == core::FrameStoreOverflow::kDropOldest
+                         ? "drop_oldest"
+                         : "drop_new"},
+        {"error", frame_store.error}};
     root["sim_time_ns"] = t.sim_time_ns;
     root["algorithm_frames_processed"] = algorithm_frames_processed();
     root["event_count"] = events().size();

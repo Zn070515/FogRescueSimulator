@@ -133,6 +133,11 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     double control_period_ms = 2.5;
     bool record_frame_pixels = false;
     int record_frame_budget_mb = 8;
+    bool frame_store_enabled = false;
+    bool frame_store_tuning_given = false;
+    int frame_store_budget_mb = 256;
+    int frame_store_stride = 1;
+    std::string frame_store_overflow = "drop_oldest";
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool dual_view_enabled = false;
@@ -349,7 +354,9 @@ CliOptions parse_args(int argc, char** argv)
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
             "[--algorithm-mode=sync|async] [--sensors=on|off] [--sensor-triggered=on|off] "
             "[--multirate=on|off] [--decision-ms=F] [--control-ms=F] "
-            "[--record-frame-pixels=on|off] [--record-frame-budget-mb=N] [--range-fog=<1/m>] "
+            "[--record-frame-pixels=on|off] [--record-frame-budget-mb=N] "
+            "[--frame-store=on|off] [--frame-store-budget-mb=N] [--frame-store-stride=N] "
+            "[--frame-store-overflow=drop_oldest|drop_new] [--range-fog=<1/m>] "
             "[--localization=on|off] [--localization-policy=hold|initial|invalid|truth] "
             "[--display-layout=single|dual] [--dual-view-corner=tr|tl|br|bl] "
             "[--dual-view-fraction=F] [--dual-view-margin=F] [--dual-view-border-px=N] "
@@ -471,6 +478,35 @@ CliOptions parse_args(int argc, char** argv)
             options.record_frame_budget_mb = parse_int(arg.substr(25U), "record frame budget MB");
             if (options.record_frame_budget_mb <= 0) {
                 throw std::invalid_argument("--record-frame-budget-mb must be positive");
+            }
+        } else if (arg.rfind("--frame-store=", 0) == 0) {
+            const std::string value = arg.substr(14U);
+            if (value == "on") {
+                options.frame_store_enabled = true;
+            } else if (value == "off") {
+                options.frame_store_enabled = false;
+            } else {
+                throw std::invalid_argument("--frame-store must be on or off");
+            }
+        } else if (arg.rfind("--frame-store-budget-mb=", 0) == 0) {
+            options.frame_store_budget_mb = parse_int(arg.substr(24U), "frame store budget MB");
+            options.frame_store_tuning_given = true;
+            if (options.frame_store_budget_mb <= 0) {
+                throw std::invalid_argument("--frame-store-budget-mb must be positive");
+            }
+        } else if (arg.rfind("--frame-store-stride=", 0) == 0) {
+            options.frame_store_stride = parse_int(arg.substr(21U), "frame store stride");
+            options.frame_store_tuning_given = true;
+            if (options.frame_store_stride < 1 || options.frame_store_stride > 100000) {
+                throw std::invalid_argument("--frame-store-stride must be in [1, 100000]");
+            }
+        } else if (arg.rfind("--frame-store-overflow=", 0) == 0) {
+            options.frame_store_overflow = arg.substr(23U);
+            options.frame_store_tuning_given = true;
+            if (options.frame_store_overflow != "drop_oldest" &&
+                options.frame_store_overflow != "drop_new") {
+                throw std::invalid_argument(
+                    "--frame-store-overflow must be drop_oldest or drop_new");
             }
         } else if (arg.rfind("--multirate=", 0) == 0) {
             const std::string value = arg.substr(12U);
@@ -654,6 +690,9 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.dual_view_tuning_given && !options.dual_view_enabled) {
         throw std::invalid_argument("--dual-view-* options require --display-layout=dual");
+    }
+    if (options.frame_store_tuning_given && !options.frame_store_enabled) {
+        throw std::invalid_argument("--frame-store-* options require --frame-store=on");
     }
     if (options.auto_steps < 0 &&
         (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
@@ -2233,10 +2272,11 @@ void draw_replay_preview_panel(Font font, ReplayWorkspace const* workspace,
                           placement.image_rect.w, strip_h},
                 Color{10, 13, 18, 215});
             const std::string caption =
-                fmt("REPLAY frame #%llu gen %llu capture %.1f ms (offline evidence, not live)",
+                fmt("REPLAY frame #%llu gen %llu capture %.1f ms%s (offline evidence, not live)",
                     static_cast<unsigned long long>(frame.frame_id),
                     static_cast<unsigned long long>(frame.generation),
-                    static_cast<double>(frame.capture_time_ns) / 1.0e6);
+                    static_cast<double>(frame.capture_time_ns) / 1.0e6,
+                    frame.from_frame_store ? " [binary sidecar]" : "");
             draw_text(font, trim_to_width(font, caption, 12.0f, placement.image_rect.w - 10.0f),
                       placement.image_rect.x + 5.0f, placement.image_rect.bottom() - strip_h + 5.0f,
                       12.0f, kColorAccent);
@@ -2429,6 +2469,26 @@ void draw_replay_info_panel(Font font, ReplayWorkspace const* workspace, RectF r
         }
         draw_text(font, line_text, content.x + 4.0f, y, 12.0f, kColorAccent);
         y += 16.0f;
+    }
+    if (!rs.frame_store_file.empty() || !rs.frame_store_error.empty()) {
+        std::string fs_line = fmt("frame_store: %s | loaded=%d records=%llu",
+                                  rs.frame_store_file.empty() ? "-" : rs.frame_store_file.c_str(),
+                                  rs.frame_store_loaded ? 1 : 0,
+                                  static_cast<unsigned long long>(rs.frame_store_records));
+        if (!rs.frame_store_error.empty()) {
+            fs_line += " | error: " + rs.frame_store_error;
+        }
+        const Color fs_color = rs.frame_store_error.empty()
+                                   ? (rs.frame_store_loaded ? kColorGreen : kColorYellow)
+                                   : kColorRed;
+        for (auto const& line_text : wrap_text(font, fs_line, 12.0f, content.w - 4.0f)) {
+            if (y + 16.0f > content.bottom()) {
+                EndScissorMode();
+                return;
+            }
+            draw_text(font, line_text, content.x + 4.0f, y, 12.0f, fs_color);
+            y += 16.0f;
+        }
     }
     for (auto const& line_text : rs.metadata_lines) {
         for (auto const& wrapped : wrap_text(font, line_text, 12.0f, content.w - 4.0f)) {
@@ -3148,6 +3208,13 @@ auto build_session_config(CliOptions const& options,
     config.record_frame_pixels = options.record_frame_pixels;
     config.record_frame_budget_bytes =
         static_cast<std::size_t>(options.record_frame_budget_mb) * 1024U * 1024U;
+    config.frame_store_enabled = options.frame_store_enabled;
+    config.frame_store_budget_bytes =
+        static_cast<std::uint64_t>(options.frame_store_budget_mb) * 1024ULL * 1024ULL;
+    config.frame_store_stride = static_cast<std::uint32_t>(options.frame_store_stride);
+    config.frame_store_overflow = options.frame_store_overflow == "drop_new"
+                                      ? fogrescue::core::FrameStoreOverflow::kDropNew
+                                      : fogrescue::core::FrameStoreOverflow::kDropOldest;
     if (options.target_service_ms > 0.0) {
         fogrescue::core::TargetTimingConfig target_timing;
         target_timing.enabled = true;

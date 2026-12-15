@@ -57,6 +57,58 @@ auto parse_payload(std::string const& text) -> Json
     }
 }
 
+auto json_number_matches_u64(Json const& object, char const* key, std::uint64_t expected) -> bool
+{
+    if (!object.is_object() || !object.contains(key)) {
+        return true;
+    }
+    const Json& value = object.at(key);
+    if (!value.is_number()) {
+        return false;
+    }
+    if (value.is_number_unsigned()) {
+        return value.get<std::uint64_t>() == expected;
+    }
+    if (value.is_number_integer()) {
+        const auto signed_value = value.get<std::int64_t>();
+        return signed_value >= 0 && static_cast<std::uint64_t>(signed_value) == expected;
+    }
+    return false;
+}
+
+auto decode_frame_rgb(std::vector<std::uint8_t> bytes, int width, int height,
+                      std::string const& format, std::vector<std::uint8_t>& rgb) -> bool
+{
+    if (width <= 0 || height <= 0 || width > 65536 || height > 65536) {
+        return false;
+    }
+    const std::size_t pixel_count =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (format == "rgb8" && bytes.size() == pixel_count * 3U) {
+        rgb = std::move(bytes);
+        return true;
+    }
+    if (format == "bgr8" && bytes.size() == pixel_count * 3U) {
+        rgb.resize(bytes.size());
+        for (std::size_t p = 0; p < pixel_count; ++p) {
+            rgb[p * 3U] = bytes[p * 3U + 2U];
+            rgb[p * 3U + 1U] = bytes[p * 3U + 1U];
+            rgb[p * 3U + 2U] = bytes[p * 3U];
+        }
+        return true;
+    }
+    if (format == "gray8" && bytes.size() == pixel_count) {
+        rgb.resize(pixel_count * 3U);
+        for (std::size_t p = 0; p < pixel_count; ++p) {
+            rgb[p * 3U] = bytes[p];
+            rgb[p * 3U + 1U] = bytes[p];
+            rgb[p * 3U + 2U] = bytes[p];
+        }
+        return true;
+    }
+    return false;
+}
+
 auto format_lines(Json const& metadata) -> std::vector<std::string>
 {
     std::vector<std::string> lines;
@@ -100,6 +152,15 @@ auto format_lines(Json const& metadata) -> std::vector<std::string>
                                     : "off") +
                     " max_events=" + std::to_string(int_or(recording, "max_events", 0)) +
                     " overflow=" + string_or(recording, "overflow", "-"));
+    const Json frame_store = recording.is_object() && recording.contains("frame_store") &&
+                                     recording.at("frame_store").is_object()
+                                 ? recording.at("frame_store")
+                                 : Json::object();
+    lines.push_back("frame_store: " + std::string(bool_or(frame_store, "enabled") ? "on" : "off") +
+                    " file=" + string_or(frame_store, "file", "-") +
+                    " format=" + string_or(frame_store, "format", "-") + "v" +
+                    std::to_string(int_or(frame_store, "format_version", 0)) +
+                    " stride=" + std::to_string(int_or(frame_store, "frame_stride", 1)));
     lines.push_back("determinism: " + string_or(metadata, "determinism"));
     return lines;
 }
@@ -134,12 +195,21 @@ auto ReplayWorkspace::reload() -> bool
     state_.generations.clear();
     state_.metadata_lines.clear();
     state_.frame = ReplayFramePreview{};
+    state_.frame_store_file.clear();
+    state_.frame_store_loaded = false;
+    state_.frame_store_records = 0;
+    state_.frame_store_error.clear();
+    frame_store_reader_.reset();
     state_.has_selected_event = false;
     state_.total_events = 0;
     state_.dropped_events = 0;
+    state_.frames_with_pixels = 0;
     generation_events_.clear();
     event_times_.clear();
     cached_frame_id_ = 0;
+    cached_generation_ = 0;
+    cached_record_index_ = -1;
+    cached_from_store_ = false;
     has_cached_frame_ = false;
     if (config_.log_path.empty()) {
         state_.status = state_.configured ? "error" : "not_configured";
@@ -170,9 +240,72 @@ auto ReplayWorkspace::reload() -> bool
     state_.generations = std::move(generations);
     const Json metadata = parse_payload(log_.metadata_json);
     state_.metadata_lines = format_lines(metadata);
+    load_frame_store_sidecar();
     state_.generation_index = state_.generations.empty() ? 0U : state_.generations.size() - 1U;
     rebuild_generation(false);
     return true;
+}
+
+void ReplayWorkspace::load_frame_store_sidecar()
+{
+    state_.frame_store_file.clear();
+    state_.frame_store_loaded = false;
+    state_.frame_store_records = 0;
+    state_.frame_store_error.clear();
+    frame_store_reader_.reset();
+
+    std::string file;
+    const Json metadata = parse_payload(log_.metadata_json);
+    bool manifest_enabled = false;
+    if (metadata.is_object() && metadata.contains("recording") &&
+        metadata.at("recording").is_object() && metadata.at("recording").contains("frame_store") &&
+        metadata.at("recording").at("frame_store").is_object()) {
+        const Json& fs = metadata.at("recording").at("frame_store");
+        manifest_enabled = bool_or(fs, "enabled");
+        file = string_or(fs, "file", "");
+        if (file == "-") {
+            file.clear();
+        }
+    }
+    if (file.empty()) {
+        for (auto const& event : log_.events) {
+            if (event.kind != "observation") {
+                continue;
+            }
+            const Json payload = parse_payload(event.payload_json);
+            if (!payload.is_object() || !payload.contains("frame_store") ||
+                !payload.at("frame_store").is_object()) {
+                continue;
+            }
+            const std::string candidate = string_or(payload.at("frame_store"), "file", "");
+            if (!candidate.empty() && candidate != "-") {
+                file = candidate;
+                break;
+            }
+        }
+    }
+    if (file.empty()) {
+        if (manifest_enabled) {
+            state_.frame_store_error = "manifest enables frame store but has no file name";
+        }
+        return;
+    }
+    state_.frame_store_file = file;
+    if (file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
+        file == "." || file == "..") {
+        state_.frame_store_error = "invalid frame store filename in manifest";
+        return;
+    }
+    const std::filesystem::path sidecar_path = config_.log_path.parent_path() / file;
+    try {
+        frame_store_reader_ = std::make_unique<fogrescue::core::FrameStoreReader>(sidecar_path);
+        state_.frame_store_loaded = true;
+        state_.frame_store_records =
+            static_cast<std::uint64_t>(frame_store_reader_->record_count());
+    } catch (std::exception const& error) {
+        state_.frame_store_error = error.what();
+        frame_store_reader_.reset();
+    }
 }
 
 void ReplayWorkspace::rebuild_generation(bool preserve_time)
@@ -184,6 +317,9 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
     state_.has_selected_event = false;
     state_.frames_with_pixels = 0;
     cached_frame_id_ = 0;
+    cached_generation_ = 0;
+    cached_record_index_ = -1;
+    cached_from_store_ = false;
     has_cached_frame_ = false;
     if (state_.generations.empty()) {
         state_.selected_generation = 0;
@@ -202,9 +338,14 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
             continue;
         }
         generation_events_.push_back(event);
-        if (event.kind == "observation" &&
-            event.payload_json.find("frame_pixels_base64") != std::string::npos) {
-            ++state_.frames_with_pixels;
+        if (event.kind == "observation") {
+            const Json payload = parse_payload(event.payload_json);
+            const bool has_store_ref = payload.is_object() && payload.contains("frame_store") &&
+                                       payload.at("frame_store").is_object();
+            const bool has_inline = payload.is_object() && payload.contains("frame_pixels_base64");
+            if (has_store_ref || has_inline || bool_or(payload, "frame_pixels_recorded")) {
+                ++state_.frames_with_pixels;
+            }
         }
     }
     // FRS-34: build a chronological replay index by (sim_time_ns, sequence)
@@ -412,25 +553,133 @@ void ReplayWorkspace::update_frame_preview()
             continue;
         }
         const Json payload = parse_payload(event.payload_json);
-        if (!payload.is_object() || !bool_or(payload, "frame_pixels_recorded")) {
+        if (!payload.is_object()) {
             continue;
         }
-        const auto pixels_it = payload.find("frame_pixels_base64");
-        if (pixels_it == payload.end() || !pixels_it->is_string()) {
+        const bool has_store_ref =
+            payload.contains("frame_store") && payload.at("frame_store").is_object();
+        if (!bool_or(payload, "frame_pixels_recorded") && !has_store_ref) {
             continue;
-        }
-        const auto frame_id = static_cast<std::uint64_t>(int_or(payload, "frame_id", 0));
-        if (has_cached_frame_ && frame_id == cached_frame_id_ && !state_.frame.rgb.empty()) {
-            preview = state_.frame;
-            preview.note.clear();
-            state_.frame = std::move(preview);
-            return;
         }
         const int width = static_cast<int>(int_or(payload, "width", 0));
         const int height = static_cast<int>(int_or(payload, "height", 0));
         const std::string format = string_or(payload, "pixel_format", "rgb8");
         if (width <= 0 || height <= 0) {
             preview.note = "recorded frame metadata invalid";
+            state_.frame = std::move(preview);
+            return;
+        }
+        const auto frame_id = static_cast<std::uint64_t>(int_or(payload, "frame_id", 0));
+        const auto generation = static_cast<std::uint64_t>(int_or(
+            payload, "session_generation", static_cast<std::int64_t>(event.session_generation)));
+        preview.width = width;
+        preview.height = height;
+        preview.frame_id = frame_id;
+        preview.generation = generation;
+        preview.capture_time_ns =
+            static_cast<fogrescue::core::TimeNs>(int_or(payload, "capture_time_ns", 0));
+
+        if (has_store_ref) {
+            const Json& ref = payload.at("frame_store");
+            const auto record_index_raw = int_or(ref, "record_index", -1);
+            if (record_index_raw < 0) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store reference invalid";
+                state_.frame = std::move(preview);
+                return;
+            }
+            const auto record_index = static_cast<std::uint64_t>(record_index_raw);
+            const std::string ref_file = string_or(ref, "file", "");
+            if (!state_.frame_store_loaded || !frame_store_reader_) {
+                preview.note = state_.frame_store_error.empty()
+                                   ? "frame store sidecar not loaded for this experiment"
+                                   : "frame store sidecar unavailable: " + state_.frame_store_error;
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (!ref_file.empty() && ref_file != "-" &&
+                ref_file != frame_store_reader_->file_name()) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store reference file mismatch";
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (has_cached_frame_ && cached_from_store_ && frame_id == cached_frame_id_ &&
+                generation == cached_generation_ &&
+                record_index == static_cast<std::uint64_t>(cached_record_index_) &&
+                !state_.frame.rgb.empty()) {
+                preview = state_.frame;
+                preview.note.clear();
+                state_.frame = std::move(preview);
+                return;
+            }
+            const fogrescue::core::FrameStoreRecordInfo* info =
+                frame_store_reader_->find_record(record_index);
+            if (info == nullptr) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store record " + std::to_string(record_index) +
+                               " not found (evicted or missing)";
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (info->frame_id != frame_id || info->session_generation != generation ||
+                info->width != width || info->height != height) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store record metadata mismatch";
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (!json_number_matches_u64(ref, "payload_bytes", info->payload_bytes)) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store reference payload size mismatch";
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (!json_number_matches_u64(ref, "crc32", info->payload_crc32)) {
+                preview = ReplayFramePreview{};
+                preview.note = "frame store reference CRC mismatch";
+                state_.frame = std::move(preview);
+                return;
+            }
+            std::vector<std::uint8_t> bytes;
+            try {
+                bytes = frame_store_reader_->read_payload(*info);
+            } catch (std::exception const& error) {
+                preview = ReplayFramePreview{};
+                preview.note = std::string("frame store read error: ") + error.what();
+                state_.frame = std::move(preview);
+                return;
+            }
+            if (!decode_frame_rgb(std::move(bytes), width, height, format, preview.rgb)) {
+                preview = ReplayFramePreview{};
+                preview.note = "unsupported or mismatched recorded frame payload";
+                state_.frame = std::move(preview);
+                return;
+            }
+            preview.from_frame_store = true;
+            preview.note.clear();
+            cached_frame_id_ = frame_id;
+            cached_generation_ = generation;
+            cached_record_index_ = static_cast<std::int64_t>(record_index);
+            cached_from_store_ = true;
+            has_cached_frame_ = true;
+            state_.frame = std::move(preview);
+            return;
+        }
+
+        if (!bool_or(payload, "frame_pixels_recorded")) {
+            continue;
+        }
+        const auto pixels_it = payload.find("frame_pixels_base64");
+        if (pixels_it == payload.end() || !pixels_it->is_string()) {
+            preview.note = "recorded frame payload missing";
+            state_.frame = std::move(preview);
+            return;
+        }
+        if (has_cached_frame_ && !cached_from_store_ && frame_id == cached_frame_id_ &&
+            generation == cached_generation_ && !state_.frame.rgb.empty()) {
+            preview = state_.frame;
+            preview.note.clear();
             state_.frame = std::move(preview);
             return;
         }
@@ -442,45 +691,25 @@ void ReplayWorkspace::update_frame_preview()
             state_.frame = std::move(preview);
             return;
         }
-        const std::size_t pixel_count =
-            static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-        preview.width = width;
-        preview.height = height;
-        preview.frame_id = frame_id;
-        preview.generation = static_cast<std::uint64_t>(int_or(
-            payload, "session_generation", static_cast<std::int64_t>(event.session_generation)));
-        preview.capture_time_ns =
-            static_cast<fogrescue::core::TimeNs>(int_or(payload, "capture_time_ns", 0));
-        if (format == "rgb8" && bytes.size() == pixel_count * 3U) {
-            preview.rgb = std::move(bytes);
-        } else if (format == "bgr8" && bytes.size() == pixel_count * 3U) {
-            preview.rgb.resize(bytes.size());
-            for (std::size_t p = 0; p < pixel_count; ++p) {
-                preview.rgb[p * 3U] = bytes[p * 3U + 2U];
-                preview.rgb[p * 3U + 1U] = bytes[p * 3U + 1U];
-                preview.rgb[p * 3U + 2U] = bytes[p * 3U];
-            }
-        } else if (format == "gray8" && bytes.size() == pixel_count) {
-            preview.rgb.resize(pixel_count * 3U);
-            for (std::size_t p = 0; p < pixel_count; ++p) {
-                preview.rgb[p * 3U] = bytes[p];
-                preview.rgb[p * 3U + 1U] = bytes[p];
-                preview.rgb[p * 3U + 2U] = bytes[p];
-            }
-        } else {
+        if (!decode_frame_rgb(std::move(bytes), width, height, format, preview.rgb)) {
             preview = ReplayFramePreview{};
             preview.note = "unsupported or mismatched recorded frame payload";
             state_.frame = std::move(preview);
             return;
         }
+        preview.from_frame_store = false;
         preview.note.clear();
         cached_frame_id_ = frame_id;
+        cached_generation_ = generation;
+        cached_record_index_ = -1;
+        cached_from_store_ = false;
         has_cached_frame_ = true;
         state_.frame = std::move(preview);
         return;
     }
     preview.note =
-        "no recorded frame pixels at cursor (enable --record-frame-pixels=on while recording)";
+        "no recorded frame pixels at cursor (enable --record-frame-pixels=on or "
+        "--frame-store=on while recording)";
     state_.frame = std::move(preview);
 }
 
@@ -520,11 +749,16 @@ auto ReplayWorkspace::state_json() const -> std::string
         root["selected_event"] = nullptr;
     }
     root["frames_with_pixels"] = state_.frames_with_pixels;
+    root["frame_store"] = {{"file", state_.frame_store_file},
+                           {"loaded", state_.frame_store_loaded},
+                           {"records", state_.frame_store_records},
+                           {"error", state_.frame_store_error}};
     root["has_frame"] = !state_.frame.rgb.empty();
     root["frame"] = {{"width", state_.frame.width},
                      {"height", state_.frame.height},
                      {"frame_id", state_.frame.frame_id},
                      {"generation", state_.frame.generation},
+                     {"from_frame_store", state_.frame.from_frame_store},
                      {"note", state_.frame.note}};
     root["metadata_lines"] = state_.metadata_lines;
     return root.dump(2);

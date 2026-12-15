@@ -40,6 +40,7 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.render_observation_source`：真实渲染器双视角进拍屏显示链路与定位失效策略。
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
 - `core.sdk_examples`：通过公开 C ABI v2 动态加载并执行两个示例插件。
+- `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
 
 ## 3. 生成可分发 ZIP 包
 
@@ -75,7 +76,7 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_
 build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/sdk_cv "EXP-INT-0001=build/qr_exp_int.png" --active-algorithm=plugin --algorithm-plugin=build/render-poc/examples/fogrescue_example_cv_road_centering.dll --sensors=on --mission=config/missions/exp_intersection_signs_experimental.json --auto-steps=160 --screenshot=build/sdk_cv/workbench.png --hidden
 ```
 
-Linux 下动态库后缀为 `.so`。工作台状态 `workbench_state.json` 与实验日志会记录真实插件耗时、指令、DebugOutput 与资产哈希（Manifest v3）。
+Linux 下动态库后缀为 `.so`。工作台状态 `workbench_state.json` 与实验日志会记录真实插件耗时、指令、DebugOutput、资产哈希与二进制帧侧车身份（Manifest v4）。
 
 ## 5. 实验场景库与动态交通实体
 
@@ -95,7 +96,30 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_
 
 场景语法严格校验，未知字段/非法层归属会拒绝加载；完整 schema 见 `docs/03_WORLD.md` 与 `include/fogrescue/core/scene.hpp`。
 
-## 6. 可配置双视角显示（实验性，默认关闭）
+## 6. 二进制帧侧车录制与回放（FGFS v1）
+
+事件日志与像素持久化分离：`--frame-store=on` 时工作台在输出目录写出 `experiment.frames.bin`（FGFS v1 格式，文件头 16 字节，每条记录 88 字节头 + 像素载荷 + CRC-32）。观测事件 payload 仅保存紧凑引用：
+
+```json
+"frame_store": {"file": "experiment.frames.bin", "record_index": 3, "payload_bytes": 1166400, "crc32": 123456789}
+```
+
+`recording.frame_store` 写入 Manifest v4，记录格式版本、文件名、上限、覆盖策略与抽帧步长；`workbench_state.json` 的 `frame_store` 字段导出实时统计（stored/dropped/evicted/active_records/current_bytes/error）。
+
+- CLI：`--frame-store=on|off`、`--frame-store-budget-mb=N`（默认 256）、`--frame-store-stride=N`（默认 1，每 N 个交付观测存一帧，长时录制可降频）、`--frame-store-overflow=drop_oldest|drop_new`（默认 `drop_oldest`；预算满时淘汰最旧记录并将存活记录压缩重写到预算一半以下，再追加新帧；`drop_new` 则保持旧记录并显式记录 `frame_store_budget` 省略原因）。
+- 启用侧车时不再为像素写内联 `frame_pixels_base64`；未启用时保留旧 `--record-frame-pixels=on` 内联模式及旧日志回放兼容。
+- 回放工作区加载实验 JSON 后自动定位同目录侧车，严格校验文件头/记录边界/单调 `record_index`/元数据一致性，读取载荷时校验 CRC-32；侧车缺失、损坏、文件名越界、记录被预算淘汰或引用元数据不匹配时，日志本身仍可加载，但帧预览显示明确错误且不伪造像素。
+- 示例（录制 -> 校验 -> 回放）：
+
+```powershell
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/frame_store_out "ES1-142-B-P4=build/render_poc/qr.png" --frame-store=on --frame-store-budget-mb=64 --frame-store-stride=2 --auto-steps=160 --screenshot=build/frame_store_out/workbench.png --hidden
+uv run --extra poc python tools/poc/verify_workbench_gui.py build/frame_store_out --screenshot build/frame_store_out/workbench.png --expect-frame-store
+
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/frame_store_replay "ES1-142-B-P4=build/render_poc/qr.png" --replay-log=build/frame_store_out/experiment.json --page=replay --auto-steps=1 --screenshot=build/frame_store_replay/workbench.png --hidden
+uv run --extra poc python tools/poc/verify_replay_workspace.py build/frame_store_replay --screenshot build/frame_store_replay/workbench.png --expect-status loaded --expect-frame --expect-frame-store --expect-frame-source store
+```
+
+## 7. 可配置双视角显示（实验性，默认关闭）
 
 为后续确认官方双视角规则预留了可配置能力，**不宣称官方协议**：
 
@@ -109,7 +133,7 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 
 `--display-layout` 支持 `single|dual`，角位置 `tr|tl|br|bl`，`inset_fraction ∈ (0, 0.8]`，`margin_fraction ∈ [0, 0.25)`，`border_px ∈ [0, 32]`。开启后副视角属于比赛显示缓冲，拍屏相机观测会看到该画中画；在官方规则确认前，不要将开启双视角的实验结果当作合规比赛输入或官方布局。
 
-## 7. 验证脚本与已知限制
+## 8. 验证脚本与已知限制
 
 ```powershell
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
@@ -123,5 +147,5 @@ uv run python tools/lint_cpp.py
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
 - 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
 - C ABI v1/v2 仍为实验性草案；无沙箱隔离、无插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务仅对进程内 C++ 算法开放。
-- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；长时连续视觉回放仍为有界 JSON base64 帧，未实现独立二进制帧存储。
+- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案；Replay 仍是离线证据查看器，不能从任意时刻重建世界状态、重渲染或分支重仿真。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。
