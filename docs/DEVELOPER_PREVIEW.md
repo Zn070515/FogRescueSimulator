@@ -189,7 +189,25 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 
 `--display-layout` 支持 `single|dual`，角位置 `tr|tl|br|bl`，`inset_fraction ∈ (0, 0.8]`，`margin_fraction ∈ [0, 0.25)`，`border_px ∈ [0, 32]`。开启后副视角属于比赛显示缓冲，拍屏相机观测会看到该画中画；在官方规则确认前，不要将开启双视角的实验结果当作合规比赛输入或官方布局。
 
-## 10. 验证脚本与已知限制
+## 10. 录制回放视频导出（浏览器 HTML 预览 + MP4）
+
+`fogrescue_video_export`（默认构建并安装到 `bin/`，仅依赖 Core）将实验录制（`experiment.json` 或直接 `.frames.bin` 侧车，支持 FGFS v1/v2/v3 与 FRSQ 帧内/帧间链）导出为可直接浏览/分享的视频：
+
+```powershell
+build/windows-msvc-debug/poc/video_export/fogrescue_video_export.exe build/frame_store_out/experiment.json --out-dir=build/video_export_out
+uv run --extra poc python tools/poc/verify_video_export.py build/video_export_out --require-mp4
+start build/video_export_out/preview.html
+start build/video_export_out/video.mp4
+```
+
+- 产物：
+  - `preview.html`：单文件离线 HTML5 播放器（内嵌 PNG 帧 data URI，无网络依赖；播放/暂停、逐帧、滑块、循环、空格/方向键、帧时间显示；默认最多嵌入 30 帧，长录制等距抽样并在页面/摘要标注，`--html-max-frames=0` 可嵌入全部；有 MP4 时显示链接）。
+  - `video.mp4`：通过外部 ffmpeg（PATH 自动查找或 `--ffmpeg=<path>`）编码的 H.264 High / yuv420p / CRF18 / faststart，可被浏览器、Windows/移动播放器及常见视频平台接受；无 ffmpeg 时给出警告并跳过 MP4（HTML 仍可用）；显式 `--ffmpeg` 缺失或失败返回非零。
+  - `poster.png`（首帧）与 `video_export.json`（帧数、分辨率、fps、HTML/MP4 大小、`html_sampled`、warnings 等，仅相对文件名）。
+- 选项：`--fps=<F>`（默认按 `capture_time_ns` 中位间隔推导，限制 1..120，否则 25）、`--stride=<N>`、`--title=<text>`、`--html-max-frames=<N>`、`--crf=<0..51>`、`--no-mp4`、`--ffmpeg=<path>`。
+- 说明：画面为已交付观测帧（算法所见，非任意 3D 视角；任意视角用 `fogrescue_rerender` 输出 PNG 序列）；恒定帧率、无音频/传感器叠加；H.264 是有损播放副本，FGFS 侧车仍是逐比特无损权威记录；混尺寸帧拒绝导出。**离线浏览器 HTML 无需 ffmpeg 即可直接浏览；MP4 需要外部 ffmpeg（含 libx264）**。
+
+## 11. 验证脚本与已知限制
 
 ```powershell
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
@@ -206,5 +224,5 @@ uv run python tools/lint_cpp.py
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是逐帧 FRSQ 帧内/帧间无损压缩（16×16 块 SKIP/整数运动补偿/残差，高熵或 padding stride 帧回退 raw）的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是完整 H.264/H.265 视频编码（无亚像素/变换量化/CABAC/B 帧/去块）；链式 P 帧随机访问需自关键帧解码；录制写入仍同步逐帧 flush，异步写队列/分段文件与事务替换尚未实现。
 - 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 离线重渲染工具 `fogrescue_rerender`（`FOGRE_BUILD_RENDERER=ON` 时构建）可基于确定性重仿真 + 录制输入帧，按请求时间（零阶保持最近快照）以 developer/referee/competition/vehicle 任意视角输出 PNG；它使用 Virtual Ground Truth 位姿与权威实体状态，不重放定位噪声/丢包、拍屏曝光/滚动快门/畸变或录制时显示刷新时序，`competition` 输出是直接渲染的虚拟显示画面而非拍屏观测帧；需要外部 QR 纹理，不包含在默认 core-only 包中；详见 ADR-040 与 `verify_rerender.py`。
-- 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或视频编码压缩。
+- 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或完整 H.264/H.265 级视频编码；`fogrescue_video_export` 的 HTML 预览为未压缩 PNG 数据 URI（约 1.55 MB/帧，默认抽样 30 帧），MP4 导出依赖外部 ffmpeg（含 libx264），否则仅能生成 HTML；导出为恒定帧率观测帧视频，无音频/调试叠加，混尺寸侧车需拆分。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

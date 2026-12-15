@@ -56,6 +56,7 @@ add_subdirectory(src/algorithms)
 add_subdirectory(poc/workbench_demo)
 add_subdirectory(poc/resim)
 add_subdirectory(poc/frame_codec_bench)
+add_subdirectory(poc/video_export)
 
 # C SDK example algorithm plugins (traditional CV / sensor fusion, C ABI v2).
 option(FOGRE_BUILD_EXAMPLES "Build C SDK example algorithm plugins" ON)

@@ -61,6 +61,7 @@
 - [`adr/040-offline-resimulation-rerender.md`](adr/040-offline-resimulation-rerender.md) — 基于确定性重仿真的离线任意视角重渲染（观察者快照回调、`fogrescue_rerender`）
 - [`adr/041-frsq-lossless-frame-compression.md`](adr/041-frsq-lossless-frame-compression.md) — FGFS v2 与 FRSQ 面向仿真帧的无损压缩（QOI 风格帧编码、逐记录 codec、v1 兼容、实测 44–48x）
 - [`adr/042-frsq-inter-frame-compression.md`](adr/042-frsq-inter-frame-compression.md) — 参考 H.264/H.265 的 FRSQ 帧间预测（I/P 帧、块跳过、整数运动补偿、残差）与 FGFS v3（实测总压缩 71–208x）
+- [`adr/043-experiment-video-export.md`](adr/043-experiment-video-export.md) — 实验录制视频导出（离线单文件 HTML 浏览器播放器、外部 ffmpeg H.264 MP4、poster 与验证脚本）
 
 ## 验证报告
 
@@ -118,6 +119,7 @@
 - [`reports/2026-12-15-offline-rerender.md`](reports/2026-12-15-offline-rerender.md) — 离线确定性重仿真观察者与任意视角重渲染验证报告
 - [`reports/2026-12-15-frsq-frame-compression.md`](reports/2026-12-15-frsq-frame-compression.md) — FRSQ 无损帧编码与 FGFS v2 侧车验证报告
 - [`reports/2026-12-15-frsq-inter-frame-compression.md`](reports/2026-12-15-frsq-inter-frame-compression.md) — FRSQ 帧间预测（I/P 帧）与 FGFS v3 验证报告
+- [`reports/2026-12-15-experiment-video-export.md`](reports/2026-12-15-experiment-video-export.md) — 实验录制视频导出（HTML 浏览器预览 + H.264 MP4）验证报告
 
 ## 其他文档
 

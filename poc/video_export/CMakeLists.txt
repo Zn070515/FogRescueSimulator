@@ -1,0 +1,11 @@
+add_executable(fogrescue_video_export main.cpp png_writer.cpp h264_pipe.cpp)
+target_link_libraries(fogrescue_video_export PRIVATE FogRescue::Core)
+target_compile_features(fogrescue_video_export PRIVATE cxx_std_20)
+target_include_directories(fogrescue_video_export PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+if(MSVC)
+    target_compile_options(fogrescue_video_export PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_video_export PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+install(TARGETS fogrescue_video_export RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

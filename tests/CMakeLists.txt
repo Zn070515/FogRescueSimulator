@@ -59,6 +59,9 @@ fogrescue_add_test(test_runtime_control test_runtime_control.cpp core.runtime_co
 fogrescue_add_test(test_config_pack test_config_pack.cpp core.config_pack)
 target_compile_definitions(test_config_pack PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_frame_codec test_frame_codec.cpp core.frame_codec)
+fogrescue_add_test(test_video_export test_video_export.cpp core.video_export)
+target_sources(test_video_export PRIVATE ${PROJECT_SOURCE_DIR}/poc/video_export/png_writer.cpp)
+target_include_directories(test_video_export PRIVATE ${PROJECT_SOURCE_DIR}/poc/video_export)
 fogrescue_add_test(test_frame_store test_frame_store.cpp core.frame_store)
 target_compile_definitions(test_frame_store PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_workbench_frame_store test_workbench_frame_store.cpp
