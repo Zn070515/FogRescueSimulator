@@ -31,14 +31,20 @@ class SharedLibraryHandle
    public:
     explicit SharedLibraryHandle(std::filesystem::path const& path) : path_(path)
     {
+        const std::filesystem::path absolute_path =
+            std::filesystem::absolute(path).lexically_normal();
 #if defined(_WIN32)
-        handle_ = static_cast<void*>(LoadLibraryW(path.wstring().c_str()));
+        // Restrict dependent-DLL resolution to the plugin directory and Windows
+        // default system directories instead of the current working directory.
+        handle_ = static_cast<void*>(
+            LoadLibraryExW(absolute_path.wstring().c_str(), nullptr,
+                           LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
         if (handle_ == nullptr) {
             throw std::runtime_error("failed to load algorithm library '" + path.string() +
                                      "' (error " + std::to_string(GetLastError()) + ")");
         }
 #else
-        handle_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        handle_ = dlopen(absolute_path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (handle_ == nullptr) {
             const char* error = dlerror();
             throw std::runtime_error(std::string("failed to load algorithm library '") +
@@ -55,6 +61,8 @@ class SharedLibraryHandle
 
     SharedLibraryHandle(SharedLibraryHandle const&) = delete;
     auto operator=(SharedLibraryHandle const&) -> SharedLibraryHandle& = delete;
+    SharedLibraryHandle(SharedLibraryHandle&&) = delete;
+    auto operator=(SharedLibraryHandle&&) -> SharedLibraryHandle& = delete;
 
     void reset() noexcept
     {
@@ -140,6 +148,11 @@ auto load_plugin(std::filesystem::path const& path) -> LoadedPlugin
 
 struct DynamicAlgorithm::Impl
 {
+    Impl() = default;
+    Impl(Impl const&) = delete;
+    auto operator=(Impl const&) -> Impl& = delete;
+    Impl(Impl&&) = delete;
+    auto operator=(Impl&&) -> Impl& = delete;
     std::filesystem::path path;
     std::unique_ptr<SharedLibraryHandle> library;
     std::unique_ptr<CAlgorithmAdapter> adapter;

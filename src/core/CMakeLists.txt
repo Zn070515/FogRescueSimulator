@@ -50,7 +50,7 @@ target_compile_features(fogrescue_core PUBLIC cxx_std_20)
 if(MSVC)
     target_compile_options(fogrescue_core PRIVATE /W4 /permissive- /utf-8)
 else()
-    target_compile_options(fogrescue_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    target_compile_options(fogrescue_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
 endif()
 
 target_compile_definitions(fogrescue_core PRIVATE FOGRE_VERSION="${PROJECT_VERSION}")

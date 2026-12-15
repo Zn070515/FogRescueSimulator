@@ -48,7 +48,9 @@
         "rhs": "Linux"
       },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-D_GLIBCXX_ASSERTIONS",
+        "CMAKE_C_FLAGS": "-D_GLIBCXX_ASSERTIONS"
       }
     },
     {
@@ -63,7 +65,9 @@
         "rhs": "Linux"
       },
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_FLAGS": "-D_FORTIFY_SOURCE=2",
+        "CMAKE_C_FLAGS": "-D_FORTIFY_SOURCE=2"
       }
     },
     {
@@ -79,10 +83,50 @@
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
-        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -D_GLIBCXX_ASSERTIONS",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -D_GLIBCXX_ASSERTIONS",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
         "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "FOGRE_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "linux-gcc-tsan",
+      "displayName": "Linux GCC ThreadSanitizer Debug (Ninja)",
+      "description": "ThreadSanitizer + warnings-as-errors; separate from ASan/MSan (mutually exclusive).",
+      "binaryDir": "${sourceDir}/build/linux-gcc-tsan",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -g -O1 -D_GLIBCXX_ASSERTIONS",
+        "CMAKE_C_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -g -O1 -D_GLIBCXX_ASSERTIONS",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread",
+        "FOGRE_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "linux-gcc-ubsan-release",
+      "displayName": "Linux GCC Release + UBSan (Ninja)",
+      "description": "Optimized Release build with UBSan (halt on error) to catch optimizer-sensitive UB.",
+      "binaryDir": "${sourceDir}/build/linux-gcc-ubsan-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_FLAGS": "-fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -D_GLIBCXX_ASSERTIONS -D_FORTIFY_SOURCE=2",
+        "CMAKE_C_FLAGS": "-fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g -D_GLIBCXX_ASSERTIONS -D_FORTIFY_SOURCE=2",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=undefined",
         "FOGRE_WARNINGS_AS_ERRORS": "ON"
       }
     },
@@ -99,8 +143,8 @@
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-O0 -g --coverage",
-        "CMAKE_C_FLAGS": "-O0 -g --coverage",
+        "CMAKE_CXX_FLAGS": "-O0 -g --coverage -D_GLIBCXX_ASSERTIONS",
+        "CMAKE_C_FLAGS": "-O0 -g --coverage -D_GLIBCXX_ASSERTIONS",
         "CMAKE_EXE_LINKER_FLAGS": "--coverage",
         "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
         "FOGRE_WARNINGS_AS_ERRORS": "ON"
@@ -127,6 +171,14 @@
     {
       "name": "linux-gcc-sanitize",
       "configurePreset": "linux-gcc-sanitize"
+    },
+    {
+      "name": "linux-gcc-tsan",
+      "configurePreset": "linux-gcc-tsan"
+    },
+    {
+      "name": "linux-gcc-ubsan-release",
+      "configurePreset": "linux-gcc-ubsan-release"
     },
     {
       "name": "linux-gcc-coverage",
@@ -165,6 +217,20 @@
     {
       "name": "linux-gcc-sanitize",
       "configurePreset": "linux-gcc-sanitize",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-gcc-tsan",
+      "configurePreset": "linux-gcc-tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-gcc-ubsan-release",
+      "configurePreset": "linux-gcc-ubsan-release",
       "output": {
         "outputOnFailure": true
       }

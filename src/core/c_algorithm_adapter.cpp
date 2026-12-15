@@ -17,6 +17,22 @@ static_assert(static_cast<int>(PixelFormat::kGray8) == FOGRE_PIXEL_GRAY8);
 static_assert(static_cast<int>(ObservationSource::kVirtualCamera) == FOGRE_SOURCE_VIRTUAL_CAMERA);
 static_assert(static_cast<int>(ObservationSource::kScreenCapture) == FOGRE_SOURCE_SCREEN_CAPTURE);
 
+constexpr std::size_t kMaxDebugTextsPerStep = 256U;
+constexpr std::size_t kMaxDebugDetectionsPerStep = 1024U;
+constexpr std::size_t kMaxDebugStringBytes = 1024U;
+
+auto bounded_string(char const* value) -> std::string
+{
+    if (value == nullptr) {
+        return {};
+    }
+    std::size_t length = 0;
+    while (length < kMaxDebugStringBytes && value[length] != '\0') {
+        ++length;
+    }
+    return std::string(value, length);
+}
+
 struct DebugCollector
 {
     DebugOutput output;
@@ -32,7 +48,10 @@ void emit_text_callback(void* user_data, const char* text_utf8) noexcept
             return;
         }
         auto* collector = static_cast<DebugCollector*>(user_data);
-        collector->output.texts.emplace_back(text_utf8 != nullptr ? text_utf8 : "");
+        if (collector->output.texts.size() >= kMaxDebugTextsPerStep) {
+            return;
+        }
+        collector->output.texts.emplace_back(bounded_string(text_utf8));
     } catch (...) {
     }
 }
@@ -45,8 +64,11 @@ void emit_detection_callback(void* user_data, const char* label_utf8, double con
             return;
         }
         auto* collector = static_cast<DebugCollector*>(user_data);
+        if (collector->output.detections.size() >= kMaxDebugDetectionsPerStep) {
+            return;
+        }
         DebugDetection detection;
-        detection.label = label_utf8 != nullptr ? label_utf8 : "";
+        detection.label = bounded_string(label_utf8);
         detection.confidence = confidence;
         detection.x_px = x_px;
         detection.y_px = y_px;

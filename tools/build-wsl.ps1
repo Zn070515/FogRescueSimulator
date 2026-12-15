@@ -18,7 +18,7 @@ Remove the preset's build directory before configuring.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("linux-gcc-debug", "linux-gcc-release", "linux-gcc-sanitize", "linux-gcc-coverage")]
+    [ValidateSet("linux-gcc-debug", "linux-gcc-release", "linux-gcc-sanitize", "linux-gcc-tsan", "linux-gcc-ubsan-release", "linux-gcc-coverage")]
     [string]$Preset = "linux-gcc-debug",
     [string]$Distro = "Ubuntu-24.04",
     [switch]$Clean
@@ -39,10 +39,15 @@ $steps = @()
 if ($Clean) {
     $steps += "rm -rf build/$Preset"
 }
+$testCommand = if ($Preset -eq "linux-gcc-tsan") {
+    "setarch -R ctest --preset $Preset"
+} else {
+    "ctest --preset $Preset"
+}
 $steps += @(
     "cmake --preset $Preset",
     "cmake --build --preset $Preset",
-    "ctest --preset $Preset"
+    $testCommand
 )
 
 $remote = "cd '$linuxRoot' && " + ($steps -join " && ")

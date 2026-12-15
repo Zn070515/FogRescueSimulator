@@ -81,6 +81,8 @@ struct SimulationRuntime::Worker
 
     Worker(Worker const&) = delete;
     auto operator=(Worker const&) -> Worker& = delete;
+    Worker(Worker&&) = delete;
+    auto operator=(Worker&&) -> Worker& = delete;
 
     /// Stores a job in the single pending slot (latest-wins).
     /// Returns true when an older pending job was replaced/dropped.

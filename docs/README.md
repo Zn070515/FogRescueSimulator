@@ -81,6 +81,7 @@
 - [`reports/2026-12-15-ci-test-workflow-hardening.md`](reports/2026-12-15-ci-test-workflow-hardening.md) — CI / Test / Workflow Lint 加强（跨平台工作区测试、覆盖率三重门禁、RA-014 最小权限卫生）验证报告
 - [`reports/2026-12-15-entity-paths-collision-events.md`](reports/2026-12-15-entity-paths-collision-events.md) — 动态实体路径行为、碰撞交互事件与任务碰撞规则验证报告
 - [`reports/2026-12-15-cpp-safety-compiler-ub-review.md`](reports/2026-12-15-cpp-safety-compiler-ub-review.md) — C++ 内存安全、异常安全与编译器优化系统性 Review（生命周期/RAII/C ABI/UB/溢出修复记录）
+- [`reports/2026-12-15-research-audit-followup.md`](reports/2026-12-15-research-audit-followup.md) — Web 调研结果落地审查（TSan/Release+UBSan/加固编译、clang-tidy、fuzzing、插件契约、checked 像素预算）
 
 ## 基线与配置
 

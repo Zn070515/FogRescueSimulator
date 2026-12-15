@@ -1,0 +1,26 @@
+---
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
+  -bugprone-branch-clone,
+  -bugprone-unused-return-value,
+  -bugprone-empty-catch,
+  -bugprone-bitwise-pointer-cast,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-return-const-ref-from-parameter,
+  clang-analyzer-*,
+  performance-*,
+  -performance-avoid-endl,
+  -performance-unnecessary-value-param,
+  -performance-no-int-to-ptr,
+  -clang-analyzer-optin.performance.Padding,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-init-variables,
+  modernize-use-nullptr,
+  modernize-use-override
+WarningsAsErrors: ''
+HeaderFilterRegex: '(include/fogrescue|src)/.*'
+FormatStyle: file

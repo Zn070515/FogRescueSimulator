@@ -19,8 +19,25 @@ if(FOGRE_WARNINGS_AS_ERRORS)
     endif()
 endif()
 
+option(FOGRE_SECURITY_HARDENING "Enable supported compiler/linker security hardening flags" ON)
+if(FOGRE_SECURITY_HARDENING)
+    if(MSVC)
+        add_compile_options(/sdl /guard:cf)
+        add_link_options(/guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    else()
+        add_compile_options(-fstack-protector-strong)
+        add_link_options(-Wl,-z,relro -Wl,-z,now)
+    endif()
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(FOGRE_GCC_EXTRA_WARNINGS -Wuse-after-free=3 -Wdangling-pointer=2)
+else()
+    set(FOGRE_GCC_EXTRA_WARNINGS "")
 endif()
 
 # Emit compile_commands.json for clangd / IDEs.
@@ -39,6 +56,8 @@ add_subdirectory(poc/workbench_demo)
 option(FOGRE_BUILD_RENDERER "Build formal optional renderer module (requires network for raylib)" OFF)
 # Optional graphical workbench main workspace; implies the formal renderer module.
 option(FOGRE_BUILD_WORKBENCH_GUI "Build graphical workbench main workspace (requires renderer)" OFF)
+# Optional libFuzzer parser harness (requires Clang with -fsanitize=fuzzer).
+option(FOGRE_BUILD_FUZZERS "Build libFuzzer parser harness (Clang only)" OFF)
 # Optional W2 render-selection PoC; implies the formal renderer module.
 option(FOGRE_BUILD_RENDER_POC "Build raylib offscreen render PoC (requires network)" OFF)
 if((FOGRE_BUILD_RENDER_POC OR FOGRE_BUILD_WORKBENCH_GUI) AND NOT FOGRE_BUILD_RENDERER)

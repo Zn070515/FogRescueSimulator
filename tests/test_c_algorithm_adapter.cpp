@@ -116,6 +116,18 @@ fogre_status_t c_on_step_bad_kind(void*, fogre_observation_view_t const*, std::i
     return FOGRE_ALG_OK;
 }
 
+fogre_status_t c_on_step_flood(void*, fogre_observation_view_t const*, std::int64_t,
+                               fogre_command_t* command, fogre_debug_sink_t* sink)
+{
+    command->has_command = 0;
+    std::string long_text(2048, 'x');
+    for (int i = 0; i < 1200; ++i) {
+        sink->emit_text(sink->user_data, long_text.c_str());
+        sink->emit_detection(sink->user_data, long_text.c_str(), 0.5, 0.0, 0.0, 1.0, 1.0);
+    }
+    return FOGRE_ALG_OK;
+}
+
 fogre_status_t c_on_step_throw(void*, fogre_observation_view_t const*, std::int64_t,
                                fogre_command_t*, fogre_debug_sink_t*)
 {
@@ -280,6 +292,26 @@ int main()
         FOGRE_CHECK(throw_result.status == AlgorithmStatus::kError);
         FOGRE_CHECK(!throw_result.command.has_value());
         FOGRE_CHECK(!throw_result.debug.texts.empty());
+    }
+
+    // Debug sink output is bounded per step and long strings are truncated.
+    {
+        CAlgState state;
+        auto flood_ops = make_ops(&state);
+        flood_ops.on_step = c_on_step_flood;
+        CAlgorithmAdapter flood_adapter(flood_ops);
+        ObservationBundle bundle;
+        bundle.session_generation = 1;
+        const auto result = flood_adapter.on_step(bundle, 0);
+        FOGRE_CHECK(result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(result.debug.texts.size() == 256U);
+        FOGRE_CHECK(result.debug.detections.size() == 1024U);
+        if (!result.debug.texts.empty()) {
+            FOGRE_CHECK(result.debug.texts[0].size() == 1024U);
+        }
+        if (!result.debug.detections.empty()) {
+            FOGRE_CHECK(result.debug.detections[0].label.size() == 1024U);
+        }
     }
 
     // Optional reset/shutdown callbacks may be null.

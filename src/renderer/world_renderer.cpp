@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "fogrescue/core/checked_math.hpp"
 #include "fogrescue/core/vehicle_camera.hpp"
 #include "fogrescue/render/renderer.hpp"
 #include "raylib.h"
@@ -199,6 +200,12 @@ void draw_debug_overlay(core::WorldSnapshot const& snapshot, RendererConfig cons
 
 struct WorldRenderer::Impl
 {
+    Impl() = default;
+    Impl(Impl const&) = delete;
+    auto operator=(Impl const&) -> Impl& = delete;
+    Impl(Impl&&) = delete;
+    auto operator=(Impl&&) -> Impl& = delete;
+
     struct DisplayFrame
     {
         core::TimeNs refresh_time_ns = 0;
@@ -420,61 +427,70 @@ struct WorldRenderer::Impl
         }();
         validate_camera_pose(camera_pose, "render");
 
-        BeginTextureMode(target);
-        ClearBackground(color_from_rgb(config.background_rgb));
-        BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
-        bool in_3d_mode = true;
-        bool in_texture_mode = true;
-        struct RenderModeGuard
         {
-            bool& in_3d;
-            bool& in_texture;
-            ~RenderModeGuard()
+            BeginTextureMode(target);
+            ClearBackground(color_from_rgb(config.background_rgb));
+            BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
+            bool in_3d_mode = true;
+            bool in_texture_mode = true;
+            struct RenderModeGuard
             {
-                if (in_3d) {
-                    EndMode3D();
-                    in_3d = false;
+                bool& in_3d;
+                bool& in_texture;
+                RenderModeGuard(bool& three_d, bool& texture) : in_3d(three_d), in_texture(texture)
+                {
                 }
-                if (in_texture) {
-                    EndTextureMode();
-                    in_texture = false;
-                }
-            }
-        } mode_guard{in_3d_mode, in_texture_mode};
-        for (auto const& scene_entity : snapshot->scene->entities) {
-            core::EntityDefinition entity = scene_entity;
-            bool entity_active = true;
-            auto apply_runtime_state = [&](std::vector<core::EntityRuntimeState> const& states) {
-                for (auto const& state : states) {
-                    if (state.entity_id == entity.id) {
-                        entity_active = state.active;
-                        entity.placement.position_m = state.position_m;
-                        entity.placement.yaw_rad = state.yaw_rad;
-                        return;
+                RenderModeGuard(RenderModeGuard const&) = delete;
+                auto operator=(RenderModeGuard const&) -> RenderModeGuard& = delete;
+                RenderModeGuard(RenderModeGuard&&) = delete;
+                auto operator=(RenderModeGuard&&) -> RenderModeGuard& = delete;
+                ~RenderModeGuard()
+                {
+                    if (in_3d) {
+                        EndMode3D();
+                    }
+                    if (in_texture) {
+                        EndTextureMode();
                     }
                 }
-            };
-            apply_runtime_state(snapshot->physical.entity_states);
-            if (entity_active) {
-                apply_runtime_state(snapshot->virtual_world.entity_states);
+            } mode_guard{in_3d_mode, in_texture_mode};
+            for (auto const& scene_entity : snapshot->scene->entities) {
+                core::EntityDefinition entity = scene_entity;
+                bool entity_active = true;
+                auto apply_runtime_state =
+                    [&](std::vector<core::EntityRuntimeState> const& states) {
+                        for (auto const& state : states) {
+                            if (state.entity_id == entity.id) {
+                                entity_active = state.active;
+                                entity.placement.position_m = state.position_m;
+                                entity.placement.yaw_rad = state.yaw_rad;
+                                return;
+                            }
+                        }
+                    };
+                apply_runtime_state(snapshot->physical.entity_states);
+                if (entity_active) {
+                    apply_runtime_state(snapshot->virtual_world.entity_states);
+                }
+                if (!entity_active || !core::entity_visible_in_view(entity, view)) {
+                    continue;
+                }
+                draw_entity(entity, view, camera_pose, *snapshot->scene);
             }
-            if (!entity_active || !core::entity_visible_in_view(entity, view)) {
-                continue;
+            if (view == core::ViewKind::kDeveloper) {
+                draw_debug_overlay(snapshot, config);
             }
-            draw_entity(entity, view, camera_pose, *snapshot->scene);
         }
-        if (view == core::ViewKind::kDeveloper) {
-            draw_debug_overlay(snapshot, config);
-        }
-        EndMode3D();
-        in_3d_mode = false;
-        EndTextureMode();
-        in_texture_mode = false;
 
         Image image = LoadImageFromTexture(target.texture);
         struct ImageGuard
         {
             Image* image;
+            explicit ImageGuard(Image* target_image) : image(target_image) {}
+            ImageGuard(ImageGuard const&) = delete;
+            auto operator=(ImageGuard const&) -> ImageGuard& = delete;
+            ImageGuard(ImageGuard&&) = delete;
+            auto operator=(ImageGuard&&) -> ImageGuard& = delete;
             ~ImageGuard()
             {
                 if (image != nullptr && image->data != nullptr) {
@@ -491,8 +507,8 @@ struct WorldRenderer::Impl
         rendered.width = image.width;
         rendered.height = image.height;
         rendered.pixel_format = core::PixelFormat::kRgb8;
-        rendered.pixels.reserve(static_cast<std::size_t>(image.width) *
-                                static_cast<std::size_t>(image.height) * 3U);
+        rendered.pixels.reserve(
+            core::checked_pixel_bytes(image.width, image.height, 3U, "rendered image"));
         for (int y = 0; y < image.height; ++y) {
             for (int x = 0; x < image.width; ++x) {
                 const Color c = GetImageColor(image, x, y);
@@ -622,8 +638,7 @@ void WorldRenderer::write_rgb8_png(std::filesystem::path const& path, int width,
     if (width <= 0 || height <= 0) {
         throw std::invalid_argument("PNG dimensions must be positive");
     }
-    const std::size_t expected =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3U;
+    const std::size_t expected = core::checked_pixel_bytes(width, height, 3U, "PNG image");
     if (pixels.size() != expected) {
         throw std::invalid_argument("PNG pixel buffer size mismatch");
     }

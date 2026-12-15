@@ -221,3 +221,98 @@ jobs:
         run: cmake --build --preset linux-gcc-sanitize
       - name: Test
         run: ctest --preset linux-gcc-sanitize --output-on-failure --no-tests=error
+
+  tsan-linux:
+    name: ThreadSanitizer build & test (Linux GCC Debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build
+      - name: Configure (ThreadSanitizer + warnings as errors)
+        run: cmake --preset linux-gcc-tsan
+      - name: Build
+        run: cmake --build --preset linux-gcc-tsan
+      - name: Test (ASLR disabled for TSan mapping compatibility)
+        run: setarch $(uname -m) -R ctest --preset linux-gcc-tsan --output-on-failure --no-tests=error
+
+  ubsan-release:
+    name: Optimized Release + UBSan build & test (Linux GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build
+      - name: Configure (Release + UBSan)
+        run: cmake --preset linux-gcc-ubsan-release
+      - name: Build
+        run: cmake --build --preset linux-gcc-ubsan-release
+      - name: Test
+        run: ctest --preset linux-gcc-ubsan-release --output-on-failure --no-tests=error
+
+  clang-tidy:
+    name: clang-tidy static analysis (Linux GCC compile database)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build clang-tidy
+      - name: Configure (compile database)
+        run: cmake --preset linux-gcc-debug -DFOGRE_WARNINGS_AS_ERRORS=ON
+      - name: Run clang-tidy on core and algorithms
+        run: python3 tools/run_clang_tidy.py --build-dir build/linux-gcc-debug --paths src/core --paths src/algorithms --jobs 2
+
+  fuzz-smoke:
+    name: libFuzzer parser smoke (Clang ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang
+      - name: Configure fuzz build
+        run: |
+          cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DFOGRE_BUILD_FUZZERS=ON
+      - name: Build parser fuzz target
+        run: cmake --build build/fuzz --target fogre_fuzz_parsers
+      - name: Run bounded parser fuzz smoke
+        run: |
+          build/fuzz/tests/fogre_fuzz_parsers \
+            -max_total_time=30 -rss_limit_mb=2048 -dict=tests/fuzz_json.dict

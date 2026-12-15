@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "fogrescue/core/checked_math.hpp"
+
 namespace fogrescue::core {
 namespace {
 
@@ -176,8 +178,9 @@ auto preprocess_frame(Frame const& frame, ModelProfile const& profile) -> std::v
     const double active_width = static_cast<double>(frame.width()) * transform.scale_x;
     const double active_height = static_cast<double>(frame.height()) * transform.scale_y;
 
-    const auto plane_size = static_cast<std::size_t>(dst_h) * static_cast<std::size_t>(dst_w);
-    std::vector<float> tensor(plane_size * 3U);
+    const auto plane_size = checked_mul_size(static_cast<std::size_t>(dst_h),
+                                             static_cast<std::size_t>(dst_w), "preprocess plane");
+    std::vector<float> tensor(checked_mul_size(plane_size, 3U, "preprocess tensor"));
 
     for (int y = 0; y < dst_h; ++y) {
         for (int x = 0; x < dst_w; ++x) {

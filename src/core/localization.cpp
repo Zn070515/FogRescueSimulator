@@ -73,7 +73,7 @@ void validate_config(LocalizationConfig const& config)
 }  // namespace
 
 LocalizationPipeline::LocalizationPipeline(LocalizationConfig config, RngRegistry& rng)
-    : config_(std::move(config))
+    : config_(config)
 {
     validate_config(config_);
     noise_x_stream_ = &rng.random_stream("localization_noise_x");
@@ -101,7 +101,11 @@ void LocalizationPipeline::reset(TimeNs start_ns, Pose2D const& initial_pose)
     has_last_sample_ = false;
     if (drift_x_.has_value()) {
         drift_x_->reset(0.0);
+    }
+    if (drift_y_.has_value()) {
         drift_y_->reset(0.0);
+    }
+    if (drift_yaw_.has_value()) {
         drift_yaw_->reset(0.0);
     }
 }

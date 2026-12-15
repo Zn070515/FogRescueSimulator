@@ -89,7 +89,7 @@ constexpr double kDirectViewIntervalSeconds = 0.08;
 constexpr double kMaxWallDeltaSeconds = 0.10;
 constexpr int kMaxStepsPerUiFrame = 100;
 
-struct CliOptions
+struct CliOptions  // NOLINT(bugprone-exception-escape)
 {
     std::filesystem::path scene_path;
     std::filesystem::path out_dir;
@@ -213,7 +213,7 @@ struct UiActions
 auto fmt(char const* format, ...) -> std::string
 {
     char buffer[512] = {};
-    va_list args;
+    va_list args{};
     va_start(args, format);
     std::vsnprintf(buffer, sizeof(buffer), format, args);
     va_end(args);
@@ -510,7 +510,11 @@ auto wrap_text(Font font, std::string const& text, float size, float max_width)
     std::string word;
     std::string current;
     while (stream >> word) {
-        const std::string candidate = current.empty() ? word : current + " " + word;
+        std::string candidate = current;
+        if (!candidate.empty()) {
+            candidate.push_back(' ');
+        }
+        candidate += word;
         if (text_width(font, candidate, size) <= max_width) {
             current = candidate;
             continue;
@@ -2324,8 +2328,8 @@ auto build_session_config(CliOptions const& options,
     config.speed_noise_sigma_mps = options.speed_sigma;
     config.steering_noise_sigma_rad = options.steer_sigma;
     config.initial_vehicle_pose =
-        fogrescue::core::Pose2D{scene ? scene->arena_width_m * 0.046875 : 0.15,
-                                scene ? scene->arena_height_m * 0.5 : 1.2, 0.0};
+        fogrescue::core::Pose2D{config.scene ? config.scene->arena_width_m * 0.046875 : 0.15,
+                                config.scene ? config.scene->arena_height_m * 0.5 : 1.2, 0.0};
     if (options.active_algorithm == "plugin") {
         config.active_algorithm = ActiveAlgorithmKind::kPlugin;
     } else if (options.active_algorithm == "model") {
@@ -2582,7 +2586,7 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
 
 }  // namespace
 
-int main(int argc, char** argv)
+auto run_application(int argc, char** argv) -> int
 {
     CliOptions options;
     try {
@@ -2836,4 +2840,23 @@ int main(int argc, char** argv)
     session.reset();
     CloseWindow();
     return exit_code;
+}
+
+int main(int argc, char** argv)  // NOLINT(bugprone-exception-escape)
+{
+    try {
+        return run_application(argc, argv);
+    } catch (std::exception const& error) {
+        if (IsWindowReady()) {
+            CloseWindow();
+        }
+        std::cerr << "fatal error: " << error.what() << '\n';
+        return 1;
+    } catch (...) {
+        if (IsWindowReady()) {
+            CloseWindow();
+        }
+        std::cerr << "fatal error: unknown exception\n";
+        return 1;
+    }
 }

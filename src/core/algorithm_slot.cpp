@@ -31,7 +31,7 @@ AlgorithmSlot::AlgorithmSlot(std::shared_ptr<IAlgorithm> initial, std::string ac
 
 AlgorithmSlot::~AlgorithmSlot()
 {
-    on_shutdown();
+    shutdown_active();
 }
 
 auto AlgorithmSlot::on_init() -> AlgorithmStatus
@@ -80,18 +80,27 @@ auto AlgorithmSlot::on_reset() -> void
 
 auto AlgorithmSlot::on_shutdown() -> void
 {
-    std::shared_ptr<Entry> entry;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        entry = std::move(current_);
-    }
-    if (entry && entry->algorithm && entry->initialized) {
-        entry->initialized = false;
-        try {
-            entry->algorithm->on_shutdown();
-        } catch (...) {
-            // Shutdown must not propagate exceptions.
+    shutdown_active();
+}
+
+void AlgorithmSlot::shutdown_active() noexcept
+{
+    try {
+        std::shared_ptr<Entry> entry;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            entry = std::move(current_);
         }
+        if (entry && entry->algorithm && entry->initialized) {
+            entry->initialized = false;
+            try {
+                entry->algorithm->on_shutdown();
+            } catch (...) {
+                // Shutdown must not propagate exceptions.
+            }
+        }
+    } catch (...) {
+        // Mutex acquisition failure cannot be recovered from in a destructor path.
     }
 }
 

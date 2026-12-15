@@ -1,8 +1,10 @@
 // Acceptance A06/A07 support: immutable observation frames, session binding, debug isolation.
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
 #include "check.hpp"
+#include "fogrescue/core/checked_math.hpp"
 #include "fogrescue/core/observation.hpp"
 
 using fogrescue::core::DebugDetection;
@@ -15,6 +17,19 @@ using fogrescue::core::PixelFormat;
 using fogrescue::core::TimeNs;
 
 namespace {
+
+template <typename Fn>
+bool throws_overflow(Fn&& fn)
+{
+    try {
+        fn();
+        return false;
+    } catch (std::overflow_error const&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 template <typename Fn>
 bool throws_invalid_argument(Fn&& fn)
@@ -100,6 +115,15 @@ int main()
     FOGRE_CHECK(throws_invalid_argument([] {
         (void)Frame(1, 1, 1, 0, 0, ObservationSource::kVirtualCamera, 2, 2,
                     static_cast<PixelFormat>(42), std::vector<std::uint8_t>(4, 0));
+    }));
+    FOGRE_CHECK(throws_overflow([] {
+        (void)fogrescue::core::checked_pixel_bytes(
+            std::numeric_limits<int>::max(), std::numeric_limits<int>::max(),
+            std::numeric_limits<std::size_t>::max(), "test image");
+    }));
+    FOGRE_CHECK(throws_overflow([] {
+        (void)fogrescue::core::checked_mul_size(std::numeric_limits<std::size_t>::max(), 2U,
+                                                "test tensor");
     }));
 
     // Observation bundles only expose allowed observation data and are session-checked.

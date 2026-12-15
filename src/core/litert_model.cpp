@@ -70,6 +70,8 @@ class RuntimeLibrary
 
     RuntimeLibrary(RuntimeLibrary const&) = delete;
     auto operator=(RuntimeLibrary const&) -> RuntimeLibrary& = delete;
+    RuntimeLibrary(RuntimeLibrary&&) = delete;
+    auto operator=(RuntimeLibrary&&) -> RuntimeLibrary& = delete;
 
     auto get_symbol(char const* name) const noexcept -> void const*
     {
@@ -203,6 +205,11 @@ auto LiteRtTensorInfo::byte_size() const noexcept -> std::size_t
 
 struct TfliteModel::Impl
 {
+    Impl() = default;
+    Impl(Impl const&) = delete;
+    auto operator=(Impl const&) -> Impl& = delete;
+    Impl(Impl&&) = delete;
+    auto operator=(Impl&&) -> Impl& = delete;
     std::unique_ptr<RuntimeLibrary> library;
 
     decltype(&LiteRtCreateEnvironment) create_environment = nullptr;

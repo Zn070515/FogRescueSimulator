@@ -80,7 +80,9 @@ typedef struct fogre_command
     double steering_value;
 } fogre_command_t;
 
-/* Adapter-owned debug output sink; callbacks copy data immediately. */
+/* Adapter-owned debug output sink; callbacks copy data immediately.
+ * Strings must be null-terminated UTF-8. The adapter bounds each copied string
+ * to 1024 bytes and accepts at most 256 texts / 1024 detections per step. */
 typedef struct fogre_debug_sink
 {
     void* user_data;

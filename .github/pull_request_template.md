@@ -19,6 +19,10 @@
 | 格式检查 | `clang-format --dry-run --Werror ...` | |
 | C++ 安全 lint | `uv run python tools/lint_cpp.py` | |
 | Sanitizer（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize` | |
+| TSan（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-tsan` | |
+| 优化 Release+UBSan（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-ubsan-release` | |
+| clang-tidy | `python3 tools/run_clang_tidy.py --build-dir build/linux-gcc-debug --paths src/core --paths src/algorithms` | |
+| 解析器 fuzz 冒烟 | `ctest -R core.fuzz_smoke`；CI 运行 Clang libFuzzer 30s 冒烟 | |
 | 覆盖率门禁（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-coverage` + `python3 tools/check_coverage.py --build-dir build/linux-gcc-coverage --min-lines 80 --min-functions 85 --min-file-lines 70 ...` | |
 | 工具脚本自测 | `python tools/review/test_check_review_rules.py -v` + `python tools/test_check_coverage.py -v` | |
 | 工作流 lint 策略 | `python tools/review/check_review_rules.py --category ci` | |

@@ -38,6 +38,7 @@ class AlgorithmSlot : public IAlgorithm
     auto switch_count() const noexcept -> std::uint64_t;
 
    private:
+    void shutdown_active() noexcept;
     struct Entry
     {
         std::shared_ptr<IAlgorithm> algorithm;

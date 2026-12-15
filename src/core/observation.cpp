@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "fogrescue/core/checked_math.hpp"
+
 namespace fogrescue::core {
 
 auto pixel_format_channels(PixelFormat pixel_format) -> std::size_t
@@ -40,8 +42,7 @@ Frame::Frame(std::uint32_t schema_version, std::uint64_t frame_id, std::uint64_t
     if (delivery_time_ns_ < capture_time_ns_) {
         throw std::invalid_argument("frame delivery time must not precede capture time");
     }
-    const auto expected_size =
-        static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * channels_;
+    const auto expected_size = checked_pixel_bytes(width_, height_, channels_, "frame");
     if (pixels.size() != expected_size) {
         throw std::invalid_argument("frame pixel buffer size does not match dimensions/format");
     }

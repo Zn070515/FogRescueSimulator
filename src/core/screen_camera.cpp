@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "fogrescue/core/checked_math.hpp"
+
 namespace fogrescue::core {
 namespace {
 
@@ -33,7 +35,7 @@ void validate_source(RgbImage8 const& source)
         throw std::invalid_argument("source image dimensions must be positive");
     }
     const std::size_t expected =
-        static_cast<std::size_t>(source.width) * static_cast<std::size_t>(source.height) * 3U;
+        checked_pixel_bytes(source.width, source.height, 3U, "display source image");
     if (source.pixels.size() != expected) {
         throw std::invalid_argument("source image pixel buffer size mismatch");
     }
@@ -193,8 +195,7 @@ auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display
     output.width = display.width;
     output.height = display.height;
     output.pixels.assign(
-        static_cast<std::size_t>(display.width) * static_cast<std::size_t>(display.height) * 3U,
-        0U);
+        checked_pixel_bytes(display.width, display.height, 3U, "display output image"), 0U);
 
     const double source_w = static_cast<double>(source.width);
     const double source_h = static_cast<double>(source.height);
@@ -279,7 +280,7 @@ auto capture_screen_pixels(std::span<DisplayFrameView const> history,
     result.width = config.width;
     result.height = config.height;
     result.pixels.assign(
-        static_cast<std::size_t>(config.width) * static_cast<std::size_t>(config.height) * 3U, 0U);
+        checked_pixel_bytes(config.width, config.height, 3U, "capture output image"), 0U);
     result.exposure_start_ns = exposure_start_ns;
     result.completed_time_ns = screen_capture_completed_time(config, exposure_start_ns);
     const double exposure_ratio =

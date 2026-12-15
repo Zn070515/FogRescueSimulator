@@ -31,7 +31,7 @@ target_compile_features(fogrescue_renderer PUBLIC cxx_std_20)
 if(MSVC)
     target_compile_options(fogrescue_renderer PRIVATE /W4 /permissive- /utf-8)
 else()
-    target_compile_options(fogrescue_renderer PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    target_compile_options(fogrescue_renderer PRIVATE -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
 endif()
 
 add_executable(fogrescue_render_stage_demo
@@ -42,5 +42,5 @@ target_include_directories(fogrescue_render_stage_demo PRIVATE ${PROJECT_SOURCE_
 if(MSVC)
     target_compile_options(fogrescue_render_stage_demo PRIVATE /W4 /permissive- /utf-8)
 else()
-    target_compile_options(fogrescue_render_stage_demo PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(fogrescue_render_stage_demo PRIVATE -Wall -Wextra -Wpedantic ${FOGRE_GCC_EXTRA_WARNINGS})
 endif()

@@ -64,6 +64,8 @@ class RuntimeLibrary
 
     RuntimeLibrary(RuntimeLibrary const&) = delete;
     auto operator=(RuntimeLibrary const&) -> RuntimeLibrary& = delete;
+    RuntimeLibrary(RuntimeLibrary&&) = delete;
+    auto operator=(RuntimeLibrary&&) -> RuntimeLibrary& = delete;
 
     auto get_symbol(char const* name) const noexcept -> void const*
     {
@@ -156,6 +158,11 @@ auto tensor_element_count(std::vector<std::int64_t> const& shape) -> std::size_t
 
 struct OnnxModel::Impl
 {
+    Impl() = default;
+    Impl(Impl const&) = delete;
+    auto operator=(Impl const&) -> Impl& = delete;
+    Impl(Impl&&) = delete;
+    auto operator=(Impl&&) -> Impl& = delete;
     std::unique_ptr<RuntimeLibrary> library;
     OrtApi const* api = nullptr;
     std::string runtime_version;
