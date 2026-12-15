@@ -77,6 +77,7 @@
 - [`reports/2026-12-14-active-algorithm-world-sensor-slice.md`](reports/2026-12-14-active-algorithm-world-sensor-slice.md) — 优先级 1/2 验证报告（活动插件/异步执行、动态实体与 IMU/编码器/ToF/雷达传感器切片）
 - [`reports/2026-12-15-unified-async-workspace-service.md`](reports/2026-12-15-unified-async-workspace-service.md) — 统一异步工作台推理服务（Model/Algorithm Workspace 后台 latest-wins 执行与 UI 订阅）验证报告
 - [`reports/2026-12-15-offboard-localization-chain.md`](reports/2026-12-15-offboard-localization-chain.md) — 独立场外定位链路（历史位姿延迟测量、噪声/OU 漂移、Runtime 观测附加与独立写通道）验证报告
+- [`reports/2026-12-15-ci-test-workflow-hardening.md`](reports/2026-12-15-ci-test-workflow-hardening.md) — CI / Test / Workflow Lint 加强（跨平台工作区测试、覆盖率三重门禁、RA-014 最小权限卫生）验证报告
 
 ## 基线与配置
 

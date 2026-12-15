@@ -7,8 +7,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: workflow-lint-${{ github.workflow }}-${{ github.ref }}
@@ -19,6 +18,8 @@ jobs:
     name: actionlint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -37,6 +38,9 @@ jobs:
 
       - name: Run review architecture workflow policy
         run: python tools/review/check_review_rules.py --category ci
+
+      - name: Run review architecture rule self-tests
+        run: python tools/review/test_check_review_rules.py -v
 
       - name: Install actionlint
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7

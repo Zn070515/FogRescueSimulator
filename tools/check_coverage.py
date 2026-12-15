@@ -13,7 +13,8 @@ CI intentionally does not install ONNX Runtime/LiteRT shared libraries; pass
 
 Usage:
     python3 tools/check_coverage.py --build-dir build/linux-gcc-coverage \
-        --min-lines 80 --exclude src/core/onnx_model.cpp ...
+        --min-lines 80 --min-functions 85 --min-file-lines 70 \
+        --exclude src/core/onnx_model.cpp ...
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, help="coverage build directory")
     parser.add_argument(
@@ -43,6 +44,23 @@ def parse_args() -> argparse.Namespace:
         help="minimum overall line coverage percentage (default: 80)",
     )
     parser.add_argument(
+        "--min-functions",
+        type=float,
+        default=0.0,
+        help="minimum overall function coverage percentage (default: 0, disabled)",
+    )
+    parser.add_argument(
+        "--min-file-lines",
+        type=float,
+        default=0.0,
+        help="minimum per-file line coverage percentage (default: 0, disabled)",
+    )
+    parser.add_argument(
+        "--allow-gcov-failures",
+        action="store_true",
+        help="downgrade gcov invocation/JSON parse failures to a warning instead of failing",
+    )
+    parser.add_argument(
         "--exclude",
         action="append",
         default=[],
@@ -50,11 +68,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--verbose", action="store_true", help="print per-file coverage")
     parser.add_argument("--gcov", default="gcov", help="gcov executable path")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     root = args.root.resolve()
     build_dir = Path(args.build_dir)
     if not build_dir.is_absolute():
@@ -128,6 +146,7 @@ def main() -> int:
     covered_lines = 0
     total_functions = 0
     covered_functions = 0
+    low_coverage_files: list[tuple[str, float]] = []
     print("Coverage by file (src/):")
     for relative in sorted(line_counts):
         lines = line_counts[relative]
@@ -141,6 +160,8 @@ def main() -> int:
         total_functions += f_total
         covered_functions += f_covered
         percent = (100.0 * covered / total) if total else 0.0
+        if total and percent + 1e-9 < args.min_file_lines:
+            low_coverage_files.append((relative, percent))
         if args.verbose:
             print(f"  {relative:50s} {covered:5d}/{total:5d} {percent:6.1f}%")
         else:
@@ -150,21 +171,48 @@ def main() -> int:
     function_percent = (
         100.0 * covered_functions / total_functions if total_functions else 0.0
     )
+    failures: list[str] = []
     if gcov_failures:
-        print(f"WARNING: {gcov_failures} gcov invocation(s) failed and were skipped")
+        message = f"{gcov_failures} gcov invocation(s) failed and were skipped"
+        if args.allow_gcov_failures:
+            print(f"WARNING: {message}")
+        else:
+            failures.append(message)
     print(
         f"Coverage summary: lines {covered_lines}/{total_lines} ({line_percent:.2f}%), "
         f"functions {covered_functions}/{total_functions} ({function_percent:.2f}%)"
     )
     if args.exclude:
         print("Excluded source prefixes: " + ", ".join(args.exclude))
+    if args.min_file_lines > 0.0:
+        if low_coverage_files:
+            details = ", ".join(
+                f"{relative} ({percent:.1f}%)" for relative, percent in low_coverage_files
+            )
+            failures.append(
+                f"{len(low_coverage_files)} file(s) below per-file minimum "
+                f"{args.min_file_lines:.2f}%: {details}"
+            )
+        else:
+            print(
+                f"Per-file minimum: all files >= {args.min_file_lines:.2f}% line coverage"
+            )
     if line_percent + 1e-9 < args.min_lines:
-        print(
-            f"RESULT: FAIL (line coverage {line_percent:.2f}% < required "
-            f"{args.min_lines:.2f}%)"
+        failures.append(
+            f"line coverage {line_percent:.2f}% < required {args.min_lines:.2f}%"
         )
+    if args.min_functions > 0.0 and function_percent + 1e-9 < args.min_functions:
+        failures.append(
+            f"function coverage {function_percent:.2f}% < required "
+            f"{args.min_functions:.2f}%"
+        )
+    if failures:
+        print("RESULT: FAIL (" + "; ".join(failures) + ")")
         return 1
-    print(f"RESULT: PASS (line coverage {line_percent:.2f}% >= {args.min_lines:.2f}%)")
+    print(
+        f"RESULT: PASS (line coverage {line_percent:.2f}% >= {args.min_lines:.2f}%, "
+        f"function coverage {function_percent:.2f}% >= {args.min_functions:.2f}%)"
+    )
     return 0
 
 

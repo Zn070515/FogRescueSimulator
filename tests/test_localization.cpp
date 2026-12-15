@@ -119,6 +119,16 @@ int main()
             FOGRE_CHECK_NEAR(sample->y_m, 2.1, 1e-9);
             FOGRE_CHECK_NEAR(sample->yaw_rad, 0.2, 1e-9);
         }
+        // Yaw interpolation crosses the +/-pi seam via the shortest angular difference.
+        pipeline.reset(0, Pose2D{0.0, 0.0, 0.0});
+        pipeline.observe(100'000'000, Pose2D{1.0, 2.0, 3.0});
+        pipeline.observe(140'000'000, Pose2D{1.4, 2.4, -3.0});
+        const auto wrapped = pipeline.update(150'000'000);
+        FOGRE_CHECK(wrapped.has_value());
+        if (wrapped.has_value()) {
+            const double expected = 3.0 + (2.0 * 3.14159265358979323846 - 6.0) * 0.25;
+            FOGRE_CHECK_NEAR(wrapped->yaw_rad, expected, 1e-9);
+        }
     }
 
     // Fixed bias with zero noise: exact delayed truth plus bias.

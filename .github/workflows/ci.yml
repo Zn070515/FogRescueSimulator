@@ -8,8 +8,7 @@ on:
   workflow_dispatch:
   workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -20,6 +19,8 @@ jobs:
     name: Build & test (Windows MSVC Debug)
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -40,6 +41,8 @@ jobs:
     name: Build & test (Linux GCC Debug)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -60,6 +63,8 @@ jobs:
     name: Build & test (Linux GCC Release)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -80,6 +85,8 @@ jobs:
     name: Build renderer & GUI (Windows MSVC Release)
     runs-on: windows-latest
     timeout-minutes: 35
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -105,6 +112,8 @@ jobs:
     name: Line coverage gate (Linux GCC gcov)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -120,20 +129,25 @@ jobs:
         run: cmake --build --preset linux-gcc-coverage
       - name: Run coverage tests
         run: ctest --preset linux-gcc-coverage --output-on-failure --no-tests=error
-      - name: Check line coverage threshold
+      - name: Check coverage thresholds
         run: |
           python3 tools/check_coverage.py \
             --build-dir build/linux-gcc-coverage \
             --min-lines 80 \
+            --min-functions 85 \
+            --min-file-lines 70 \
             --exclude src/core/onnx_model.cpp \
             --exclude src/core/litert_model.cpp \
             --exclude src/algorithms/onnx_model_algorithm.cpp \
-            --exclude src/algorithms/tflite_model_algorithm.cpp
+            --exclude src/algorithms/tflite_model_algorithm.cpp \
+            --exclude src/workbench_ui/model_workspace.cpp
 
   baseline:
     name: Public baseline & documentation gate
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -158,6 +172,8 @@ jobs:
         run: uv run --no-sync python tools/review/check_review_rules.py
       - name: Run review architecture gate self-tests
         run: uv run --no-sync python tools/review/test_check_review_rules.py
+      - name: Run coverage gate self-tests
+        run: python tools/test_check_coverage.py -v
       - name: Check Python tool syntax
         run: python -m compileall -q tools
 
@@ -165,6 +181,8 @@ jobs:
     name: C++ safety patterns & formatting lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -183,6 +201,8 @@ jobs:
     name: ASan+UBSan build & test (Linux GCC Debug)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1

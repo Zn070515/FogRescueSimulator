@@ -19,7 +19,8 @@
 | 格式检查 | `clang-format --dry-run --Werror ...` | |
 | C++ 安全 lint | `uv run python tools/lint_cpp.py` | |
 | Sanitizer（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-sanitize` | |
-| 覆盖率门禁（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-coverage` + `python3 tools/check_coverage.py --build-dir build/linux-gcc-coverage ...` | |
+| 覆盖率门禁（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-coverage` + `python3 tools/check_coverage.py --build-dir build/linux-gcc-coverage --min-lines 80 --min-functions 85 --min-file-lines 70 ...` | |
+| 工具脚本自测 | `python tools/review/test_check_review_rules.py -v` + `python tools/test_check_coverage.py -v` | |
 | 工作流 lint 策略 | `python tools/review/check_review_rules.py --category ci` | |
 | 基线校验 | `uv run python tools/verify_baseline.py` | |
 | 文档门禁 | `uv run python tools/check_docs.py` | |

@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "algorithm_workspace.hpp"
@@ -112,6 +113,60 @@ int main()
         FOGRE_CHECK(!runner.submit(make_frame_with_id(5)).accepted);
     }
 
+    // Latest-wins task runner: cancel_and_wait drops pending, lets in-flight finish,
+    // discard_completed clears undelivered results and stop is idempotent.
+    {
+        auto gate = std::make_shared<TaskGate>();
+        fogrescue::workbench_ui::LatestWinsTaskRunner<std::uint64_t> runner(
+            [gate](Frame const& submitted) -> std::uint64_t {
+                {
+                    std::unique_lock<std::mutex> lock(gate->mutex);
+                    gate->executed.push_back(submitted.frame_id());
+                    gate->started = true;
+                    gate->cv.notify_all();
+                    gate->cv.wait(lock, [&gate] { return gate->release; });
+                }
+                return submitted.frame_id() * 10U;
+            });
+        FOGRE_CHECK(runner.submit(make_frame_with_id(1)).accepted);
+        {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->cv.wait(lock, [&gate] { return gate->started; });
+        }
+        FOGRE_CHECK(runner.submit(make_frame_with_id(2)).accepted);
+        std::thread canceller([&runner] { runner.cancel_and_wait(); });
+        for (int spins = 0; spins < 100000 && runner.status().pending; ++spins) {
+            std::this_thread::yield();
+        }
+        FOGRE_CHECK(!runner.status().pending);
+        FOGRE_CHECK(runner.status().in_flight);
+        {
+            std::lock_guard<std::mutex> lock(gate->mutex);
+            gate->release = true;
+        }
+        gate->cv.notify_all();
+        canceller.join();
+        runner.wait_idle();
+        FOGRE_CHECK(!runner.status().pending);
+        FOGRE_CHECK(!runner.status().in_flight);
+        const auto completed = runner.take_completed();
+        FOGRE_CHECK(completed.size() == 1U);
+        if (completed.size() == 1U) {
+            FOGRE_CHECK(completed[0] == 10U);
+        }
+        FOGRE_CHECK(gate->executed.size() == 1U);
+        if (gate->executed.size() == 1U) {
+            FOGRE_CHECK(gate->executed[0] == 1U);
+        }
+        FOGRE_CHECK(runner.submit(make_frame_with_id(3)).accepted);
+        runner.wait_idle();
+        runner.discard_completed();
+        FOGRE_CHECK(runner.take_completed().empty());
+        runner.stop();
+        runner.stop();
+        FOGRE_CHECK(!runner.submit(make_frame_with_id(4)).accepted);
+    }
+
     // Model workspace: not configured.
     {
         ModelWorkspace workspace(ModelWorkspaceConfig{});
@@ -156,6 +211,67 @@ int main()
         FOGRE_CHECK(workspace.state().error_message.find("--model-profile") != std::string::npos);
         FOGRE_CHECK(!workspace.state().has_profile);
     }
+
+    // Model workspace: missing model path, missing runtime, profile load error
+    // and unsupported ONNX task all produce explicit ERROR states.
+    {
+        ModelWorkspaceConfig config;
+        config.supplied_any_option = true;
+        config.backend = ModelBackend::kOnnx;
+        config.backend_text = "onnx";
+        config.profile_path = "profile.json";
+        ModelWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "error");
+        FOGRE_CHECK(workspace.state().error_message.find("--model-path") != std::string::npos);
+    }
+    {
+        ModelWorkspaceConfig config;
+        config.supplied_any_option = true;
+        config.backend = ModelBackend::kOnnx;
+        config.backend_text = "onnx";
+        config.profile_path = "profile.json";
+        config.model_path = "model.onnx";
+        ModelWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "error");
+        FOGRE_CHECK(workspace.state().error_message.find("missing runtime library for onnx") !=
+                    std::string::npos);
+    }
+    {
+        ModelWorkspaceConfig config;
+        config.supplied_any_option = true;
+        config.backend = ModelBackend::kTflite;
+        config.backend_text = "tflite";
+        config.profile_path = "nonexistent_profile.json";
+        config.model_path = "model.tflite";
+        config.runtime_library_path = "runtime.dll";
+        ModelWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "error");
+        FOGRE_CHECK(workspace.state().error_message.find("profile load error") !=
+                    std::string::npos);
+        FOGRE_CHECK(!workspace.state().has_profile);
+    }
+#ifdef FOGRE_SOURCE_DIR
+    {
+        ModelWorkspaceConfig config;
+        config.supplied_any_option = true;
+        config.backend = ModelBackend::kOnnx;
+        config.backend_text = "onnx";
+        config.profile_path =
+            std::string(FOGRE_SOURCE_DIR) + "/config/models/yolo_grid_detection.example.json";
+        config.model_path = "model.onnx";
+        config.runtime_library_path = "runtime.dll";
+        ModelWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "error");
+        FOGRE_CHECK(workspace.state().has_profile);
+        FOGRE_CHECK(workspace.state().error_message.find(
+                        "ONNX backend supports classification only") != std::string::npos);
+        FOGRE_CHECK(workspace.state().attempt_count == 0);
+        const std::string json = workspace.state_json(true, 1, 1);
+        FOGRE_CHECK(json.find("\"has_profile\": true") != std::string::npos);
+        FOGRE_CHECK(json.find("\"task\": \"detection\"") != std::string::npos);
+        FOGRE_CHECK(json.find("\"id\": \"yolo_grid_5class_example\"") != std::string::npos);
+    }
+#endif
 
     // Algorithm workspace: not configured and missing plugin errors.
     {

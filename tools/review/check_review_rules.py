@@ -959,12 +959,34 @@ def check_ci_test_gates(ctx: ReviewContext) -> list[Finding]:
         ("FOGRE_BUILD_RENDER_POC=ON", "GUI build job enables render demo targets"),
         ("tools/check_coverage.py", "coverage threshold gate"),
         ("--min-lines", "explicit coverage threshold"),
+        ("--min-functions", "explicit function coverage threshold"),
+        ("--min-file-lines", "explicit per-file line coverage threshold"),
+        ("python -m compileall -q tools", "Python tool syntax check"),
+        ("test_check_review_rules.py", "review rule self-tests"),
+        ("test_check_coverage.py", "coverage gate self-tests"),
     ):
         if token not in ci_text:
             findings.append(finding(rule_id, ci_path, f"ci.yml missing {description}: {token}"))
+    logical_commands: list[tuple[int, str]] = []
+    command_buffer = ""
+    command_start = 0
     for line_no, line in enumerate(ci_lines, start=1):
-        if re.search(r"\bctest\s+--preset\b", line):
-            if "--output-on-failure" not in line:
+        stripped = line.rstrip()
+        if not command_buffer:
+            command_start = line_no
+            command_buffer = stripped
+        else:
+            command_buffer += " " + stripped.strip()
+        if stripped.endswith("\\") or stripped.endswith("`"):
+            command_buffer = command_buffer[:-1].rstrip()
+            continue
+        logical_commands.append((command_start, command_buffer))
+        command_buffer = ""
+    if command_buffer:
+        logical_commands.append((command_start, command_buffer))
+    for line_no, command in logical_commands:
+        if re.search(r"\bctest\b", command):
+            if "--output-on-failure" not in command:
                 findings.append(
                     finding(
                         rule_id,
@@ -974,7 +996,7 @@ def check_ci_test_gates(ctx: ReviewContext) -> list[Finding]:
                         line_no,
                     )
                 )
-            if "--no-tests=error" not in line:
+            if "--no-tests=error" not in command:
                 findings.append(
                     finding(
                         rule_id,
@@ -991,12 +1013,96 @@ def check_ci_test_gates(ctx: ReviewContext) -> list[Finding]:
     else:
         for token, description in (
             ("shellcheck", "shellcheck integration for actionlint"),
+            ("-shellcheck=shellcheck", "actionlint shellcheck invocation"),
             ("actionlint@v1.7.7", "pinned actionlint version"),
             ("--category ci", "review workflow policy step"),
+            ("test_check_review_rules.py", "review rule self-test step"),
         ):
             if token not in lint_text:
                 findings.append(
                     finding(rule_id, lint_path, f"workflow-lint.yml missing {description}: {token}")
+                )
+    return findings
+
+
+def check_workflow_least_privilege_hygiene(ctx: ReviewContext) -> list[Finding]:
+    rule_id = "RA-014"
+    findings: list[Finding] = []
+    workflows_dir = ctx.path(".github/workflows")
+    if not workflows_dir.is_dir():
+        return [finding(rule_id, ".github/workflows", "workflows directory missing")]
+    workflows = sorted(
+        path for path in workflows_dir.iterdir() if path.suffix in {".yml", ".yaml"}
+    )
+    for workflow in workflows:
+        relative = workflow.relative_to(ctx.root).as_posix()
+        lines = workflow.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not any(re.match(r"^permissions:\s*\{\s*\}\s*$", line) for line in lines):
+            findings.append(
+                finding(
+                    rule_id,
+                    relative,
+                    "workflow must default-deny top-level permissions with 'permissions: {}'",
+                )
+            )
+        for line_no, line in enumerate(lines, start=1):
+            if re.match(r"^\s*continue-on-error:\s*true\s*$", line):
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        "continue-on-error: true is forbidden in CI gates",
+                        ctx,
+                        line_no,
+                    )
+                )
+        jobs_lines: list[tuple[str, int, list[str]]] = []
+        in_jobs = False
+        current_name = ""
+        current_start = 0
+        current_lines: list[str] = []
+        for idx, line in enumerate(lines, start=1):
+            if re.match(r"^jobs\s*:\s*$", line):
+                in_jobs = True
+                continue
+            if not in_jobs:
+                continue
+            if re.match(r"^\S", line):
+                if current_name:
+                    jobs_lines.append((current_name, current_start, current_lines))
+                    current_name = ""
+                    current_lines = []
+                in_jobs = False
+                continue
+            job_match = re.match(r"^  ([A-Za-z0-9_-]+)\s*:\s*$", line)
+            if job_match:
+                if current_name:
+                    jobs_lines.append((current_name, current_start, current_lines))
+                current_name = job_match.group(1)
+                current_start = idx
+                current_lines = []
+            elif current_name:
+                current_lines.append(line)
+        if current_name:
+            jobs_lines.append((current_name, current_start, current_lines))
+        for job_name, start_line, job_lines in jobs_lines:
+            has_permissions = False
+            for index, job_line in enumerate(job_lines):
+                if not re.match(r"^    permissions:\s*$", job_line):
+                    continue
+                following = job_lines[index + 1] if index + 1 < len(job_lines) else ""
+                if re.match(r"^      [a-z-]+:\s*(read|write|none)\s*$", following):
+                    has_permissions = True
+                    break
+            if not has_permissions:
+                findings.append(
+                    finding(
+                        rule_id,
+                        relative,
+                        f"job '{job_name}' must declare explicit least-privilege permissions",
+                        ctx,
+                        start_line,
+                    )
                 )
     return findings
 
@@ -1023,6 +1129,16 @@ def check_invariant_tests_present(ctx: ReviewContext) -> list[Finding]:
          "dynamic entity runtime state test"),
         ("tests/test_sensors.cpp", "Runtime attaches sensor readings to ObservationBundle",
          "sensor observation bundle wiring test"),
+        ("tests/test_localization.cpp",
+         "measurement at t uses the true pose from t - latency",
+         "localization historical-pose latency test"),
+        ("tests/test_localization.cpp",
+         "Runtime attaches delayed measurement to ObservationBundle without touching truth pose",
+         "localization observation isolation test"),
+        ("tests/test_workbench_logic.cpp", "one in-flight job is preserved",
+         "latest-wins async workspace worker test"),
+        ("tests/test_workbench_logic.cpp", "cancel_and_wait drops pending",
+         "async workspace cancellation test"),
         ("tests/test_runtime_async.cpp", "Results completing while paused remain isolated until resume",
          "async pause isolation test"),
         ("tests/test_mission.cpp", "Retained event history is bounded", "bounded mission history test"),
@@ -1076,6 +1192,7 @@ def check_review_architecture_docs(ctx: ReviewContext) -> list[Finding]:
             "RA-011",
             "RA-012",
             "RA-013",
+            "RA-014",
         ):
             if rule not in doc:
                 findings.append(finding(rule_id, doc_path, f"documentation missing rule: {rule}"))
@@ -1241,6 +1358,17 @@ RULES: list[ReviewRule] = [
         "run actionlint with shellcheck.",
         "Keep the required CI jobs/flags and workflow-lint steps in place.",
         check_ci_test_gates,
+    ),
+    ReviewRule(
+        "RA-014",
+        "ci",
+        "error",
+        "Workflow least-privilege permissions and gate hygiene",
+        "Workflows must default-deny top-level permissions, declare explicit job permissions, "
+        "and never set continue-on-error: true on CI gates.",
+        "Use permissions: {} at workflow level, explicit read-only job permissions, and remove "
+        "continue-on-error from gate steps.",
+        check_workflow_least_privilege_hygiene,
     ),
 ]
 

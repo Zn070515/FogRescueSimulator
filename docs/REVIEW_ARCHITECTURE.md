@@ -19,7 +19,7 @@
 | `control` | NaN/Inf/非法指令拒绝、乱序旧指令丢弃、转向噪声按语义分单位 | RA-004 |
 | `numeric` | SimClock/任务超时溢出；量化先浮点限幅再取整；模型非有限输出拒绝 | RA-005、RA-007 |
 | `isolation` | 正式算法/C ABI 边界只接收合规观测，不访问场景/世界真值/运行时快照/历史 | RA-008 |
-| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板、workflow 安全加固与 CI 测试/覆盖率门禁 | RA-009、RA-011、RA-012、RA-013 |
+| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板、workflow 安全加固、CI 测试/覆盖率门禁与最小权限卫生 | RA-009、RA-011、RA-012、RA-013、RA-014 |
 
 ## 2. 自动规则清单
 
@@ -39,7 +39,8 @@
 | RA-010 | causality | 审阅修复对应的关键不变量测试锚点仍存在（因果边界、NaN 指令、有界历史、任务集成、跨会话回放、相机位姿、并发热重载、双世界交互、转向噪声、量化非有限输出等） |
 | RA-011 | ci | `docs/REVIEW_ARCHITECTURE.md`、PR 模板门禁命令、`.github/ISSUE_TEMPLATE/review_finding.md` 与文档索引保持完整 |
 | RA-012 | ci | Workflow 安全加固：`actions/checkout` 必须 `persist-credentials: false`；禁止 `permissions: write-all` 与非 `security-events` 的 `write` 权限；runner 固定 `ubuntu-24.04`；禁止在 `run:` 块中直接插值未受信任表达式（`github.event.*` / `github.head_ref` / `github.ref_name` / `inputs.*`），应通过 `env` 传递 |
-| RA-013 | ci | CI 测试/覆盖率门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、Sanitizer、gcov coverage 阈值与 Windows Renderer/GUI Release 构建任务（启用 `FOGRE_BUILD_WORKBENCH_GUI=ON` / `FOGRE_BUILD_RENDER_POC=ON`）；所有 `ctest` 必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck 与固定版本 actionlint 并运行 `--category ci` 审阅策略 |
+| RA-013 | ci | CI 测试/覆盖率门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、Sanitizer、gcov coverage 阈值（`--min-lines`/`--min-functions`/`--min-file-lines`）与 Windows Renderer/GUI Release 构建任务（启用 `FOGRE_BUILD_WORKBENCH_GUI=ON` / `FOGRE_BUILD_RENDER_POC=ON`），并运行 Python 语法检查、规则自测与覆盖率门禁自测；所有 `ctest`（含 `--test-dir` 与续行命令）必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck、actionlint `-shellcheck=shellcheck`、固定版本 actionlint、运行 `--category ci` 与规则自测 |
+| RA-014 | ci | Workflow 最小权限与门禁卫生：顶层必须 `permissions: {}` 默认拒绝；每个 job 必须显式声明最小权限（如 `contents: read`，CodeQL 仅允许 `security-events: write`）；禁止 `continue-on-error: true` |
 
 ## 3. 使用方式与 CI 接入
 
@@ -56,8 +57,8 @@ python tools/review/check_review_rules.py --json
 python tools/review/test_check_review_rules.py -v
 ```
 
-- `.github/workflows/ci.yml` 的 `baseline` job 在文档门禁后运行全部规则；
-- `.github/workflows/workflow-lint.yml` 在 actionlint 前运行 `--category ci`，把 workflow 策略检查纳入 workflow lint；
+- `.github/workflows/ci.yml` 的 `baseline` job 在文档门禁后运行全部规则与规则自测；
+- `.github/workflows/workflow-lint.yml` 在 actionlint 前运行 `--category ci` 与规则自测，把 workflow 策略检查纳入 workflow lint；
 - 本地与 PR 模板要求记录该门禁命令的执行结果。
 
 ## 4. 声明豁免（受控但不僵化）
@@ -74,9 +75,10 @@ python tools/review/test_check_review_rules.py -v
 
 ## 4.1 CI 测试与覆盖率门禁
 
-- `CMakePresets.json` 提供 `linux-gcc-coverage`（`--coverage`）preset；CI `coverage` job 运行全部 CTest 后执行 `tools/check_coverage.py`，按 `src/` 行覆盖率阈值门禁（默认 80%；公开 CI 排除依赖外部运行库的 `onnx_model`/`litert_model`/`onnx_model_algorithm`/`tflite_model_algorithm` 文件并在日志中列出排除项）。
-- CTest 测试统一带超时（默认 60s，模型/动态插件测试 120s）与标签；CI 所有 `ctest` 必须使用 `--output-on-failure --no-tests=error`，防止测试失败被截断或空测试集静默通过。
-- `build-linux-release` job 额外验证 Release/NDEBUG 配置；`workflow-lint.yml` 使用 `shellcheck` 与固定版本 `actionlint`。
+- `CMakePresets.json` 提供 `linux-gcc-coverage`（`--coverage`）preset；CI `coverage` job 运行全部 CTest 后执行 `tools/check_coverage.py`，按 `src/` 行覆盖率 ≥80%、函数覆盖率 ≥85%、单文件行覆盖率 ≥70% 三重门禁（公开 CI 排除依赖外部运行库的 `onnx_model`/`litert_model`/`onnx_model_algorithm`/`tflite_model_algorithm` 与 `src/workbench_ui/model_workspace.cpp` 并在日志中列出排除项）；gcov 调用/解析失败默认直接判失败。
+- `test_workbench_logic` 不再依赖 raylib/OpenGL 开关，在 Windows 与 Linux 默认 CI/Sanitizer/Coverage 中均构建运行，从而覆盖 `latest_wins_task_runner.hpp`、`algorithm_workspace.cpp` 等异步工作区代码；其配置/取消/错误分支测试纳入必跑 CTest。
+- CTest 测试统一带超时（默认 60s，模型/动态插件测试 120s）与标签；CI 所有 `ctest`（含 `--test-dir` 与续行命令）必须使用 `--output-on-failure --no-tests=error`，防止测试失败被截断或空测试集静默通过。
+- `build-linux-release` job 额外验证 Release/NDEBUG 配置；`workflow-lint.yml` 使用 `shellcheck`、固定版本 `actionlint` 与 `-shellcheck=shellcheck`，并运行规则自测；三个 workflow 采用顶层 `permissions: {}` + 每个 job 显式最小权限。
 
 ## 5. 新增规则流程
 

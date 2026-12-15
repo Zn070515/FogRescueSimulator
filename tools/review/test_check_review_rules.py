@@ -16,6 +16,7 @@ from check_review_rules import (
     check_ci_workflow_policy,
     check_model_numeric_safety,
     check_scene_world_membership,
+    check_workflow_least_privilege_hygiene,
     check_workflow_security_hardening,
 )
 
@@ -171,7 +172,9 @@ class ReviewRuleTests(unittest.TestCase):
                 ".github/workflows/ci.yml",
                 "name: CI\non:\n  push:\npermissions:\n  contents: read\n"
                 "jobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
-                "    steps:\n      - run: ctest --preset linux-gcc-debug\n",
+                "    steps:\n      - run: ctest --preset linux-gcc-debug\n"
+                "      - run: |\n          ctest --test-dir build/gui-release -E foo \\\n"
+                "            --output-on-failure\n",
             )
             findings = check_ci_test_gates(ReviewContext(root))
             messages = " | ".join(item.message for item in findings)
@@ -179,9 +182,42 @@ class ReviewRuleTests(unittest.TestCase):
             self.assertIn("Release", messages)
             self.assertIn("sanitizer", messages)
             self.assertIn("coverage", messages)
+            self.assertIn("--min-functions", messages)
+            self.assertIn("--min-file-lines", messages)
             self.assertIn("--output-on-failure", messages)
             self.assertIn("--no-tests=error", messages)
             self.assertIn("workflow-lint.yml missing", messages)
+            self.assertIn("review rule self-tests", messages)
+            self.assertIn("coverage gate self-tests", messages)
+
+    def test_workflow_least_privilege_rule_flags_broad_permissions_and_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/bad.yml",
+                "name: Bad\non:\n  push:\npermissions:\n  contents: read\n"
+                "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+                "    steps:\n      - run: echo ok\n        continue-on-error: true\n",
+            )
+            findings = check_workflow_least_privilege_hygiene(ReviewContext(root))
+            messages = " | ".join(item.message for item in findings)
+            self.assertIn("default-deny top-level permissions", messages)
+            self.assertIn("explicit least-privilege permissions", messages)
+            self.assertIn("continue-on-error: true is forbidden", messages)
+
+    def test_workflow_least_privilege_rule_accepts_hardened_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/good.yml",
+                "name: Good\non:\n  push:\npermissions: {}\n"
+                "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+                "    permissions:\n      contents: read\n"
+                "    steps:\n      - run: echo ok\n",
+            )
+            self.assertEqual(check_workflow_least_privilege_hygiene(ReviewContext(root)), [])
 
     def test_allow_annotation_requires_rule_and_non_empty_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
