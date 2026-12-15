@@ -94,7 +94,8 @@ void validate_config(WorkbenchSessionConfig const& config)
     if (config.frame_store_stride == 0U) {
         throw std::invalid_argument("frame store stride must be positive");
     }
-    if (config.frame_store_compression != core::FrameStoreCompression::kAutoFrsq &&
+    if (config.frame_store_compression != core::FrameStoreCompression::kAutoFrsqInter &&
+        config.frame_store_compression != core::FrameStoreCompression::kAutoFrsq &&
         config.frame_store_compression != core::FrameStoreCompression::kRawOnly) {
         throw std::invalid_argument("unsupported frame store compression mode");
     }
@@ -297,6 +298,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.frame_store.max_bytes = config_.frame_store_budget_bytes;
     workbench_config.frame_store.overflow = config_.frame_store_overflow;
     workbench_config.frame_store.compression = config_.frame_store_compression;
+    workbench_config.frame_store.max_inter_frames = config_.frame_store_max_inter_frames;
     workbench_config.frame_store.frame_stride = config_.frame_store_stride;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
@@ -818,6 +820,12 @@ auto WorkbenchSession::export_state_json() const -> std::string
     root["paused"] = t.paused;
     root["healthy"] = t.healthy;
     const core::FrameStoreStats frame_store = controller_->frame_store_stats();
+    const char* compression_name = "auto_frsq_inter";
+    if (config_.frame_store_compression == core::FrameStoreCompression::kRawOnly) {
+        compression_name = "raw";
+    } else if (config_.frame_store_compression == core::FrameStoreCompression::kAutoFrsq) {
+        compression_name = "auto_frsq";
+    }
     root["frame_store"] = {
         {"enabled", frame_store.enabled},
         {"healthy", frame_store.healthy},
@@ -832,6 +840,9 @@ auto WorkbenchSession::export_state_json() const -> std::string
         {"frames_dropped_io", frame_store.frames_dropped_io},
         {"frames_evicted", frame_store.frames_evicted},
         {"frames_compressed", frame_store.frames_compressed},
+        {"frames_inter", frame_store.frames_inter},
+        {"compression", compression_name},
+        {"max_inter_frames", config_.frame_store_max_inter_frames},
         {"payload_bytes_written", frame_store.payload_bytes_written},
         {"stored_payload_bytes_written", frame_store.stored_payload_bytes_written},
         {"frame_stride", config_.frame_store_stride},

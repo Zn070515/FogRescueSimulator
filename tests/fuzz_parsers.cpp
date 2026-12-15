@@ -23,7 +23,7 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
     if (data == nullptr || size == 0U) {
         return;
     }
-    const std::uint8_t mode = static_cast<std::uint8_t>(data[0] % 6U);
+    const std::uint8_t mode = static_cast<std::uint8_t>(data[0] % 7U);
     const std::string_view text(reinterpret_cast<char const*>(data + 1U), size - 1U);
     try {
         switch (mode) {
@@ -54,7 +54,7 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
                 (void)fogrescue::core::base64_decode(text);
                 break;
             }
-            default: {
+            case 5U: {
                 if (size < 4U) {
                     break;
                 }
@@ -79,6 +79,42 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
                             *encoded, raw_bytes, width, height, format);
                         if (decoded.size() != raw_bytes) {
                             throw std::runtime_error("FRSQ roundtrip size mismatch");
+                        }
+                    }
+                }
+                break;
+            }
+            default: {
+                if (size < 4U) {
+                    break;
+                }
+                const std::uint8_t format_code = static_cast<std::uint8_t>(data[1] % 3U);
+                const fogrescue::core::PixelFormat format =
+                    format_code == 0U   ? fogrescue::core::PixelFormat::kRgb8
+                    : format_code == 1U ? fogrescue::core::PixelFormat::kBgr8
+                                        : fogrescue::core::PixelFormat::kGray8;
+                const int width = 1 + static_cast<int>(data[2] % 16U);
+                const int height = 1 + static_cast<int>(data[3] % 16U);
+                const std::size_t channels =
+                    format == fogrescue::core::PixelFormat::kGray8 ? 1U : 3U;
+                const std::size_t raw_bytes =
+                    static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * channels;
+                const std::span<const std::uint8_t> payload(data + 4U, size - 4U);
+                if (payload.size() < raw_bytes) {
+                    break;
+                }
+                const std::span<const std::uint8_t> reference = payload.first(raw_bytes);
+                const std::span<const std::uint8_t> rest = payload.subspan(raw_bytes);
+                (void)fogrescue::core::frsq_decompress_inter(rest, reference, raw_bytes, width,
+                                                             height, format);
+                if (rest.size() >= raw_bytes) {
+                    const auto encoded = fogrescue::core::frsq_compress_inter(
+                        rest.first(raw_bytes), reference, width, height, format);
+                    if (encoded.has_value()) {
+                        const auto decoded = fogrescue::core::frsq_decompress_inter(
+                            *encoded, reference, raw_bytes, width, height, format);
+                        if (decoded.size() != raw_bytes) {
+                            throw std::runtime_error("FRSQ inter roundtrip size mismatch");
                         }
                     }
                 }
@@ -144,6 +180,22 @@ int main()
         }(),
         [] {
             std::vector<std::uint8_t> bytes{5U, 2U, 4U, 1U, 0xFEU, 0x33U, 0xC1U, 0x80U, 0xFFU};
+            return bytes;
+        }(),
+        [] {
+            // mode 6 (inter frame): 4x1 RGB reference + single skip block command.
+            std::vector<std::uint8_t> bytes{6U, 0U, 3U, 0U};
+            for (std::size_t i = 0; i < 12U; ++i) {
+                bytes.push_back(static_cast<std::uint8_t>(i));
+            }
+            bytes.push_back(0x00U);
+            return bytes;
+        }(),
+        [] {
+            // mode 6 truncated inter stream with out-of-range block command.
+            std::vector<std::uint8_t> bytes{6U, 2U, 1U, 0U};
+            bytes.insert(bytes.end(), 6U, 0x44U);
+            bytes.push_back(0x84U);
             return bytes;
         }(),
     };

@@ -12,7 +12,9 @@
 
 using fogrescue::core::FrameCodecError;
 using fogrescue::core::frsq_compress;
+using fogrescue::core::frsq_compress_inter;
 using fogrescue::core::frsq_decompress;
+using fogrescue::core::frsq_decompress_inter;
 using fogrescue::core::PixelFormat;
 
 namespace {
@@ -327,6 +329,256 @@ int main()
             huge.insert(huge.begin(), 0xFEU);
             huge.insert(huge.begin() + 1, 0xFFU);
             exercise(huge);
+        }
+    }
+
+    // Inter-frame prediction: identical frames collapse to a skip command.
+    {
+        const std::vector<std::uint8_t> frame = [] {
+            std::vector<std::uint8_t> bytes(64U * 48U * 3U);
+            for (int y = 0; y < 48; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    const std::size_t i = static_cast<std::size_t>((y * 64 + x) * 3);
+                    bytes[i] = static_cast<std::uint8_t>(20 + x);
+                    bytes[i + 1U] = static_cast<std::uint8_t>(30 + y);
+                    bytes[i + 2U] = static_cast<std::uint8_t>(40 + (x + y) / 2);
+                }
+            }
+            return bytes;
+        }();
+        const auto inter = frsq_compress_inter(frame, frame, 64, 48, PixelFormat::kRgb8);
+        FOGRE_CHECK(inter.has_value());
+        if (inter.has_value()) {
+            FOGRE_CHECK(inter->size() <= 4U);
+            FOGRE_CHECK(frsq_decompress_inter(*inter, frame, frame.size(), 64, 48,
+                                              PixelFormat::kRgb8) == frame);
+        }
+        const std::vector<std::uint8_t> black_rgb = make_flat(1, 1, PixelFormat::kRgb8, 0, 0, 0);
+        const auto tiny = frsq_compress_inter(black_rgb, black_rgb, 1, 1, PixelFormat::kRgb8);
+        FOGRE_CHECK(tiny.has_value());
+        if (tiny.has_value()) {
+            FOGRE_CHECK(frsq_decompress_inter(*tiny, black_rgb, black_rgb.size(), 1, 1,
+                                              PixelFormat::kRgb8) == black_rgb);
+        }
+        const std::vector<std::uint8_t> tiny_gray = make_flat(1, 1, PixelFormat::kGray8, 9, 0, 0);
+        const auto tiny_gray_encoded =
+            frsq_compress_inter(tiny_gray, tiny_gray, 1, 1, PixelFormat::kGray8);
+        FOGRE_CHECK(!tiny_gray_encoded.has_value());
+    }
+
+    // Motion compensation + residual coding across RGB8/BGR8/GRAY8, partial blocks,
+    // shifted regions, small diffs/luma/index hits/raw pixels and an intra fallback.
+    {
+        auto roundtrip_inter = [](std::vector<std::uint8_t> const& raw,
+                                  std::vector<std::uint8_t> const& reference, int width, int height,
+                                  PixelFormat format) -> std::optional<std::size_t> {
+            const auto encoded = frsq_compress_inter(raw, reference, width, height, format);
+            if (encoded.has_value()) {
+                FOGRE_CHECK(encoded->size() < raw.size());
+                const auto decoded =
+                    frsq_decompress_inter(*encoded, reference, raw.size(), width, height, format);
+                FOGRE_CHECK(decoded == raw);
+                const auto again = frsq_compress_inter(raw, reference, width, height, format);
+                FOGRE_CHECK(again.has_value() && *again == *encoded);
+                return encoded->size();
+            }
+            return std::nullopt;
+        };
+
+        for (PixelFormat format : {PixelFormat::kRgb8, PixelFormat::kBgr8, PixelFormat::kGray8}) {
+            constexpr int width = 39;
+            constexpr int height = 35;
+            const std::size_t channels = channels_of(format);
+            std::vector<std::uint8_t> reference(static_cast<std::size_t>(width * height) *
+                                                channels);
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const std::size_t i = static_cast<std::size_t>((y * width + x) * channels);
+                    if (channels == 1U) {
+                        reference[i] = static_cast<std::uint8_t>((x * 3 + y * 5) & 0xFF);
+                    } else {
+                        reference[i] = static_cast<std::uint8_t>((x * 4 + y) & 0xFF);
+                        reference[i + 1U] = static_cast<std::uint8_t>((y * 3 + 10) & 0xFF);
+                        reference[i + 2U] = static_cast<std::uint8_t>(((x + y) * 2) & 0xFF);
+                    }
+                }
+            }
+            std::vector<std::uint8_t> current = reference;
+            // Small DIFF changes (near collision/edges).
+            for (int x = 4; x < 20; ++x) {
+                const std::size_t i = static_cast<std::size_t>(((6 * width + x) * channels));
+                for (std::size_t c = 0; c < channels; ++c) {
+                    current[i + c] = static_cast<std::uint8_t>(current[i + c] + 1U);
+                }
+            }
+            // Small LUMA/diff changes and wrap-around transitions.
+            for (int x = 1; x < 14; ++x) {
+                const std::size_t i = static_cast<std::size_t>(((18 * width + x) * channels));
+                if (channels == 1U) {
+                    current[i] = static_cast<std::uint8_t>(current[i] - 5U);
+                } else {
+                    current[i] = static_cast<std::uint8_t>(current[i] - 3U);
+                    current[i + 1U] = static_cast<std::uint8_t>(current[i + 1U] + 1U);
+                    current[i + 2U] = static_cast<std::uint8_t>(current[i + 2U] + 2U);
+                }
+            }
+            // Shifted patch (motion vector with exact copy).
+            for (int y = 20; y < 30; ++y) {
+                for (int x = 20; x < 30; ++x) {
+                    const std::size_t dst = static_cast<std::size_t>((y * width + x) * channels);
+                    const std::size_t src =
+                        static_cast<std::size_t>((((y - 3) * width) + (x + 4)) * channels);
+                    for (std::size_t c = 0; c < channels; ++c) {
+                        current[dst + c] = reference[src + c];
+                    }
+                }
+            }
+            // High-entropy changed block forcing residual/intra raw paths; repeated
+            // colors exercise the 64-entry running index.
+            std::uint32_t state = 0x51A7U;
+            for (int y = 0; y < 12; ++y) {
+                for (int x = 26; x < width; ++x) {
+                    const std::size_t i = static_cast<std::size_t>((y * width + x) * channels);
+                    if ((x + y) % 3 == 0) {
+                        for (std::size_t c = 0; c < channels; ++c) {
+                            current[i + c] = 0x5AU;
+                        }
+                    } else {
+                        for (std::size_t c = 0; c < channels; ++c) {
+                            state = state * 1664525U + 1013904223U;
+                            current[i + c] = static_cast<std::uint8_t>((state >> 16U) & 0xFFU);
+                        }
+                    }
+                }
+            }
+            const auto size = roundtrip_inter(current, reference, width, height, format);
+            FOGRE_CHECK(size.has_value());
+            const auto intra = frsq_compress(current, width, height, format);
+            if (size.has_value() && intra.has_value()) {
+                FOGRE_CHECK(*size < intra->size());
+            }
+        }
+    }
+
+    // Inter codec never expands high-entropy unrelated frames and rejects bad args.
+    {
+        std::uint32_t state = 0xBADF00DU;
+        auto next = [&state] {
+            state = state * 1664525U + 1013904223U;
+            return static_cast<std::uint8_t>((state >> 16U) & 0xFFU);
+        };
+        std::vector<std::uint8_t> reference(32U * 32U * 3U);
+        std::vector<std::uint8_t> current(32U * 32U * 3U);
+        for (auto& byte : reference) {
+            byte = next();
+        }
+        for (auto& byte : current) {
+            byte = next();
+        }
+        const auto result = frsq_compress_inter(current, reference, 32, 32, PixelFormat::kRgb8);
+        FOGRE_CHECK(!result.has_value() || result->size() < current.size());
+        if (result.has_value()) {
+            FOGRE_CHECK(frsq_decompress_inter(*result, reference, current.size(), 32, 32,
+                                              PixelFormat::kRgb8) == current);
+        }
+        const std::vector<std::uint8_t> small(12U, 0U);
+        FOGRE_CHECK(throws_invalid_argument(
+            [&] { (void)frsq_compress_inter(current, reference, 2, 2, PixelFormat::kRgb8); }));
+        FOGRE_CHECK(throws_invalid_argument(
+            [&] { (void)frsq_compress_inter(small, reference, 2, 2, PixelFormat::kRgb8); }));
+        FOGRE_CHECK(throws_invalid_argument(
+            [&] { (void)frsq_compress_inter(current, small, 32, 32, PixelFormat::kRgb8); }));
+        FOGRE_CHECK(throws_invalid_argument(
+            [&] { (void)frsq_decompress_inter({}, reference, 31U, 32, 32, PixelFormat::kRgb8); }));
+        FOGRE_CHECK(throws_invalid_argument([&] {
+            (void)frsq_decompress_inter({}, small, 32U * 32U * 3U, 32, 32, PixelFormat::kRgb8);
+        }));
+    }
+
+    // Malformed inter streams: truncation, invalid commands, runs/MVs out of range,
+    // reserved opcodes, gray reserved LUMA and trailing bytes.
+    {
+        const std::vector<std::uint8_t> reference =
+            make_flat(16, 16, PixelFormat::kRgb8, 10, 20, 30);
+        const std::size_t raw_bytes = reference.size();
+        auto decode_ref = [&](std::vector<std::uint8_t> const& encoded) {
+            (void)frsq_decompress_inter(encoded, reference, raw_bytes, 16, 16, PixelFormat::kRgb8);
+        };
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x84U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x7FU}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U, 0x3FU}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U, 0xFFU}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U, 0x3EU, 0x2CU, 0x01U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U, 0x3EU, 0x00U, 0x00U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x82U, 0xFFU, 0x00U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x81U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x83U, 1U, 2U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x00U, 0x00U}); }));
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x80U, 0xFEU, 1U, 2U}); }));
+        // Valid single-block skip stream plus trailing byte.
+        const auto valid = frsq_decompress_inter(std::vector<std::uint8_t>{0x00U}, reference,
+                                                 raw_bytes, 16, 16, PixelFormat::kRgb8);
+        FOGRE_CHECK(valid == reference);
+        FOGRE_CHECK(throws_codec_error([&] { decode_ref({0x00U, 0x00U}); }));
+
+        const std::vector<std::uint8_t> gray_ref =
+            make_flat(16, 16, PixelFormat::kGray8, 0x22U, 0, 0);
+        FOGRE_CHECK(throws_codec_error([&] {
+            const std::vector<std::uint8_t> bad{0x80U, 0xC0U};
+            (void)frsq_decompress_inter(bad, gray_ref, gray_ref.size(), 16, 16,
+                                        PixelFormat::kGray8);
+        }));
+        FOGRE_CHECK(throws_codec_error([&] {
+            const std::vector<std::uint8_t> bad{0x80U, 0xFEU};
+            (void)frsq_decompress_inter(bad, gray_ref, gray_ref.size(), 16, 16,
+                                        PixelFormat::kGray8);
+        }));
+        // Gray valid skip frame.
+        const std::vector<std::uint8_t> gray_skip{0x00U};
+        const auto gray_ok = frsq_decompress_inter(gray_skip, gray_ref, gray_ref.size(), 16, 16,
+                                                   PixelFormat::kGray8);
+        FOGRE_CHECK(gray_ok == gray_ref);
+    }
+
+    // Inter mutation robustness on a non-trivial stream.
+    {
+        constexpr int width = 31;
+        constexpr int height = 22;
+        std::vector<std::uint8_t> reference(static_cast<std::size_t>(width * height * 3));
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+            reference[i] = static_cast<std::uint8_t>((i * 7U) & 0xFFU);
+        }
+        std::vector<std::uint8_t> current = reference;
+        for (int y = 3; y < 15; ++y) {
+            for (int x = 4; x < 20; ++x) {
+                const std::size_t i = static_cast<std::size_t>((y * width + x) * 3);
+                current[i] = static_cast<std::uint8_t>(current[i] + 7U);
+                current[i + 1U] = static_cast<std::uint8_t>(current[i + 1U] ^ 0x55U);
+            }
+        }
+        const auto encoded =
+            frsq_compress_inter(current, reference, width, height, PixelFormat::kRgb8);
+        FOGRE_CHECK(encoded.has_value());
+        if (encoded.has_value()) {
+            auto exercise = [&](std::vector<std::uint8_t> const& data) {
+                try {
+                    const auto decoded = frsq_decompress_inter(data, reference, current.size(),
+                                                               width, height, PixelFormat::kRgb8);
+                    FOGRE_CHECK(decoded.size() == current.size());
+                } catch (FrameCodecError const&) {
+                }
+            };
+            for (std::size_t cut = 0; cut < encoded->size(); ++cut) {
+                exercise(std::vector<std::uint8_t>(
+                    encoded->begin(), encoded->begin() + static_cast<std::ptrdiff_t>(cut)));
+            }
+            for (std::size_t i = 0; i < encoded->size(); ++i) {
+                std::vector<std::uint8_t> mutated = *encoded;
+                mutated[i] ^= 0xA5U;
+                exercise(mutated);
+            }
         }
     }
 

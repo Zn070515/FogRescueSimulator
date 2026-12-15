@@ -178,8 +178,8 @@ def main() -> int:
         frame_store = state.get("frame_store") or {}
         check(frame_store.get("enabled") is True, "frame store enabled in state")
         check(frame_store.get("healthy") is True, "frame store healthy in state")
-        check(frame_store.get("format") == "FGFS" and frame_store.get("format_version") == 2,
-              "frame store format is FGFS v2")
+        check(frame_store.get("format") == "FGFS" and frame_store.get("format_version") == 3,
+              "frame store format is FGFS v3")
         check(frame_store.get("file") == "experiment.frames.bin",
               "frame store sidecar file name recorded")
         check(int(frame_store.get("frames_stored", 0)) >= 1,
@@ -191,6 +191,11 @@ def main() -> int:
         check(int(frame_store.get("frames_compressed", 0)) <=
               int(frame_store.get("frames_stored", 0)),
               "frame store compressed frame count bounded by stored frames")
+        check(int(frame_store.get("frames_inter", 0)) <=
+              int(frame_store.get("frames_compressed", 0)),
+              "frame store inter-frame count bounded by compressed frames")
+        check(frame_store.get("compression") in ("auto_frsq_inter", "auto_frsq", "raw"),
+              "frame store compression mode recorded in state")
         check(int(frame_store.get("stored_payload_bytes_written", 0)) <=
               int(frame_store.get("payload_bytes_written", 0)),
               "frame store stored payload bytes <= raw payload bytes")
@@ -205,10 +210,12 @@ def main() -> int:
                 "frame_store") or {}
             check(metadata_frame_store.get("enabled") is True and
                   metadata_frame_store.get("format") == "FGFS" and
-                  metadata_frame_store.get("format_version") == 2 and
-                  metadata_frame_store.get("compression") in ("auto_frsq", "raw") and
+                  metadata_frame_store.get("format_version") == 3 and
+                  metadata_frame_store.get("compression") in
+                  ("auto_frsq_inter", "auto_frsq", "raw") and
+                  int(metadata_frame_store.get("max_inter_frames", -1)) >= 0 and
                   metadata_frame_store.get("file") == "experiment.frames.bin",
-                  "experiment manifest records FGFS v2 frame store identity")
+                  "experiment manifest records FGFS v3 frame store identity")
             observations = [
                 event for event in manifest.get("events", [])
                 if event.get("kind") == "observation"

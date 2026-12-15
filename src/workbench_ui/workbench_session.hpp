@@ -117,7 +117,9 @@ struct WorkbenchSessionConfig
     bool frame_store_enabled = false;
     std::uint64_t frame_store_budget_bytes = 256ULL * 1024ULL * 1024ULL;
     core::FrameStoreOverflow frame_store_overflow = core::FrameStoreOverflow::kDropOldest;
-    core::FrameStoreCompression frame_store_compression = core::FrameStoreCompression::kAutoFrsq;
+    core::FrameStoreCompression frame_store_compression =
+        core::FrameStoreCompression::kAutoFrsqInter;
+    std::uint32_t frame_store_max_inter_frames = 30U;
     std::uint32_t frame_store_stride = 1U;
 };
 

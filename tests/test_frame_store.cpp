@@ -41,6 +41,45 @@ auto make_frame(std::uint64_t frame_id, std::uint64_t generation, int width, int
                  ObservationSource::kScreenCapture, width, height, format, std::move(pixels));
 }
 
+// 64x48 RGB frame with a static fine checkerboard top half and static gradient
+// bottom half; `variant` moves a small colored box in the lower half so temporal
+// prediction has both skipped blocks and a compact motion-compensated residual.
+auto make_inter_frame(std::uint64_t frame_id, std::uint64_t generation, int variant) -> Frame
+{
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 48;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kWidth * kHeight * 3));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const std::size_t i = static_cast<std::size_t>((y * kWidth + x) * 3);
+            if (y < 24) {
+                const bool bit = ((x + y) & 1) != 0;
+                pixels[i] = bit ? 250U : 20U;
+                pixels[i + 1U] = 20U;
+                pixels[i + 2U] = bit ? 20U : 250U;
+            } else {
+                pixels[i] = static_cast<std::uint8_t>((x * 3 + y) & 0xFF);
+                pixels[i + 1U] = static_cast<std::uint8_t>((y * 3 + 10) & 0xFF);
+                pixels[i + 2U] = static_cast<std::uint8_t>(((x + y) * 2) & 0xFF);
+            }
+        }
+    }
+    const int box_x = 8 + (variant % 8) * 4;
+    const int box_y = 28 + (variant % 3) * 2;
+    for (int y = box_y; y < box_y + 8 && y < kHeight; ++y) {
+        for (int x = box_x; x < box_x + 8 && x < kWidth; ++x) {
+            const std::size_t i = static_cast<std::size_t>((y * kWidth + x) * 3);
+            pixels[i] = static_cast<std::uint8_t>(230U - static_cast<unsigned>(variant % 5) * 9U);
+            pixels[i + 1U] = static_cast<std::uint8_t>((variant * 37 + x) & 0xFF);
+            pixels[i + 2U] = static_cast<std::uint8_t>((variant * 53 + y) & 0xFF);
+        }
+    }
+    return Frame(1, frame_id, generation, static_cast<fogrescue::core::TimeNs>(frame_id) * 1000,
+                 static_cast<fogrescue::core::TimeNs>(frame_id) * 1000 + 50,
+                 ObservationSource::kScreenCapture, kWidth, kHeight, PixelFormat::kRgb8,
+                 std::move(pixels));
+}
+
 template <typename Fn>
 bool throws_frame_store_error(Fn&& fn)
 {
@@ -570,6 +609,188 @@ int main()
             FOGRE_CHECK(
                 reader.read_payload(*legacy2) ==
                 std::vector<std::uint8_t>(frame2.data(), frame2.data() + frame2.byte_size()));
+        }
+        // Legacy v2 files (112-byte records, raw/FRSQ only) remain readable.
+        const auto legacy_v2_path = temp_dir / "legacy_v2.frames.bin";
+        {
+            auto v2_bytes = v2;
+            v2_bytes[4] = 2U;
+            v2_bytes[5] = 0U;
+            v2_bytes[6] = 0U;
+            v2_bytes[7] = 0U;
+            std::ofstream out(legacy_v2_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<char const*>(v2_bytes.data()),
+                      static_cast<std::streamsize>(v2_bytes.size()));
+        }
+        FrameStoreReader v2_reader(legacy_v2_path);
+        FOGRE_CHECK(v2_reader.record_count() == 2U);
+        if (const auto* v2_record = v2_reader.find_record(0); v2_record != nullptr) {
+            FOGRE_CHECK(v2_record->codec == FrameCodec::kRaw);
+            FOGRE_CHECK(
+                v2_reader.read_payload(*v2_record) ==
+                std::vector<std::uint8_t>(frame1.data(), frame1.data() + frame1.byte_size()));
+        }
+    }
+
+    // Inter-frame FRSQ: codec selection, max_inter_frames GOP keyframes,
+    // sequential/random chain reads and intra-only mode.
+    {
+        std::vector<Frame> frames;
+        for (int i = 0; i < 5; ++i) {
+            frames.push_back(make_inter_frame(300U + static_cast<std::uint64_t>(i), 5U, i));
+        }
+        const auto inter_path = temp_dir / "inter_gop.frames.bin";
+        FrameStoreConfig config;
+        config.path = inter_path;
+        config.max_bytes = 1024U * 1024U;
+        config.compression = FrameStoreCompression::kAutoFrsqInter;
+        config.max_inter_frames = 2U;
+        ExperimentFrameStore store(config);
+        for (const auto& frame : frames) {
+            const auto result = store.store(frame);
+            FOGRE_CHECK(result.status == FrameStoreStoreStatus::kStored);
+        }
+        const auto stats = store.stats();
+        FOGRE_CHECK(stats.frames_stored == 5U);
+        FOGRE_CHECK(stats.frames_compressed == 5U);
+        FOGRE_CHECK(stats.frames_inter == 3U);
+        FOGRE_CHECK(stats.stored_payload_bytes_written < stats.payload_bytes_written);
+        store.close();
+        FrameStoreReader reader(inter_path);
+        FOGRE_CHECK(reader.record_count() == 5U);
+        const auto& records = reader.records();
+        if (records.size() == 5U) {
+            FOGRE_CHECK(records[0].codec == FrameCodec::kFrsq);
+            FOGRE_CHECK(records[1].codec == FrameCodec::kFrsqInter);
+            FOGRE_CHECK(records[2].codec == FrameCodec::kFrsqInter);
+            FOGRE_CHECK(records[3].codec == FrameCodec::kFrsq);
+            FOGRE_CHECK(records[4].codec == FrameCodec::kFrsqInter);
+        }
+        for (std::uint64_t index : {3U, 0U, 2U, 1U, 4U, 1U, 2U}) {
+            const auto* info = reader.find_record(index);
+            FOGRE_CHECK(info != nullptr);
+            if (info != nullptr) {
+                const auto payload = reader.read_payload(*info);
+                const Frame& expected = frames[static_cast<std::size_t>(index)];
+                FOGRE_CHECK(payload ==
+                            std::vector<std::uint8_t>(expected.data(),
+                                                      expected.data() + expected.byte_size()));
+            }
+        }
+
+        // A v2 file cannot claim the v3 inter codec.
+        FrameStoreReader inter_reader(inter_path);
+        FOGRE_CHECK(inter_reader.record_count() == 5U);
+        std::vector<std::uint8_t> inter_bytes;
+        {
+            std::ifstream in(inter_path, std::ios::binary);
+            inter_bytes.assign(std::istreambuf_iterator<char>(in),
+                               std::istreambuf_iterator<char>());
+        }
+        inter_bytes[4] = 2U;
+        const auto wrong_version_path = temp_dir / "inter_in_v2.frames.bin";
+        {
+            std::ofstream out(wrong_version_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<char const*>(inter_bytes.data()),
+                      static_cast<std::streamsize>(inter_bytes.size()));
+        }
+        FOGRE_CHECK(throws_frame_store_error([&] { (void)FrameStoreReader(wrong_version_path); }));
+
+        // An inter record cannot start a stream (no reference frame).
+        auto leading_inter = inter_bytes;
+        leading_inter[16U + 88U] = static_cast<std::uint8_t>(FrameCodec::kFrsqInter);
+        leading_inter[16U + 89U] = 0U;
+        leading_inter[16U + 90U] = 0U;
+        leading_inter[16U + 91U] = 0U;
+        const auto leading_inter_path = temp_dir / "leading_inter.frames.bin";
+        {
+            std::ofstream out(leading_inter_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<char const*>(leading_inter.data()),
+                      static_cast<std::streamsize>(leading_inter.size()));
+        }
+        FOGRE_CHECK(throws_frame_store_error([&] { (void)FrameStoreReader(leading_inter_path); }));
+
+        // Intra-only mode never emits inter records even on identical frames.
+        const auto intra_path = temp_dir / "intra_only.frames.bin";
+        FrameStoreConfig intra_config;
+        intra_config.path = intra_path;
+        intra_config.max_bytes = 1024U * 1024U;
+        intra_config.compression = FrameStoreCompression::kAutoFrsq;
+        ExperimentFrameStore intra_store(intra_config);
+        FOGRE_CHECK(intra_store.store(frames[0]).status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(intra_store.store(frames[1]).status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(intra_store.stats().frames_inter == 0U);
+        intra_store.close();
+        FrameStoreReader intra_reader(intra_path);
+        FOGRE_CHECK(intra_reader.records().size() == 2U);
+        if (intra_reader.records().size() == 2U) {
+            FOGRE_CHECK(intra_reader.records()[0].codec == FrameCodec::kFrsq);
+            FOGRE_CHECK(intra_reader.records()[1].codec == FrameCodec::kFrsq);
+        }
+    }
+
+    // Bounded drop_oldest compaction keeps inter-frame chains decodable: evicted
+    // records are removed at independent keyframe boundaries.
+    {
+        std::vector<Frame> frames;
+        for (int i = 0; i < 5; ++i) {
+            frames.push_back(make_inter_frame(400U + static_cast<std::uint64_t>(i), 6U, i));
+        }
+        const auto measure_path = temp_dir / "inter_measure.frames.bin";
+        FrameStoreConfig measure_config;
+        measure_config.path = measure_path;
+        measure_config.max_bytes = 1024U * 1024U;
+        measure_config.compression = FrameStoreCompression::kAutoFrsqInter;
+        measure_config.max_inter_frames = 1U;
+        {
+            ExperimentFrameStore store(measure_config);
+            for (const auto& frame : frames) {
+                FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+            }
+        }
+        FrameStoreReader measure_reader(measure_path);
+        FOGRE_CHECK(measure_reader.record_count() == 5U);
+        std::uint64_t first_four_bytes = 16U;
+        for (std::size_t i = 0; i < 4U && i < measure_reader.records().size(); ++i) {
+            first_four_bytes += 112U + measure_reader.records()[i].stored_bytes;
+        }
+        const std::uint64_t fifth_total = measure_reader.records().size() >= 5U
+                                              ? 112U + measure_reader.records()[4].stored_bytes
+                                              : 0U;
+        const auto compact_path = temp_dir / "inter_compact.frames.bin";
+        FrameStoreConfig compact_config;
+        compact_config.path = compact_path;
+        compact_config.max_bytes = first_four_bytes + fifth_total - 1U;
+        compact_config.overflow = FrameStoreOverflow::kDropOldest;
+        compact_config.compression = FrameStoreCompression::kAutoFrsqInter;
+        compact_config.max_inter_frames = 1U;
+        ExperimentFrameStore compact_store(compact_config);
+        for (const auto& frame : frames) {
+            FOGRE_CHECK(compact_store.store(frame).status == FrameStoreStoreStatus::kStored);
+        }
+        const auto compact_stats = compact_store.stats();
+        FOGRE_CHECK(compact_stats.frames_stored == 5U);
+        FOGRE_CHECK(compact_stats.frames_evicted >= 2U);
+        FOGRE_CHECK(compact_stats.current_bytes <= compact_config.max_bytes);
+        compact_store.close();
+        FrameStoreReader compact_reader(compact_path);
+        FOGRE_CHECK(compact_reader.record_count() >= 2U);
+        FOGRE_CHECK(compact_reader.find_record(0) == nullptr);
+        FOGRE_CHECK(compact_reader.find_record(1) == nullptr);
+        FOGRE_CHECK(compact_reader.find_record(4) != nullptr);
+        const auto& compact_records = compact_reader.records();
+        if (!compact_records.empty()) {
+            FOGRE_CHECK(compact_records.front().codec != FrameCodec::kFrsqInter);
+        }
+        for (const auto& info : compact_records) {
+            const auto payload = compact_reader.read_payload(info);
+            const auto index = static_cast<std::size_t>(info.frame_id - 400U);
+            FOGRE_CHECK(index < frames.size());
+            if (index < frames.size()) {
+                FOGRE_CHECK(payload == std::vector<std::uint8_t>(
+                                           frames[index].data(),
+                                           frames[index].data() + frames[index].byte_size()));
+            }
         }
     }
 

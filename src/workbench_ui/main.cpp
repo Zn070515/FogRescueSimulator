@@ -139,7 +139,8 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     int frame_store_budget_mb = 256;
     int frame_store_stride = 1;
     std::string frame_store_overflow = "drop_oldest";
-    std::string frame_store_compression = "auto_frsq";
+    std::string frame_store_compression = "auto_frsq_inter";
+    int frame_store_max_inter_frames = 30;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool dual_view_enabled = false;
@@ -367,7 +368,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--record-frame-pixels=on|off] [--record-frame-budget-mb=N] "
             "[--frame-store=on|off] [--frame-store-budget-mb=N] [--frame-store-stride=N] "
             "[--frame-store-overflow=drop_oldest|drop_new] "
-            "[--frame-store-compression=auto_frsq|raw] [--range-fog=<1/m>] "
+            "[--frame-store-compression=auto_frsq_inter|auto_frsq|raw] "
+            "[--frame-store-gop=N] [--range-fog=<1/m>] "
             "[--localization=on|off] [--localization-policy=hold|initial|invalid|truth] "
             "[--display-layout=single|dual] [--dual-view-corner=tr|tl|br|bl] "
             "[--dual-view-fraction=F] [--dual-view-margin=F] [--dual-view-border-px=N] "
@@ -525,9 +527,18 @@ CliOptions parse_args(int argc, char** argv)
         } else if (arg.rfind("--frame-store-compression=", 0) == 0) {
             options.frame_store_compression = arg.substr(26U);
             options.frame_store_tuning_given = true;
-            if (options.frame_store_compression != "auto_frsq" &&
+            if (options.frame_store_compression != "auto_frsq_inter" &&
+                options.frame_store_compression != "auto_frsq" &&
                 options.frame_store_compression != "raw") {
-                throw std::invalid_argument("--frame-store-compression must be auto_frsq or raw");
+                throw std::invalid_argument(
+                    "--frame-store-compression must be auto_frsq_inter, auto_frsq or raw");
+            }
+        } else if (arg.rfind("--frame-store-gop=", 0) == 0) {
+            options.frame_store_max_inter_frames = parse_int(arg.substr(20U), "frame store gop");
+            options.frame_store_tuning_given = true;
+            if (options.frame_store_max_inter_frames < 0 ||
+                options.frame_store_max_inter_frames > 100000) {
+                throw std::invalid_argument("--frame-store-gop must be in [0, 100000]");
             }
         } else if (arg.rfind("--multirate=", 0) == 0) {
             const std::string value = arg.substr(12U);
@@ -3323,9 +3334,15 @@ auto build_session_config(CliOptions const& options,
     config.frame_store_overflow = options.frame_store_overflow == "drop_new"
                                       ? fogrescue::core::FrameStoreOverflow::kDropNew
                                       : fogrescue::core::FrameStoreOverflow::kDropOldest;
-    config.frame_store_compression = options.frame_store_compression == "raw"
-                                         ? fogrescue::core::FrameStoreCompression::kRawOnly
-                                         : fogrescue::core::FrameStoreCompression::kAutoFrsq;
+    if (options.frame_store_compression == "raw") {
+        config.frame_store_compression = fogrescue::core::FrameStoreCompression::kRawOnly;
+    } else if (options.frame_store_compression == "auto_frsq") {
+        config.frame_store_compression = fogrescue::core::FrameStoreCompression::kAutoFrsq;
+    } else {
+        config.frame_store_compression = fogrescue::core::FrameStoreCompression::kAutoFrsqInter;
+    }
+    config.frame_store_max_inter_frames =
+        static_cast<std::uint32_t>(options.frame_store_max_inter_frames);
     if (options.target_service_ms > 0.0) {
         fogrescue::core::TargetTimingConfig target_timing;
         target_timing.enabled = true;

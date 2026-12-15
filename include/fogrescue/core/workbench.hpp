@@ -43,7 +43,7 @@ struct WorkbenchMetadata
 };
 
 /// Bounded binary sidecar frame recording configuration for WorkbenchController.
-/// When enabled, delivered observation frames are written to an FGFS v2 sidecar
+/// When enabled, delivered observation frames are written to an FGFS v3 sidecar
 /// file and observation events carry a compact `frame_store` reference instead
 /// of inline Base64 pixel payloads. `frame_stride` stores every Nth delivered
 /// observation (1 = every frame; >1 reduces disk use for long recordings).
@@ -53,7 +53,8 @@ struct WorkbenchFrameStoreConfig
     std::filesystem::path path;
     std::uint64_t max_bytes = 256ULL * 1024ULL * 1024ULL;
     FrameStoreOverflow overflow = FrameStoreOverflow::kDropOldest;
-    FrameStoreCompression compression = FrameStoreCompression::kAutoFrsq;
+    FrameStoreCompression compression = FrameStoreCompression::kAutoFrsqInter;
+    std::uint32_t max_inter_frames = 30U;
     std::uint32_t frame_stride = 1;
 };
 

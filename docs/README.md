@@ -60,6 +60,7 @@
 - [`adr/039-experimental-entity-behaviors.md`](adr/039-experimental-entity-behaviors.md) — 实验性动态实体行为（dwell_patrol/yield_to_vehicle、逐步行为引擎、Manifest/重仿真集成）
 - [`adr/040-offline-resimulation-rerender.md`](adr/040-offline-resimulation-rerender.md) — 基于确定性重仿真的离线任意视角重渲染（观察者快照回调、`fogrescue_rerender`）
 - [`adr/041-frsq-lossless-frame-compression.md`](adr/041-frsq-lossless-frame-compression.md) — FGFS v2 与 FRSQ 面向仿真帧的无损压缩（QOI 风格帧编码、逐记录 codec、v1 兼容、实测 44–48x）
+- [`adr/042-frsq-inter-frame-compression.md`](adr/042-frsq-inter-frame-compression.md) — 参考 H.264/H.265 的 FRSQ 帧间预测（I/P 帧、块跳过、整数运动补偿、残差）与 FGFS v3（实测总压缩 71–208x）
 
 ## 验证报告
 
@@ -116,6 +117,7 @@
 - [`reports/2026-12-15-review-entity-abi-resimulation.md`](reports/2026-12-15-review-entity-abi-resimulation.md) — 实体行为 / C ABI v3 / 重仿真 / 生命周期审阅补充报告
 - [`reports/2026-12-15-offline-rerender.md`](reports/2026-12-15-offline-rerender.md) — 离线确定性重仿真观察者与任意视角重渲染验证报告
 - [`reports/2026-12-15-frsq-frame-compression.md`](reports/2026-12-15-frsq-frame-compression.md) — FRSQ 无损帧编码与 FGFS v2 侧车验证报告
+- [`reports/2026-12-15-frsq-inter-frame-compression.md`](reports/2026-12-15-frsq-inter-frame-compression.md) — FRSQ 帧间预测（I/P 帧）与 FGFS v3 验证报告
 
 ## 其他文档
 

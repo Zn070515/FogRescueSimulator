@@ -42,3 +42,4 @@
 | [039](039-experimental-entity-behaviors.md) | 实验性动态实体行为（停留与让行） | Accepted | 2026-12-15 | EntityBehaviorSpec（dwell_patrol/yield_to_vehicle）、严格 JSON 加载、逐步行为引擎、Runtime/Manifest/重仿真/CLI 集成 |
 | [040](040-offline-resimulation-rerender.md) | 基于确定性重仿真的离线任意视角重渲染 | Accepted | 2026-12-15 | ResimulationStepObserver、fogrescue_rerender 工具、Manifest renderer 重建、按时间零阶保持快照渲染多视角 PNG 与验证脚本 |
 | [041](041-frsq-lossless-frame-compression.md) | FGFS v2 与 FRSQ 面向仿真帧的无损压缩 | Accepted | 2026-12-15 | QOI 风格 FRSQ 帧编码、FGFS v2 逐记录 codec/stored CRC、v1 兼容读取、自动回退 raw、工作台/Manifest/统计/CLI 集成与实测 44–48x |
+| [042](042-frsq-inter-frame-compression.md) | 参考 H.264/H.265 的 FRSQ 帧间预测与 FGFS v3 | Accepted | 2026-12-15 | 16×16 块 SKIP、±8 整数 MV 两阶段运动估计、无损运动补偿、残差 COPY/DIFF/LUMA/INDEX/RAW、INTRA raw 回退、GOP 关键帧与淘汰链完整性、实测 71–208x |

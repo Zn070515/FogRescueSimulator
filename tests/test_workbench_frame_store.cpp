@@ -165,8 +165,9 @@ int main()
         const Json frame_store_meta = metadata.at("recording").at("frame_store");
         FOGRE_CHECK(frame_store_meta.at("enabled").get<bool>());
         FOGRE_CHECK(frame_store_meta.at("format") == "FGFS");
-        FOGRE_CHECK(frame_store_meta.at("format_version") == 2);
-        FOGRE_CHECK(frame_store_meta.at("compression") == "auto_frsq");
+        FOGRE_CHECK(frame_store_meta.at("format_version") == 3);
+        FOGRE_CHECK(frame_store_meta.at("compression") == "auto_frsq_inter");
+        FOGRE_CHECK(frame_store_meta.at("max_inter_frames") == 30U);
         FOGRE_CHECK(frame_store_meta.at("file") == "experiment.frames.bin");
         FOGRE_CHECK(frame_store_meta.at("frame_stride") == 2U);
         FOGRE_CHECK(frame_store_meta.at("max_bytes") == 1024U * 1024U);
