@@ -7,8 +7,10 @@
 
 namespace fogrescue::core {
 
-/// Loads an external algorithm shared library implementing the C ABI v1 plugin
-/// entry point (`fogre_algorithm_get_ops_v1`) and exposes it as an IAlgorithm.
+/// Loads an external algorithm shared library implementing the C ABI v1/v2/v3
+/// plugin entry point (prefers v3, then v2, then v1) and exposes it as an
+/// IAlgorithm. v3 plugins may additionally opt into decision/control/emergency
+/// task kinds via their accepted_task_kinds bitmask; v1/v2 remain observation-only.
 /// The library stays loaded for the lifetime of this object and its adapters.
 class DynamicAlgorithm : public IAlgorithm
 {
@@ -24,6 +26,7 @@ class DynamicAlgorithm : public IAlgorithm
         -> AlgorithmResult override;
     auto on_reset() -> void override;
     auto on_shutdown() -> void override;
+    auto accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool override;
 
     /// Loads a new plugin build, initializes it if this algorithm was already
     /// initialized, and atomically replaces the previous plugin (shutting the old

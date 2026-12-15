@@ -114,6 +114,32 @@ auto load_plugin(std::filesystem::path const& path) -> LoadedPlugin
     LoadedPlugin loaded;
     loaded.library = std::make_unique<SharedLibraryHandle>(path);
 
+    void const* v3_symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME_V3);
+    if (v3_symbol != nullptr) {
+        const auto entry = symbol_as<fogre_algorithm_get_ops_v3_fn>(v3_symbol);
+        fogre_algorithm_ops_v3_t ops{};
+        fogre_status_t status = FOGRE_ALG_ERROR;
+        try {
+            status = entry(&ops);
+        } catch (std::exception const& error) {
+            throw std::runtime_error(std::string("algorithm plugin v3 entry threw: ") +
+                                     error.what());
+        } catch (...) {
+            throw std::runtime_error("algorithm plugin v3 entry threw an exception");
+        }
+        if (status != FOGRE_ALG_OK) {
+            throw std::runtime_error("algorithm plugin v3 entry returned error for '" +
+                                     path.string() + "'");
+        }
+        try {
+            loaded.adapter = std::make_unique<CAlgorithmAdapter>(ops);
+        } catch (std::exception const& error) {
+            throw std::runtime_error(std::string("invalid algorithm plugin '") + path.string() +
+                                     "': " + error.what());
+        }
+        return loaded;
+    }
+
     void const* v2_symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME_V2);
     if (v2_symbol != nullptr) {
         const auto entry = symbol_as<fogre_algorithm_get_ops_v2_fn>(v2_symbol);
@@ -143,6 +169,7 @@ auto load_plugin(std::filesystem::path const& path) -> LoadedPlugin
     void const* symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME);
     if (symbol == nullptr) {
         throw std::runtime_error("algorithm library '" + path.string() + "' does not export " +
+                                 FOGRE_ALGORITHM_ENTRY_NAME_V3 + ", " +
                                  FOGRE_ALGORITHM_ENTRY_NAME_V2 + " or " +
                                  FOGRE_ALGORITHM_ENTRY_NAME);
     }
@@ -254,6 +281,15 @@ auto DynamicAlgorithm::on_shutdown() -> void
         impl_->shutdown_called = true;
         impl_->adapter->on_shutdown();
     }
+}
+
+auto DynamicAlgorithm::accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->adapter == nullptr) {
+        return false;
+    }
+    return impl_->adapter->accepts_task_kind(kind);
 }
 
 auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool

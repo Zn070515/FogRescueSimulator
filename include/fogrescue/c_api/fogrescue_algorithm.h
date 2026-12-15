@@ -202,6 +202,77 @@ typedef struct fogre_algorithm_ops_v2
  */
 typedef fogre_status_t (*fogre_algorithm_get_ops_v2_fn)(fogre_algorithm_ops_v2_t* out_ops);
 
+/*
+ * FogRescue Simulator algorithm C ABI (version 3, multi-rate task-kind extension).
+ *
+ * v3 keeps the v1/v2 entry points available and adds a task-aware entry point.
+ * The host prefers v3 when exported, then v2, then v1. Plugins that do not
+ * export v3 retain observation-only semantics (v1/v2 task kinds are never
+ * delivered for decision/control/emergency tasks).
+ *
+ * A v3 plugin advertises accepted task kinds via the bitmask
+ * `accepted_task_kinds`. The mask must include FOGRE_TASK_KIND_BIT_OBSERVATION
+ * (so camera/sensor-triggered observation calls keep their legacy meaning) and
+ * may include any of DECISION/CONTROL/EMERGENCY. Unknown bits or reserved
+ * fields must be zero. Sensor fields follow the v2 contract; task kinds other
+ * than OBSERVATION are delivered without a camera frame and carry the latest
+ * compliant sensor bundle.
+ */
+
+#define FOGRE_ALGORITHM_ABI_VERSION_V3 3u
+#define FOGRE_ALGORITHM_ENTRY_NAME_V3 "fogre_algorithm_get_ops_v3"
+
+typedef enum fogre_task_kind {
+    FOGRE_TASK_OBSERVATION = 1,
+    FOGRE_TASK_DECISION = 2,
+    FOGRE_TASK_CONTROL = 3,
+    FOGRE_TASK_EMERGENCY = 4
+} fogre_task_kind_t;
+
+#define FOGRE_TASK_KIND_BIT_OBSERVATION (1u << 0)
+#define FOGRE_TASK_KIND_BIT_DECISION (1u << 1)
+#define FOGRE_TASK_KIND_BIT_CONTROL (1u << 2)
+#define FOGRE_TASK_KIND_BIT_EMERGENCY (1u << 3)
+#define FOGRE_TASK_KIND_BIT_ALL                                       \
+    (FOGRE_TASK_KIND_BIT_OBSERVATION | FOGRE_TASK_KIND_BIT_DECISION | \
+     FOGRE_TASK_KIND_BIT_CONTROL | FOGRE_TASK_KIND_BIT_EMERGENCY)
+
+typedef struct fogre_observation_view_v3
+{
+    uint64_t session_generation;
+    int32_t has_frame; /* 0 or 1; frame fields zeroed when 0 */
+    fogre_frame_view_t frame;
+    int32_t has_imu;
+    fogre_imu_sample_t imu;
+    int32_t has_encoder;
+    fogre_encoder_sample_t encoder;
+    size_t range_sensor_count;
+    const fogre_range_sensor_sample_t* range_sensors; /* may be NULL when count is 0 */
+    int32_t task_kind;                                /* fogre_task_kind_t */
+    int32_t reserved;                                 /* always 0 */
+} fogre_observation_view_v3_t;
+
+typedef struct fogre_algorithm_ops_v3
+{
+    size_t struct_size;   /* must equal sizeof(fogre_algorithm_ops_v3_t) */
+    uint32_t abi_version; /* must equal FOGRE_ALGORITHM_ABI_VERSION_V3 */
+    void* user_data;
+    uint32_t accepted_task_kinds; /* bitmask of FOGRE_TASK_KIND_BIT_*; must include OBSERVATION */
+    uint32_t reserved;            /* must be 0 */
+    fogre_status_t (*on_init)(void* user_data);
+    fogre_status_t (*on_step)(void* user_data, const fogre_observation_view_v3_t* observation,
+                              int64_t sim_time_ns, fogre_command_t* out_command,
+                              fogre_debug_sink_t* debug_sink);
+    void (*on_reset)(void* user_data);
+    void (*on_shutdown)(void* user_data);
+} fogre_algorithm_ops_v3_t;
+
+/* Optional v3 shared-library entry symbol:
+ *   FOGRE_ALGORITHM_API fogre_status_t fogre_algorithm_get_ops_v3(
+ *       fogre_algorithm_ops_v3_t* out_ops);
+ */
+typedef fogre_status_t (*fogre_algorithm_get_ops_v3_fn)(fogre_algorithm_ops_v3_t* out_ops);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

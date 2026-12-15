@@ -12,6 +12,7 @@
 #include "fogrescue/core/c_algorithm_adapter.hpp"
 
 using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::AlgorithmTaskKind;
 using fogrescue::core::CAlgorithmAdapter;
 using fogrescue::core::Frame;
 using fogrescue::core::ObservationBundle;
@@ -238,6 +239,69 @@ fogre_algorithm_ops_v2_t make_ops_v2(CAlgV2State* state)
     return ops;
 }
 
+struct CAlgV3State
+{
+    int init_count = 0;
+    int reset_count = 0;
+    int shutdown_count = 0;
+    int step_count = 0;
+    int last_task = 0;
+    int has_frame = 0;
+    int has_imu = 0;
+    std::size_t range_count = 0;
+};
+
+fogre_status_t c_v3_on_init(void* user_data)
+{
+    ++static_cast<CAlgV3State*>(user_data)->init_count;
+    return FOGRE_ALG_OK;
+}
+
+fogre_status_t c_v3_on_step(void* user_data, fogre_observation_view_v3_t const* observation,
+                            std::int64_t, fogre_command_t* command, fogre_debug_sink_t* sink)
+{
+    auto* state = static_cast<CAlgV3State*>(user_data);
+    ++state->step_count;
+    state->last_task = observation->task_kind;
+    state->has_frame = observation->has_frame;
+    state->has_imu = observation->has_imu;
+    state->range_count = observation->range_sensor_count;
+    if (sink != nullptr && sink->emit_text != nullptr) {
+        sink->emit_text(sink->user_data, "c_v3:task");
+    }
+    command->has_command = 1;
+    command->speed_mps = 0.1 * static_cast<double>(observation->task_kind);
+    command->steering_kind = FOGRE_STEERING_FRONT_WHEEL_RAD;
+    command->steering_value = -0.01 * static_cast<double>(observation->task_kind);
+    return FOGRE_ALG_OK;
+}
+
+void c_v3_on_reset(void* user_data)
+{
+    ++static_cast<CAlgV3State*>(user_data)->reset_count;
+}
+
+void c_v3_on_shutdown(void* user_data)
+{
+    auto* state = static_cast<CAlgV3State*>(user_data);
+    ++state->shutdown_count;
+}
+
+fogre_algorithm_ops_v3_t make_ops_v3(CAlgV3State* state, std::uint32_t accepted_mask)
+{
+    fogre_algorithm_ops_v3_t ops{};
+    ops.struct_size = sizeof(ops);
+    ops.abi_version = FOGRE_ALGORITHM_ABI_VERSION_V3;
+    ops.user_data = state;
+    ops.accepted_task_kinds = accepted_mask;
+    ops.reserved = 0U;
+    ops.on_init = c_v3_on_init;
+    ops.on_step = c_v3_on_step;
+    ops.on_reset = c_v3_on_reset;
+    ops.on_shutdown = c_v3_on_shutdown;
+    return ops;
+}
+
 }  // namespace
 
 int main()
@@ -277,6 +341,10 @@ int main()
         CAlgState state;
         fogre_algorithm_ops_t ops = make_ops(&state);
         CAlgorithmAdapter adapter(ops);
+        FOGRE_CHECK(adapter.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kEmergency));
         FOGRE_CHECK(adapter.on_init() == AlgorithmStatus::kOk);
         FOGRE_CHECK(state.init_count == 1);
 
@@ -470,6 +538,11 @@ int main()
         auto ops = make_ops_v2(&state);
         CAlgorithmAdapter adapter(ops);
         FOGRE_CHECK(adapter.is_v2());
+        FOGRE_CHECK(!adapter.is_v3());
+        FOGRE_CHECK(adapter.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kEmergency));
         FOGRE_CHECK(adapter.on_init() == AlgorithmStatus::kOk);
         FOGRE_CHECK(state.init_count == 1);
 
@@ -528,6 +601,106 @@ int main()
             CAlgV2State bad_state;
             auto bad = make_ops_v2(&bad_state);
             bad.struct_size = sizeof(bad) - 1;
+            CAlgorithmAdapter rejected(bad);
+        }));
+    }
+
+    // C ABI v3 task-kind extension: accepted mask, task translation, frame-less
+    // sensor bundles and strict ops validation.
+    {
+        CAlgV3State state;
+        const std::uint32_t mask = FOGRE_TASK_KIND_BIT_OBSERVATION | FOGRE_TASK_KIND_BIT_DECISION |
+                                   FOGRE_TASK_KIND_BIT_CONTROL;
+        auto ops = make_ops_v3(&state, mask);
+        CAlgorithmAdapter adapter(ops);
+        FOGRE_CHECK(adapter.is_v3());
+        FOGRE_CHECK(!adapter.is_v2());
+        FOGRE_CHECK(adapter.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(adapter.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(adapter.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!adapter.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(adapter.ops_v3().accepted_task_kinds == mask);
+        FOGRE_CHECK(adapter.on_init() == AlgorithmStatus::kOk);
+        FOGRE_CHECK(state.init_count == 1);
+
+        ObservationBundle bundle;
+        bundle.session_generation = 11;
+        bundle.task_kind = AlgorithmTaskKind::kControl;
+        fogrescue::core::ImuSample imu;
+        imu.valid = true;
+        imu.sample_time_ns = 77;
+        bundle.imu = imu;
+        fogrescue::core::RangeSensorSample range;
+        range.sensor_id = "tof_front";
+        range.kind = fogrescue::core::RangeSensorKind::kTof;
+        range.valid = true;
+        bundle.range_sensors.push_back(range);
+        const auto control_result = adapter.on_step(bundle, 1234);
+        FOGRE_CHECK(control_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(state.last_task == FOGRE_TASK_CONTROL);
+        FOGRE_CHECK(state.has_frame == 0);
+        FOGRE_CHECK(state.has_imu == 1);
+        FOGRE_CHECK(state.range_count == 1);
+        FOGRE_CHECK(control_result.command.has_value());
+        if (control_result.command) {
+            FOGRE_CHECK_NEAR(control_result.command->speed_mps, 0.3, 1e-12);
+            FOGRE_CHECK_NEAR(control_result.command->steering_value, -0.03, 1e-12);
+        }
+        FOGRE_CHECK(control_result.debug.session_generation == 11);
+        FOGRE_CHECK(control_result.debug.texts.size() == 1);
+        if (!control_result.debug.texts.empty()) {
+            FOGRE_CHECK(control_result.debug.texts[0] == "c_v3:task");
+        }
+
+        ObservationBundle observation_bundle;
+        observation_bundle.session_generation = 12;
+        observation_bundle.task_kind = AlgorithmTaskKind::kObservation;
+        observation_bundle.frame = Frame(1, 42, 12, 10, 20, ObservationSource::kVirtualCamera, 2, 2,
+                                         PixelFormat::kRgb8, std::vector<std::uint8_t>(12, 9));
+        const auto observation_result = adapter.on_step(observation_bundle, 5678);
+        FOGRE_CHECK(observation_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(state.last_task == FOGRE_TASK_OBSERVATION);
+        FOGRE_CHECK(state.has_frame == 1);
+        FOGRE_CHECK(observation_result.debug.source_frame_id == 42);
+        FOGRE_CHECK(observation_result.debug.matches_frame(*observation_bundle.frame));
+
+        adapter.on_reset();
+        adapter.on_shutdown();
+        FOGRE_CHECK(state.reset_count == 1);
+        FOGRE_CHECK(state.shutdown_count == 1);
+
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_OBSERVATION);
+            bad.abi_version = 99;
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_OBSERVATION);
+            bad.struct_size = sizeof(bad) - 1;
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_OBSERVATION);
+            bad.on_step = nullptr;
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_DECISION);
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_OBSERVATION | (1U << 7U));
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV3State bad_state;
+            auto bad = make_ops_v3(&bad_state, FOGRE_TASK_KIND_BIT_OBSERVATION);
+            bad.reserved = 1U;
             CAlgorithmAdapter rejected(bad);
         }));
     }

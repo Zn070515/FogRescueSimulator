@@ -10,7 +10,7 @@
 
 ```text
 FogRescueSimulator-DeveloperPreview-<version>-<platform>-<arch>/
-├── bin/                                    # C ABI v2 示例插件动态库（.dll/.so）与 fogrescue_resim 重仿真 CLI
+├── bin/                                    # C ABI v2/v3 示例插件动态库（.dll/.so）与 fogrescue_resim 重仿真 CLI
 ├── include/fogrescue/                      # 核心 C++ 头文件与 C ABI 头文件
 │   └── c_api/fogrescue_algorithm.h
 ├── lib/                                    # fogrescue_core / fogrescue_algorithms 静态库与 CMake 导出
@@ -39,7 +39,7 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.screen_camera`：单/双视角显示合成、边框、角位置与非法配置拒绝。
 - `core.render_observation_source`：真实渲染器双视角进拍屏显示链路与定位失效策略。
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
-- `core.sdk_examples`：通过公开 C ABI v2 动态加载并执行两个示例插件。
+- `core.sdk_examples`：通过公开 C ABI v2/v3 动态加载并执行三个示例插件（含 v3 多速率任务）。
 - `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
 - `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支、运动学测试车辆重建，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
 - `core.vehicle`：`TestVehicleStub`、`TestPoseProvider` 与 `ExperimentalKinematicVehicleModel`（参数校验、直线/圆弧、限幅、倒车、偏航率/舵机语义、复位、Manifest 参数标记）。
@@ -63,6 +63,7 @@ C ABI 头文件：`include/fogrescue/c_api/fogrescue_algorithm.h`（v1 单帧 + 
 
 - `cv_road_centering.c` → `fogrescue_example_cv_road_centering`：纯 C 传统视觉示例，在合规 RGB 帧下用亮度/低饱和白色道路质心做比例转向，结合编码器差速、IMU 角速度与前置距离传感器限速；无帧时减速不伪造视觉结果。
 - `sensor_fusion_speed_guard.c` → `fogrescue_example_sensor_fusion_speed_guard`：无相机帧也可运行的传感器融合示例，融合编码器速度、IMU 偏航角速度与前置距离传感器做限速/阻尼转向，适合验证 `--sensor-triggered=on` 调度。
+- `multirate_task_controller.c` → `fogrescue_example_multirate_task_controller`：C ABI v3 多速率示例，声明 observation/decision/control/emergency 全部任务位；decision 更新目标速度/转向，control 叠加 IMU 偏航阻尼输出命令，emergency 停车，observation 只报告帧存在；配合 `--multirate=on --decision-ms=20 --control-ms=2.5` 使用。所有参数为未标定占位值。
 
 示例中的阈值与增益仅为接口演示占位参数，必须按实车重新标定。推荐通过工作台加载示例（路径按本机构建目录调整）：
 
@@ -186,7 +187,7 @@ uv run python tools/lint_cpp.py
 - A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub`、`ExperimentalKinematicVehicleModel` 与全部实验参数均未标定，运动学测试模型不可作为实车预测。
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
 - 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
-- C ABI v1/v2 仍为实验性草案；无沙箱隔离、无插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务仅对进程内 C++ 算法开放。
+- C ABI v1/v2/v3 仍为实验性草案；无场外定位传输、长度化字符串、沙箱隔离或插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务对重写 `accepts_task_kind()` 的进程内 C++ 算法与声明任务位的 ABI v3 插件开放，v1/v2 插件保持 observation-only。
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案。
 - 重仿真仅支持确定性同步运行与录制帧输入（非重新渲染）；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；不支持任意时刻世界状态快照重建、重渲染或分支状态保存；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

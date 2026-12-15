@@ -64,15 +64,17 @@ target_compile_definitions(test_workbench_frame_store PRIVATE
     FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_include_directories(test_workbench_frame_store PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
-if(TARGET fogrescue_example_cv_road_centering AND TARGET fogrescue_example_sensor_fusion_speed_guard)
+if(TARGET fogrescue_example_cv_road_centering AND TARGET fogrescue_example_sensor_fusion_speed_guard AND TARGET fogrescue_example_multirate_task_controller)
     fogrescue_add_test(test_sdk_examples test_sdk_examples.cpp core.sdk_examples)
     target_compile_definitions(test_sdk_examples PRIVATE
         FOGRE_EXAMPLE_CV_PATH="$<TARGET_FILE:fogrescue_example_cv_road_centering>"
         FOGRE_EXAMPLE_FUSION_PATH="$<TARGET_FILE:fogrescue_example_sensor_fusion_speed_guard>"
+        FOGRE_EXAMPLE_MULTIRATE_PATH="$<TARGET_FILE:fogrescue_example_multirate_task_controller>"
     )
     add_dependencies(test_sdk_examples
         fogrescue_example_cv_road_centering
-        fogrescue_example_sensor_fusion_speed_guard)
+        fogrescue_example_sensor_fusion_speed_guard
+        fogrescue_example_multirate_task_controller)
     set_tests_properties(core.sdk_examples PROPERTIES TIMEOUT 120
         LABELS "core;integration;plugin;sdk")
 endif()
@@ -150,8 +152,12 @@ target_include_directories(fogrescue_test_plugin_noentry PRIVATE ${PROJECT_SOURC
 add_library(fogrescue_test_plugin_v2 SHARED plugins/test_plugin_v2.c)
 target_include_directories(fogrescue_test_plugin_v2 PRIVATE ${PROJECT_SOURCE_DIR}/include)
 
+add_library(fogrescue_test_plugin_v3 SHARED plugins/test_plugin_v3.c)
+target_include_directories(fogrescue_test_plugin_v3 PRIVATE ${PROJECT_SOURCE_DIR}/include)
+
 foreach(plugin_target fogrescue_test_plugin_a fogrescue_test_plugin_b
-        fogrescue_test_plugin_bad_abi fogrescue_test_plugin_noentry fogrescue_test_plugin_v2)
+        fogrescue_test_plugin_bad_abi fogrescue_test_plugin_noentry fogrescue_test_plugin_v2
+        fogrescue_test_plugin_v3)
     if(MSVC)
         target_compile_options(${plugin_target} PRIVATE /W4 /utf-8)
     else()
@@ -166,6 +172,7 @@ target_compile_definitions(test_dynamic_algorithm PRIVATE
     FOGRE_PLUGIN_BAD_ABI_PATH="$<TARGET_FILE:fogrescue_test_plugin_bad_abi>"
     FOGRE_PLUGIN_NOENTRY_PATH="$<TARGET_FILE:fogrescue_test_plugin_noentry>"
     FOGRE_PLUGIN_V2_PATH="$<TARGET_FILE:fogrescue_test_plugin_v2>"
+    FOGRE_PLUGIN_V3_PATH="$<TARGET_FILE:fogrescue_test_plugin_v3>"
 )
 add_dependencies(test_dynamic_algorithm
     fogrescue_test_plugin_a
@@ -173,6 +180,7 @@ add_dependencies(test_dynamic_algorithm
     fogrescue_test_plugin_bad_abi
     fogrescue_test_plugin_noentry
     fogrescue_test_plugin_v2
+    fogrescue_test_plugin_v3
 )
 set_tests_properties(core.dynamic_algorithm PROPERTIES TIMEOUT 120 LABELS "core;integration;plugin")
 

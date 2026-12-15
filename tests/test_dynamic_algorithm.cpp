@@ -12,9 +12,11 @@
 #include "fogrescue/core/dynamic_algorithm.hpp"
 
 using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::AlgorithmTaskKind;
 using fogrescue::core::DynamicAlgorithm;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
+using fogrescue::core::MultiRateScheduleConfig;
 using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
@@ -30,6 +32,7 @@ const std::filesystem::path kPluginBPath = FOGRE_PLUGIN_B_PATH;
 const std::filesystem::path kPluginBadAbiPath = FOGRE_PLUGIN_BAD_ABI_PATH;
 const std::filesystem::path kPluginNoEntryPath = FOGRE_PLUGIN_NOENTRY_PATH;
 const std::filesystem::path kPluginV2Path = FOGRE_PLUGIN_V2_PATH;
+const std::filesystem::path kPluginV3Path = FOGRE_PLUGIN_V3_PATH;
 
 template <typename Fn>
 bool throws_exception(Fn&& fn)
@@ -219,6 +222,95 @@ int main()
             FOGRE_CHECK(runtime.error_count() == 0);
         }
         // Runtime destroyed: DynamicAlgorithm shut down and library unloaded cleanly.
+    }
+
+    // C ABI v3 plugin: accepts multi-rate decision/control/emergency tasks and
+    // receives task kind through the v3 view; v2 plugins remain observation-only.
+    {
+        DynamicAlgorithm algorithm(kPluginV3Path);
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+
+        RuntimeConfig config;
+        config.session.scene = std::make_shared<SceneDefinition>();
+        config.session.physics_step_ns = 10'000'000;
+        config.observation.base_delay_ns = 0;
+        config.command.base_delay_ns = 0;
+        MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 20'000'000;
+        schedule.control_enabled = true;
+        schedule.control_period_ns = 10'000'000;
+        config.multirate = schedule;
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.is_healthy());
+        for (int i = 0; i < 2; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.control_task_steps() == 2U);
+        FOGRE_CHECK(runtime.decision_task_steps() == 1U);
+        FOGRE_CHECK(runtime.emergency_task_steps() == 0U);
+        runtime.request_emergency_task();
+        FOGRE_CHECK(runtime.step_physics());
+        FOGRE_CHECK(runtime.control_task_steps() == 3U);
+        FOGRE_CHECK(runtime.emergency_task_steps() == 1U);
+        FOGRE_CHECK(contains_text(runtime.debug_outputs(), "v3 step="));
+        FOGRE_CHECK(contains_text(runtime.debug_outputs(), "task=2"));
+        FOGRE_CHECK(contains_text(runtime.debug_outputs(), "task=3"));
+        FOGRE_CHECK(contains_text(runtime.debug_outputs(), "task=4"));
+        FOGRE_CHECK(contains_text(runtime.debug_outputs(), "frame=0"));
+        FOGRE_CHECK(!runtime.effective_commands().empty());
+        bool saw_control = false;
+        bool saw_emergency = false;
+        bool saw_decision = false;
+        for (auto const& command : runtime.effective_commands()) {
+            if (command.original_speed_mps == 0.2 && command.original_steering_value == -0.05) {
+                saw_control = true;
+            }
+            if (command.original_speed_mps == 0.0) {
+                saw_emergency = true;
+            }
+            if (command.original_speed_mps == 0.3) {
+                saw_decision = true;
+            }
+        }
+        FOGRE_CHECK(saw_control);
+        FOGRE_CHECK(saw_emergency);
+        FOGRE_CHECK(saw_decision);
+        FOGRE_CHECK(runtime.error_count() == 0);
+        runtime.reset(0);
+        FOGRE_CHECK(runtime.decision_task_steps() == 0U);
+        FOGRE_CHECK(runtime.control_task_steps() == 0U);
+        FOGRE_CHECK(runtime.emergency_task_steps() == 0U);
+    }
+    {
+        DynamicAlgorithm v2(kPluginV2Path);
+        FOGRE_CHECK(v2.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(!v2.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(!v2.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!v2.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(v2.on_init() == AlgorithmStatus::kOk);
+        RuntimeConfig config;
+        config.session.scene = std::make_shared<SceneDefinition>();
+        config.session.physics_step_ns = 10'000'000;
+        MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 20'000'000;
+        schedule.control_enabled = true;
+        schedule.control_period_ns = 10'000'000;
+        config.multirate = schedule;
+        SimulationRuntime runtime(config, v2);
+        for (int i = 0; i < 3; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.decision_task_steps() == 0U);
+        FOGRE_CHECK(runtime.control_task_steps() == 0U);
+        FOGRE_CHECK(runtime.effective_commands().empty());
     }
 
     // Concurrent on_step calls from an async worker and hot reload must not

@@ -12,6 +12,7 @@
 #include "fogrescue/core/observation.hpp"
 
 using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::AlgorithmTaskKind;
 using fogrescue::core::DynamicAlgorithm;
 using fogrescue::core::EncoderSample;
 using fogrescue::core::Frame;
@@ -28,6 +29,7 @@ namespace {
 
 const std::filesystem::path kCvExamplePath = FOGRE_EXAMPLE_CV_PATH;
 const std::filesystem::path kFusionExamplePath = FOGRE_EXAMPLE_FUSION_PATH;
+const std::filesystem::path kMultirateExamplePath = FOGRE_EXAMPLE_MULTIRATE_PATH;
 
 auto make_road_frame(std::uint64_t frame_id, std::uint64_t generation, int width, int height,
                      int center_x, int half_band) -> Frame
@@ -209,6 +211,63 @@ int main()
         add_sensors(bundle, 0.0, 0.3, 0.3, 2.0);
         const auto after_reset = algorithm.on_step(bundle, 5'000'000);
         FOGRE_CHECK(contains_text(after_reset.debug, "step=1"));
+        algorithm.on_shutdown();
+    }
+
+    // C ABI v3 multi-rate example: advertises task kinds, observes without
+    // fabricating commands, emits control commands and handles emergency stop.
+    {
+        DynamicAlgorithm algorithm(kMultirateExamplePath);
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+
+        ObservationBundle decision;
+        decision.session_generation = 3;
+        decision.task_kind = AlgorithmTaskKind::kDecision;
+        add_sensors(decision, 0.0, 0.30, 0.30, 0.6);
+        const auto decision_result = algorithm.on_step(decision, 20'000'000);
+        FOGRE_CHECK(decision_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(!decision_result.command.has_value());
+        FOGRE_CHECK(contains_text(decision_result.debug, "decision=1"));
+        FOGRE_CHECK(contains_text(decision_result.debug, "range_found=1"));
+
+        ObservationBundle control;
+        control.session_generation = 3;
+        control.task_kind = AlgorithmTaskKind::kControl;
+        add_sensors(control, 0.0, 0.30, 0.30, 0.6);
+        const auto control_result = algorithm.on_step(control, 20'000'000);
+        FOGRE_CHECK(control_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(control_result.command.has_value());
+        if (control_result.command) {
+            FOGRE_CHECK(control_result.command->speed_mps > 0.0 &&
+                        control_result.command->speed_mps < 0.45);
+            FOGRE_CHECK(control_result.command->steering_kind == SteeringKind::kFrontWheelRad);
+        }
+        FOGRE_CHECK(contains_text(control_result.debug, "control=1"));
+
+        ObservationBundle emergency;
+        emergency.session_generation = 3;
+        emergency.task_kind = AlgorithmTaskKind::kEmergency;
+        const auto emergency_result = algorithm.on_step(emergency, 30'000'000);
+        FOGRE_CHECK(emergency_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(emergency_result.command.has_value());
+        if (emergency_result.command) {
+            FOGRE_CHECK(emergency_result.command->speed_mps == 0.0);
+            FOGRE_CHECK(emergency_result.command->steering_value == 0.0);
+        }
+        FOGRE_CHECK(contains_text(emergency_result.debug, "emergency=1"));
+
+        ObservationBundle observation;
+        observation.session_generation = 3;
+        observation.task_kind = AlgorithmTaskKind::kObservation;
+        observation.frame = make_road_frame(9, 3, 32, 16, 16, 2);
+        const auto observation_result = algorithm.on_step(observation, 40'000'000);
+        FOGRE_CHECK(observation_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(!observation_result.command.has_value());
+        FOGRE_CHECK(contains_text(observation_result.debug, "frame=1"));
         algorithm.on_shutdown();
     }
 

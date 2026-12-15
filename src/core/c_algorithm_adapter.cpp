@@ -19,6 +19,10 @@ static_assert(static_cast<int>(ObservationSource::kVirtualCamera) == FOGRE_SOURC
 static_assert(static_cast<int>(ObservationSource::kScreenCapture) == FOGRE_SOURCE_SCREEN_CAPTURE);
 static_assert(static_cast<int>(RangeSensorKind::kRadar) == FOGRE_RANGE_SENSOR_RADAR);
 static_assert(static_cast<int>(RangeSensorKind::kTof) == FOGRE_RANGE_SENSOR_TOF);
+static_assert(static_cast<int>(AlgorithmTaskKind::kObservation) == FOGRE_TASK_OBSERVATION);
+static_assert(static_cast<int>(AlgorithmTaskKind::kDecision) == FOGRE_TASK_DECISION);
+static_assert(static_cast<int>(AlgorithmTaskKind::kControl) == FOGRE_TASK_CONTROL);
+static_assert(static_cast<int>(AlgorithmTaskKind::kEmergency) == FOGRE_TASK_EMERGENCY);
 
 constexpr std::size_t kMaxDebugTextsPerStep = 256U;
 constexpr std::size_t kMaxDebugDetectionsPerStep = 1024U;
@@ -114,15 +118,72 @@ CAlgorithmAdapter::CAlgorithmAdapter(fogre_algorithm_ops_v2_t ops)
     is_v2_ = true;
 }
 
+CAlgorithmAdapter::CAlgorithmAdapter(fogre_algorithm_ops_v3_t ops)
+{
+    if (ops.struct_size != sizeof(fogre_algorithm_ops_v3_t)) {
+        throw std::invalid_argument("C algorithm v3 ops struct_size mismatch");
+    }
+    if (ops.abi_version != FOGRE_ALGORITHM_ABI_VERSION_V3) {
+        throw std::invalid_argument("unsupported C algorithm ABI version");
+    }
+    if (ops.on_init == nullptr || ops.on_step == nullptr) {
+        throw std::invalid_argument("C algorithm requires on_init and on_step callbacks");
+    }
+    if (ops.reserved != 0U) {
+        throw std::invalid_argument("C algorithm v3 reserved field must be zero");
+    }
+    if ((ops.accepted_task_kinds & ~static_cast<std::uint32_t>(FOGRE_TASK_KIND_BIT_ALL)) != 0U) {
+        throw std::invalid_argument("C algorithm v3 accepted_task_kinds has unknown bits");
+    }
+    if ((ops.accepted_task_kinds & FOGRE_TASK_KIND_BIT_OBSERVATION) == 0U) {
+        throw std::invalid_argument("C algorithm v3 accepted_task_kinds must include OBSERVATION");
+    }
+    ops_v3_ = ops;
+    is_v3_ = true;
+}
+
 auto CAlgorithmAdapter::on_init() -> AlgorithmStatus
 {
-    auto (*callback)(void*) = is_v2_ ? ops_v2_.on_init : ops_.on_init;
-    void* user_data = is_v2_ ? ops_v2_.user_data : ops_.user_data;
+    fogre_status_t (*callback)(void*) = nullptr;
+    void* user_data = nullptr;
+    if (is_v3_) {
+        callback = ops_v3_.on_init;
+        user_data = ops_v3_.user_data;
+    } else if (is_v2_) {
+        callback = ops_v2_.on_init;
+        user_data = ops_v2_.user_data;
+    } else {
+        callback = ops_.on_init;
+        user_data = ops_.user_data;
+    }
     try {
         return callback(user_data) == FOGRE_ALG_OK ? AlgorithmStatus::kOk : AlgorithmStatus::kError;
     } catch (...) {
         return AlgorithmStatus::kError;
     }
+}
+
+auto CAlgorithmAdapter::accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool
+{
+    if (!is_v3_) {
+        return kind == AlgorithmTaskKind::kObservation;
+    }
+    std::uint32_t bit = 0U;
+    switch (kind) {
+        case AlgorithmTaskKind::kObservation:
+            bit = FOGRE_TASK_KIND_BIT_OBSERVATION;
+            break;
+        case AlgorithmTaskKind::kDecision:
+            bit = FOGRE_TASK_KIND_BIT_DECISION;
+            break;
+        case AlgorithmTaskKind::kControl:
+            bit = FOGRE_TASK_KIND_BIT_CONTROL;
+            break;
+        case AlgorithmTaskKind::kEmergency:
+            bit = FOGRE_TASK_KIND_BIT_EMERGENCY;
+            break;
+    }
+    return bit != 0U && (ops_v3_.accepted_task_kinds & bit) != 0U;
 }
 
 namespace {
@@ -142,6 +203,71 @@ void fill_frame_view(Frame const& frame, fogre_frame_view_t& out)
     out.stride = static_cast<uint32_t>(frame.stride());
     out.data = frame.data();
     out.byte_size = frame.byte_size();
+}
+
+// Fills the common frame/sensor fields shared by v2 and v3 observation views.
+// Storage vectors must outlive the plugin callback that receives pointers into them.
+template <typename View>
+void fill_observation_fields(ObservationBundle const& observation, View& view,
+                             std::vector<std::vector<fogre_range_detection_t>>& detection_storage,
+                             std::vector<fogre_range_sensor_sample_t>& range_views)
+{
+    view.session_generation = observation.session_generation;
+    view.has_frame = observation.frame.has_value() ? 1 : 0;
+    if (observation.frame) {
+        fill_frame_view(*observation.frame, view.frame);
+    }
+    view.has_imu = observation.imu.has_value() ? 1 : 0;
+    if (observation.imu) {
+        const ImuSample& sample = *observation.imu;
+        view.imu.valid = sample.valid ? 1 : 0;
+        view.imu.sample_time_ns = sample.sample_time_ns;
+        view.imu.delivery_time_ns = sample.delivery_time_ns;
+        view.imu.accel_forward_mps2 = sample.accel_forward_mps2;
+        view.imu.accel_left_mps2 = sample.accel_left_mps2;
+        view.imu.accel_up_mps2 = sample.accel_up_mps2;
+        view.imu.gyro_yaw_radps = sample.gyro_yaw_radps;
+    }
+    view.has_encoder = observation.encoder.has_value() ? 1 : 0;
+    if (observation.encoder) {
+        const EncoderSample& sample = *observation.encoder;
+        view.encoder.valid = sample.valid ? 1 : 0;
+        view.encoder.sample_time_ns = sample.sample_time_ns;
+        view.encoder.delivery_time_ns = sample.delivery_time_ns;
+        view.encoder.left_distance_m = sample.left_distance_m;
+        view.encoder.right_distance_m = sample.right_distance_m;
+        view.encoder.left_speed_mps = sample.left_speed_mps;
+        view.encoder.right_speed_mps = sample.right_speed_mps;
+        view.encoder.left_ticks = sample.left_ticks;
+        view.encoder.right_ticks = sample.right_ticks;
+    }
+    detection_storage.clear();
+    detection_storage.reserve(observation.range_sensors.size());
+    for (auto const& sample : observation.range_sensors) {
+        std::vector<fogre_range_detection_t> detections;
+        detections.reserve(sample.detections.size());
+        for (auto const& detection : sample.detections) {
+            detections.push_back(fogre_range_detection_t{detection.range_m, detection.bearing_rad});
+        }
+        detection_storage.push_back(std::move(detections));
+    }
+    range_views.clear();
+    range_views.reserve(observation.range_sensors.size());
+    for (std::size_t i = 0; i < observation.range_sensors.size(); ++i) {
+        const RangeSensorSample& sample = observation.range_sensors[i];
+        fogre_range_sensor_sample_t range_view{};
+        range_view.kind = static_cast<int32_t>(sample.kind);
+        range_view.valid = sample.valid ? 1 : 0;
+        range_view.sample_time_ns = sample.sample_time_ns;
+        range_view.delivery_time_ns = sample.delivery_time_ns;
+        range_view.sensor_id = sample.sensor_id.c_str();
+        range_view.detections =
+            detection_storage[i].empty() ? nullptr : detection_storage[i].data();
+        range_view.detection_count = detection_storage[i].size();
+        range_views.push_back(range_view);
+    }
+    view.range_sensor_count = range_views.size();
+    view.range_sensors = range_views.empty() ? nullptr : range_views.data();
 }
 
 auto finish_command_result(fogre_command_t const& command, AlgorithmResult& result,
@@ -197,65 +323,19 @@ auto CAlgorithmAdapter::on_step(ObservationBundle const& observation, TimeNs sim
 
     fogre_status_t status = FOGRE_ALG_ERROR;
     try {
-        if (is_v2_) {
-            fogre_observation_view_v2_t view{};
-            view.session_generation = observation.session_generation;
-            view.has_frame = observation.frame.has_value() ? 1 : 0;
-            if (observation.frame) {
-                fill_frame_view(*observation.frame, view.frame);
-            }
-            view.has_imu = observation.imu.has_value() ? 1 : 0;
-            if (observation.imu) {
-                const ImuSample& sample = *observation.imu;
-                view.imu.valid = sample.valid ? 1 : 0;
-                view.imu.sample_time_ns = sample.sample_time_ns;
-                view.imu.delivery_time_ns = sample.delivery_time_ns;
-                view.imu.accel_forward_mps2 = sample.accel_forward_mps2;
-                view.imu.accel_left_mps2 = sample.accel_left_mps2;
-                view.imu.accel_up_mps2 = sample.accel_up_mps2;
-                view.imu.gyro_yaw_radps = sample.gyro_yaw_radps;
-            }
-            view.has_encoder = observation.encoder.has_value() ? 1 : 0;
-            if (observation.encoder) {
-                const EncoderSample& sample = *observation.encoder;
-                view.encoder.valid = sample.valid ? 1 : 0;
-                view.encoder.sample_time_ns = sample.sample_time_ns;
-                view.encoder.delivery_time_ns = sample.delivery_time_ns;
-                view.encoder.left_distance_m = sample.left_distance_m;
-                view.encoder.right_distance_m = sample.right_distance_m;
-                view.encoder.left_speed_mps = sample.left_speed_mps;
-                view.encoder.right_speed_mps = sample.right_speed_mps;
-                view.encoder.left_ticks = sample.left_ticks;
-                view.encoder.right_ticks = sample.right_ticks;
-            }
+        if (is_v3_) {
+            fogre_observation_view_v3_t view{};
             std::vector<std::vector<fogre_range_detection_t>> detection_storage;
-            detection_storage.reserve(observation.range_sensors.size());
-            for (auto const& sample : observation.range_sensors) {
-                std::vector<fogre_range_detection_t> detections;
-                detections.reserve(sample.detections.size());
-                for (auto const& detection : sample.detections) {
-                    detections.push_back(
-                        fogre_range_detection_t{detection.range_m, detection.bearing_rad});
-                }
-                detection_storage.push_back(std::move(detections));
-            }
             std::vector<fogre_range_sensor_sample_t> range_views;
-            range_views.reserve(observation.range_sensors.size());
-            for (std::size_t i = 0; i < observation.range_sensors.size(); ++i) {
-                const RangeSensorSample& sample = observation.range_sensors[i];
-                fogre_range_sensor_sample_t range_view{};
-                range_view.kind = static_cast<int32_t>(sample.kind);
-                range_view.valid = sample.valid ? 1 : 0;
-                range_view.sample_time_ns = sample.sample_time_ns;
-                range_view.delivery_time_ns = sample.delivery_time_ns;
-                range_view.sensor_id = sample.sensor_id.c_str();
-                range_view.detections =
-                    detection_storage[i].empty() ? nullptr : detection_storage[i].data();
-                range_view.detection_count = detection_storage[i].size();
-                range_views.push_back(range_view);
-            }
-            view.range_sensor_count = range_views.size();
-            view.range_sensors = range_views.empty() ? nullptr : range_views.data();
+            fill_observation_fields(observation, view, detection_storage, range_views);
+            view.task_kind = static_cast<int32_t>(observation.task_kind);
+            view.reserved = 0;
+            status = ops_v3_.on_step(ops_v3_.user_data, &view, sim_time_ns, &command, &sink);
+        } else if (is_v2_) {
+            fogre_observation_view_v2_t view{};
+            std::vector<std::vector<fogre_range_detection_t>> detection_storage;
+            std::vector<fogre_range_sensor_sample_t> range_views;
+            fill_observation_fields(observation, view, detection_storage, range_views);
             status = ops_v2_.on_step(ops_v2_.user_data, &view, sim_time_ns, &command, &sink);
         } else {
             fogre_observation_view_t view{};
@@ -288,8 +368,19 @@ auto CAlgorithmAdapter::on_step(ObservationBundle const& observation, TimeNs sim
 
 auto CAlgorithmAdapter::on_reset() -> void
 {
-    void (*callback)(void*) = is_v2_ ? ops_v2_.on_reset : ops_.on_reset;
-    void* user_data = is_v2_ ? ops_v2_.user_data : ops_.user_data;
+    void (*callback)(void*) = nullptr;
+    void* user_data = nullptr;
+
+    if (is_v3_) {
+        callback = ops_v3_.on_reset;
+        user_data = ops_v3_.user_data;
+    } else if (is_v2_) {
+        callback = ops_v2_.on_reset;
+        user_data = ops_v2_.user_data;
+    } else {
+        callback = ops_.on_reset;
+        user_data = ops_.user_data;
+    }
     if (callback != nullptr) {
         try {
             callback(user_data);
@@ -301,8 +392,19 @@ auto CAlgorithmAdapter::on_reset() -> void
 
 auto CAlgorithmAdapter::on_shutdown() -> void
 {
-    void (*callback)(void*) = is_v2_ ? ops_v2_.on_shutdown : ops_.on_shutdown;
-    void* user_data = is_v2_ ? ops_v2_.user_data : ops_.user_data;
+    void (*callback)(void*) = nullptr;
+    void* user_data = nullptr;
+
+    if (is_v3_) {
+        callback = ops_v3_.on_shutdown;
+        user_data = ops_v3_.user_data;
+    } else if (is_v2_) {
+        callback = ops_v2_.on_shutdown;
+        user_data = ops_v2_.user_data;
+    } else {
+        callback = ops_.on_shutdown;
+        user_data = ops_.user_data;
+    }
     if (callback != nullptr) {
         try {
             callback(user_data);
@@ -322,9 +424,19 @@ auto CAlgorithmAdapter::ops_v2() const noexcept -> fogre_algorithm_ops_v2_t cons
     return ops_v2_;
 }
 
+auto CAlgorithmAdapter::ops_v3() const noexcept -> fogre_algorithm_ops_v3_t const&
+{
+    return ops_v3_;
+}
+
 auto CAlgorithmAdapter::is_v2() const noexcept -> bool
 {
     return is_v2_;
+}
+
+auto CAlgorithmAdapter::is_v3() const noexcept -> bool
+{
+    return is_v3_;
 }
 
 }  // namespace fogrescue::core

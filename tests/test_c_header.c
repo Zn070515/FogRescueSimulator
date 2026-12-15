@@ -104,5 +104,53 @@ int main(void)
         range_sample.detection_count != 0 || FOGRE_RANGE_SENSOR_RADAR != 1) {
         return 1;
     }
+
+    volatile unsigned abi_version_v3 = FOGRE_ALGORITHM_ABI_VERSION_V3;
+    if (abi_version_v3 != 3u) {
+        return 1;
+    }
+    fogre_algorithm_ops_v3_t ops_v3 = {0};
+    ops_v3.struct_size = sizeof(ops_v3);
+    ops_v3.abi_version = FOGRE_ALGORITHM_ABI_VERSION_V3;
+    ops_v3.accepted_task_kinds = FOGRE_TASK_KIND_BIT_ALL;
+    fogre_observation_view_v3_t observation_v3 = {0};
+    volatile int task_obs = FOGRE_TASK_OBSERVATION;
+    volatile int task_dec = FOGRE_TASK_DECISION;
+    volatile int task_ctrl = FOGRE_TASK_CONTROL;
+    volatile int task_emg = FOGRE_TASK_EMERGENCY;
+    if (task_obs != 1 || task_dec != 2 || task_ctrl != 3 || task_emg != 4) {
+        return 1;
+    }
+    volatile unsigned bit_obs = FOGRE_TASK_KIND_BIT_OBSERVATION;
+    volatile unsigned bit_dec = FOGRE_TASK_KIND_BIT_DECISION;
+    volatile unsigned bit_ctrl = FOGRE_TASK_KIND_BIT_CONTROL;
+    volatile unsigned bit_emg = FOGRE_TASK_KIND_BIT_EMERGENCY;
+    volatile unsigned bit_all = FOGRE_TASK_KIND_BIT_ALL;
+    if (bit_obs != 1u || bit_dec != 2u || bit_ctrl != 4u || bit_emg != 8u || bit_all != 15u) {
+        return 1;
+    }
+    if ((const char*)&ops_v3.abi_version <= (const char*)&ops_v3.struct_size ||
+        (const char*)&ops_v3.user_data <= (const char*)&ops_v3.abi_version ||
+        (const char*)&ops_v3.accepted_task_kinds <= (const char*)&ops_v3.user_data ||
+        (const char*)&ops_v3.reserved <= (const char*)&ops_v3.accepted_task_kinds ||
+        (const char*)&ops_v3.on_init <= (const char*)&ops_v3.reserved ||
+        (const char*)&ops_v3.on_step <= (const char*)&ops_v3.on_init ||
+        (const char*)&ops_v3.on_reset <= (const char*)&ops_v3.on_step ||
+        (const char*)&ops_v3.on_shutdown <= (const char*)&ops_v3.on_reset) {
+        return 1;
+    }
+    if ((const char*)&observation_v3.has_frame <= (const char*)&observation_v3.session_generation ||
+        (const char*)&observation_v3.frame <= (const char*)&observation_v3.has_frame ||
+        (const char*)&observation_v3.has_imu <= (const char*)&observation_v3.frame ||
+        (const char*)&observation_v3.imu <= (const char*)&observation_v3.has_imu ||
+        (const char*)&observation_v3.has_encoder <= (const char*)&observation_v3.imu ||
+        (const char*)&observation_v3.encoder <= (const char*)&observation_v3.has_encoder ||
+        (const char*)&observation_v3.range_sensor_count <= (const char*)&observation_v3.encoder ||
+        (const char*)&observation_v3.range_sensors <=
+            (const char*)&observation_v3.range_sensor_count ||
+        (const char*)&observation_v3.task_kind <= (const char*)&observation_v3.range_sensors ||
+        (const char*)&observation_v3.reserved <= (const char*)&observation_v3.task_kind) {
+        return 1;
+    }
     return 0;
 }

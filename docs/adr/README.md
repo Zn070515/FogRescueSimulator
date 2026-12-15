@@ -38,3 +38,4 @@
 | [035](035-binary-frame-store-and-replay.md) | 二进制帧侧车存储（FGFS v1）与回放解析 | Accepted | 2026-12-15 | 独立二进制帧侧车、CRC/索引、stride 抽帧与有界压缩淘汰、Manifest v4 引用、Replay 侧车解析与显式损坏/淘汰提示 |
 | [036](036-offline-resimulation-and-branch-execution.md) | 离线确定性重仿真与替换算法分支执行 | Accepted | 2026-12-15 | Manifest 重建、录制帧注入、归一化事件对比、generation reset、demo/plugin/model 重执行 CLI、缺失/不支持输入显式拒绝 |
 | [037](037-experimental-kinematic-test-vehicle.md) | 实验性阿克曼/自行车运动学测试车辆模型 | Accepted | 2026-12-15 | 显式未标定参数、前轮/舵机映射/偏航率语义、精确圆弧积分、Manifest 参数、CLI/GUI/重仿真集成与未标定标记 |
+| [038](038-c-abi-v3-multirate-task-kinds.md) | C ABI v3 多速率任务类型契约 | Accepted | 2026-12-15 | v3 任务感知入口/视图/ops、accepted_task_kinds 掩码、v3→v2→v1 兼容加载、多速率插件调度与 v3 示例 |

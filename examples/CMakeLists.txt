@@ -6,10 +6,13 @@ add_library(fogrescue_example_cv_road_centering SHARED
     algorithms/cv_road_centering.c)
 add_library(fogrescue_example_sensor_fusion_speed_guard SHARED
     algorithms/sensor_fusion_speed_guard.c)
+add_library(fogrescue_example_multirate_task_controller SHARED
+    algorithms/multirate_task_controller.c)
 
 foreach(example_target
         fogrescue_example_cv_road_centering
-        fogrescue_example_sensor_fusion_speed_guard)
+        fogrescue_example_sensor_fusion_speed_guard
+        fogrescue_example_multirate_task_controller)
     target_include_directories(${example_target} PRIVATE ${PROJECT_SOURCE_DIR}/include)
     target_compile_definitions(${example_target} PRIVATE FOGRE_ALGORITHM_BUILDING_DLL)
     set_target_properties(${example_target} PROPERTIES

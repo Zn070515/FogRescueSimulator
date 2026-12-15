@@ -30,7 +30,7 @@
 - **LoongArch64 架构验证**：新增 `linux-loongarch64-cross` CMake preset 与 CI `loongarch64-cross` job，使用 LoongArch64 交叉工具链编译 core/algorithms、C ABI 插件与测试，并在 `qemu-loongarch64-static` 下运行全部测试；`fogre_behavior_probe` 输出固定 JSON，由 `tools/check_arch_behavior.py` 比较原生 x86_64 与 LoongArch64 的离散/浮点行为差异（当前 232 字段/68 浮点全部等价）；图形工作台仍仅在 PC 开发环境运行，不纳入 LoongArch 交叉构建。
 
 - **目标芯片算法服务时序（Target Timing，实验/未标定）**：新增 `TargetTimingScheduler` 与 Runtime 集成，模拟单服务台串行目标处理时间与 latest-wins pending 队列；结果在真实计算完成且目标完成时间到达后才应用，`--target-service-ms=<ms>` / `--target-realtime` 配置，实验日志/遥测/状态导出分别记录 PC 墙钟耗时、目标开始/完成时间与 deadline miss，不宣称仿真真实龙芯微架构；
-- **Developer Preview、C SDK 与实验场景包**：`examples/algorithms/` 提供无依赖 C ABI v2 示例插件（传统 CV 道路质心转向 + IMU/编码器/距离限速、无帧传感器融合限速）；CMake install/export（`find_package(FogRescue CONFIG REQUIRED)` 链接 `FogRescue::Core` / `FogRescue::Algorithms`）与 CPack ZIP 包（含头文件、静态库、示例 DLL/SO、配置与文档）；新增 `config/scenes/exp_intersection_signs.json`（交叉口/斑马线/停止线/标牌/QR/雾区/物理桶/虚拟行人）与 `config/scenes/exp_fog_corridor.json`（雾区走廊/路肩/双雾区/标牌/路障/虚拟行人）及配套实验任务；实验性可配置双视角显示（`DualViewDisplayConfig`、`--display-layout=dual --dual-view-corner=tr|tl|br|bl --dual-view-fraction=F --dual-view-margin=F --dual-view-border-px=N`，默认关闭，非官方协议），主视角 + 可配置副视角画中画经核心合成进入比赛显示/拍屏链路，状态与 Manifest 显式记录 `experimental_not_official`；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md)；
+- **Developer Preview、C SDK 与实验场景包**：`examples/algorithms/` 提供无依赖 C ABI v2 示例插件（传统 CV 道路质心转向 + IMU/编码器/距离限速、无帧传感器融合限速）与 C ABI v3 多速率任务示例（`multirate_task_controller`：OBSERVATION/DECISION/CONTROL/EMERGENCY 位掩码与任务分派）；C ABI v3 新增任务感知入口/视图/ops 与 `accepted_task_kinds` 掩码，`DynamicAlgorithm` 按 v3→v2→v1 兼容加载并将 decision/control/emergency 任务转发给声明接受的插件，v1/v2 保持 observation-only；CMake install/export（`find_package(FogRescue CONFIG REQUIRED)` 链接 `FogRescue::Core` / `FogRescue::Algorithms`）与 CPack ZIP 包（含头文件、静态库、示例 DLL/SO、配置与文档）；新增 `config/scenes/exp_intersection_signs.json`（交叉口/斑马线/停止线/标牌/QR/雾区/物理桶/虚拟行人）与 `config/scenes/exp_fog_corridor.json`（雾区走廊/路肩/双雾区/标牌/路障/虚拟行人）及配套实验任务；实验性可配置双视角显示（`DualViewDisplayConfig`、`--display-layout=dual --dual-view-corner=tr|tl|br|bl --dual-view-fraction=F --dual-view-margin=F --dual-view-border-px=N`，默认关闭，非官方协议），主视角 + 可配置副视角画中画经核心合成进入比赛显示/拍屏链路，状态与 Manifest 显式记录 `experimental_not_official`；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md)；
 - **二进制帧旁路存储与回放（FGFS v1）**：`ExperimentFrameStore` / `FrameStoreReader` 将观测帧像素写入独立侧车文件 `experiment.frames.bin`（逐帧 CRC-32、按 `record_index` 索引、`frame_stride` 抽帧、`max_bytes` 硬上限，支持 `drop_new` 与 `drop_oldest` 原地压缩淘汰），观测事件只保留紧凑 `frame_store` 引用，不再用 Base64 膨胀 JSON；Manifest 升级为 v4 并记录 frame_store 身份；工作台 CLI `--frame-store=on|off --frame-store-budget-mb=N --frame-store-stride=N --frame-store-overflow=drop_oldest|drop_new`，状态 JSON 导出存储统计；Replay Workspace 自动加载侧车并按引用校验/解码，显式报告缺失、损坏 CRC、无效文件名与已淘汰记录，同时兼容旧 Base64 日志；长时录制可通过较小 stride 与有界预算控制磁盘占用；
 - **离线确定性重仿真与算法替换分支**：新增 `core/resimulation` 与 `fogrescue_resim` CLI（默认构建并安装到 Developer Preview `bin/`）：从 Manifest 重建场景/运行时/传感器/定位/碰撞/任务/多速率/目标时序/`TestVehicleStub` 或 `ExperimentalKinematicVehicleModel` 参数与初始位姿等配置，按原始提交时间注入录制帧（FGFS 侧车或旧内联 Base64，不合成像素），在全新确定性同步运行时上重执行并归一化对比事件（剔除挂钟耗时/代际/像素存储字段），支持同算法复现验证（`--require-match`）以及替换为 Demo/C ABI 插件/ONNX/TFLite 模型的分支实验；日志不完整/异步/中途参数变更或算法切换/已交付帧缺像素/非尾随缺帧均显式拒绝，末尾未观测 pending 帧后缀跳过并告警；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 与 `docs/adr/036-offline-resimulation-and-branch-execution.md`；
 - **实验性阿克曼/自行车运动学测试车辆（显式未标定参数）**：新增 `ExperimentalKinematicVehicleModel`（精确圆弧积分、前轮角/舵机显式映射/偏航率三种 `SteeringKind` 语义、速度与前轮角限幅、采样保持、NaN 安全、reset；`model_id=ExperimentalKinematicVehicleModel` 且 `UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL`），无任何实车假设默认值，必须显式提供 `--wheelbase-m --max-front-wheel-rad --max-speed-mps [--servo-to-wheel-rad]` 并 opt-in `--vehicle-model=kinematic_test`；默认仍为 `TestVehicleStub`；参数写入 Manifest `vehicle.parameters` 并可由 `fogrescue_resim` 重建；该模型仅用于转向/轨迹/任务交互测试，不代表实车动力学预测或 A12 标定；详见 ADR-037；
@@ -80,7 +80,7 @@ build/windows-msvc-debug/poc/workbench_demo/fogrescue_workbench_demo.exe config/
 
 ### Developer Preview 打包与示例插件（C SDK）
 
-默认构建同时生成两个 C ABI v2 示例插件；可生成可分发 ZIP 包并查看 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 中的 C SDK、实验场景库与实验双视角说明：
+默认构建同时生成三个 C ABI 示例插件（两个 v2 + 一个 v3 多速率）；可生成可分发 ZIP 包并查看 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 中的 C SDK、实验场景库与实验双视角说明：
 
 ```powershell
 cmake --preset windows-msvc-release
@@ -214,7 +214,7 @@ FogRescueSimulator/
 │   └── reports/           # 工具链探测与构建/测试验证记录
 ├── spec/                  # 机器可读需求索引与样例配置草案（未标定）
 ├── cmake/                 # find_package(FogRescue) 导出配置模板
-├── examples/              # C SDK 示例算法源码与 CMake（C ABI v2，默认构建）
+├── examples/              # C SDK 示例算法源码与 CMake（C ABI v2/v3，默认构建）
 ├── poc/resim/             # 离线确定性重仿真/分支执行 CLI（fogrescue_resim）
 ├── include/fogrescue/     # 公共头文件（c_api / core / algorithms / render）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
