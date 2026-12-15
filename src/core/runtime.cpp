@@ -1032,6 +1032,10 @@ void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
         return;
     }
 
+    if (result.debug.session_generation == 0U) {
+        result.debug.session_generation = bundle.session_generation;
+    }
+
     auto record_debug = [&](DebugOutput const& debug) {
         push_bounded(debug_outputs_, debug, config_.history.max_debug_outputs,
                      history_dropped_count_);

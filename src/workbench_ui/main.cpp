@@ -214,6 +214,7 @@ struct UiActions
     bool algorithm_toggle_auto = false;
     bool activate_model = false;
     bool activate_algorithm = false;
+    bool activate_demo = false;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -835,12 +836,21 @@ auto summarize_event(std::string const& kind, std::string const& payload_json) -
 void update_timeline(WorkbenchSession& session, UiState& state)
 {
     auto const& events = session.events();
+    if (!events.empty() && events.back().sequence < state.last_event_sequence) {
+        // A fresh recorder restarted its sequence space; drop stale UI entries.
+        state.last_event_sequence = 0;
+        state.timeline.clear();
+    }
     std::vector<fogrescue::core::ExperimentEvent const*> fresh;
+    constexpr std::size_t kMaxTimelineEntries = 400U;
     for (auto it = events.rbegin(); it != events.rend(); ++it) {
         if (it->sequence <= state.last_event_sequence) {
             break;
         }
         fresh.push_back(&(*it));
+        if (fresh.size() >= kMaxTimelineEntries) {
+            break;
+        }
     }
     for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) {
         TimelineEntry entry;
@@ -852,7 +862,7 @@ void update_timeline(WorkbenchSession& session, UiState& state)
         state.timeline.push_back(std::move(entry));
         state.last_event_sequence = (*it)->sequence;
     }
-    while (state.timeline.size() > 400U) {
+    while (state.timeline.size() > kMaxTimelineEntries) {
         state.timeline.pop_front();
     }
 }
@@ -1113,7 +1123,7 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
     BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
                      static_cast<int>(content.w), static_cast<int>(content.h));
     float y = content.y;
-    const float line_h = 17.0f;
+    const float line_h = 16.0f;
     auto line = [&](std::string const& text, Color color = kColorText) {
         if (y + 13.0f > content.bottom()) {
             return;
@@ -1199,8 +1209,18 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
              kColorAccent);
     }
     if (session.runtime().collision_event_count() > 0U) {
-        line(fmt("collisions=%llu (uncalibrated envelope)",
-                 static_cast<unsigned long long>(session.runtime().collision_event_count())),
+        std::size_t physical = 0;
+        std::size_t virtual_task = 0;
+        for (auto const& event : session.runtime().collision_events()) {
+            if (event.interaction == fogrescue::core::InteractionKind::kPhysical) {
+                ++physical;
+            } else {
+                ++virtual_task;
+            }
+        }
+        line(fmt("collisions=%llu physical=%zu virtual_task=%zu (uncalibrated)",
+                 static_cast<unsigned long long>(session.runtime().collision_event_count()),
+                 physical, virtual_task),
              kColorYellow);
     }
     if (const auto* localization = session.runtime().latest_localization();
@@ -1329,6 +1349,9 @@ void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, R
     if (draw_button(font, next_button(48.0f), "Algo", false, true, interactive, kColorOrange)) {
         actions.algorithm_toggle_page = true;
     }
+    if (draw_button(font, next_button(84.0f), "Use Demo", false, true, interactive, kColorGreen)) {
+        actions.activate_demo = true;
+    }
 
     const auto config = session.algorithm_config();
     const float row2_y = content.y + 29.0f;
@@ -1391,6 +1414,9 @@ void draw_model_controls_panel(Font font, ModelWorkspace const* workspace, UiSta
     if (draw_button(font, next_button(88.0f), "Use Active", false, ready, interactive,
                     kColorOrange)) {
         actions.activate_model = true;
+    }
+    if (draw_button(font, next_button(84.0f), "Use Demo", false, true, interactive, kColorGreen)) {
+        actions.activate_demo = true;
     }
     draw_text(font,
               trim_to_width(font,
@@ -1699,7 +1725,7 @@ void draw_model_result_panel(Font font, WorkbenchSession& session, ModelWorkspac
 void draw_algorithm_controls_panel(Font font, AlgorithmWorkspace const* workspace, UiState& state,
                                    RectF rect, bool interactive, UiActions& actions)
 {
-    RectF const content = draw_panel(font, rect, "ALGORITHM WORKSPACE (C ABI v1)");
+    RectF const content = draw_panel(font, rect, "ALGORITHM WORKSPACE (C ABI v1/v2)");
     float x = content.x;
     const float y = content.y;
     const float h = 26.0f;
@@ -1725,6 +1751,9 @@ void draw_algorithm_controls_panel(Font font, AlgorithmWorkspace const* workspac
     if (draw_button(font, next_button(88.0f), "Use Active", false, ready, interactive,
                     kColorOrange)) {
         actions.activate_algorithm = true;
+    }
+    if (draw_button(font, next_button(84.0f), "Use Demo", false, true, interactive, kColorGreen)) {
+        actions.activate_demo = true;
     }
     draw_text(font,
               trim_to_width(font,
@@ -1826,7 +1855,7 @@ void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace,
         return;
     }
     if (algo_state->status == "ready") {
-        draw_line("STATUS: READY  (C ABI v1 plugin loaded)", kColorGreen);
+        draw_line("STATUS: READY  (C ABI v1/v2 plugin loaded)", kColorGreen);
     } else if (algo_state->status == "error") {
         draw_line("STATUS: ERROR  (plugin not runnable)", kColorRed);
     } else {
@@ -1834,7 +1863,7 @@ void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace,
     }
     draw_line(fmt("inspection panel; runtime active algorithm: %s", active_algorithm_id.c_str()),
               kColorMuted, 11.0f);
-    draw_line("ABI: C ABI v1 (fogre_algorithm_get_ops_v1)");
+    draw_line("ABI: C ABI v1/v2 (prefers fogre_algorithm_get_ops_v2; falls back to v1)");
     if (algo_state->configured) {
         draw_line(fmt("plugin: %s",
                       algo_state->plugin_file.empty() ? "-" : algo_state->plugin_file.c_str()),
@@ -2095,8 +2124,8 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
             font, state, RectF{left_x + obs_w + margin, lower_y, timeline_w, lower_h}, interactive);
 
         const float controls_h = std::min(118.0f, content_h * 0.20f);
-        const float telemetry_h = content_h * 0.26f;
-        const float command_h = content_h * 0.18f;
+        const float telemetry_h = content_h * 0.34f;
+        const float command_h = content_h * 0.14f;
         const float plots_h =
             std::max(60.0f, content_h - controls_h - telemetry_h - command_h - margin * 3.0f);
         float ry = content_y;
@@ -2227,6 +2256,17 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         state.status_message =
             state.algorithm_auto_run ? "Algorithm Auto-run enabled" : "Algorithm Auto-run disabled";
         state.status_error = false;
+    }
+    if (actions.activate_demo) {
+        const std::string error = session.set_active_demo_algorithm();
+        if (error.empty()) {
+            state.status_message =
+                fmt("Active algorithm switched: %s", session.active_algorithm_id().c_str());
+            state.status_error = false;
+        } else {
+            state.status_message = "Use Demo failed: " + error;
+            state.status_error = true;
+        }
     }
     if (actions.activate_model && model_workspace != nullptr) {
         const auto& mc = model_workspace->config();
@@ -2453,6 +2493,9 @@ auto build_session_config(CliOptions const& options,
         options.algorithm_mode == "async"
             ? fogrescue::core::AlgorithmExecutionMode::kAsynchronousWorker
             : fogrescue::core::AlgorithmExecutionMode::kDeterministicSynchronous;
+    // Workbench demo: stop instead of holding the last command when the camera
+    // loses the road (blank/off-road frames produce an explicit zero command).
+    config.algorithm.stop_when_road_lost = true;
     if (!options.entity_velocities.empty() || !options.entity_paths.empty()) {
         fogrescue::core::EntityDynamicsConfig dynamics;
         for (auto const& item : options.entity_velocities) {

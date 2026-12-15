@@ -324,7 +324,8 @@ auto AlgorithmWorkspace::state_json(bool has_latest, std::uint64_t latest_frame_
     root["error"] = state_.error_message;
     root["reload_error"] = state_.reload_error;
     root["run_error"] = state_.run_error;
-    root["abi_version"] = 1;
+    root["abi_version"] = 2;
+    root["abi_versions_supported"] = Json::array({1, 2});
     root["plugin_file"] = state_.plugin_file;
     root["plugin_path_configured"] = !config_.plugin_path.empty();
     root["reload_count"] = state_.reload_count;

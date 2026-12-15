@@ -30,10 +30,19 @@ struct ExperimentEvent
     std::string payload_json;  // JSON value, usually an object
 };
 
+enum class ExperimentLogOverflow : std::uint8_t {
+    /// Keep the oldest events and drop newly arriving events once full.
+    kDropNew = 1,
+    /// Keep the newest events by evicting the oldest event once full (ring-buffer
+    /// behavior for long-running interactive workbench sessions).
+    kDropOldest = 2,
+};
+
 struct ExperimentRecorderConfig
 {
-    /// Bounded event log capacity. When full, newest events are dropped and counted.
+    /// Bounded event log capacity. Overflow behavior is selected by `overflow`.
     std::size_t max_events = 4096;
+    ExperimentLogOverflow overflow = ExperimentLogOverflow::kDropNew;
 };
 
 /// Bounded in-memory experiment event recorder with JSON/CSV export.

@@ -137,7 +137,10 @@ void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::strin
     const Json payload = parse_json_value(payload_json, "$.payload");
     if (events_.size() >= config_.max_events) {
         ++dropped_events_;
-        return;
+        if (config_.overflow != ExperimentLogOverflow::kDropOldest || events_.empty()) {
+            return;
+        }
+        events_.erase(events_.begin());
     }
     ExperimentEvent event;
     event.sequence = events_.empty() ? 1U : events_.back().sequence + 1U;

@@ -1,18 +1,19 @@
-# 外部算法插件契约（C ABI v1）
+# 外部算法插件契约（C ABI v1/v2）
 
-本文档补充 `include/fogrescue/c_api/fogrescue_algorithm.h` 的运行期与构建期约束，面向通过共享库接入的比赛算法插件。ABI 仍是 v1 草案；所有约束均为实验/开发阶段约定，不表示官方竞赛协议。
+本文档补充 `include/fogrescue/c_api/fogrescue_algorithm.h` 的运行期与构建期约束，面向通过共享库接入的比赛算法插件。ABI 仍是实验性草案；所有约束均为实验/开发阶段约定，不表示官方竞赛协议。
 
 ## 1. 构建与 ABI
 
 - 只通过 C ABI 头文件交换 POD 结构；不得在边界传递 C++ 类型、STL 容器、异常对象或 `std::string`。
-- 插件必须导出 `fogre_algorithm_get_ops_v1` 并正确填写 `ops.struct_size`（等于 `sizeof(fogre_algorithm_ops_t)`）与 `ops.abi_version`（等于 `FOGRE_ALGORITHM_ABI_VERSION`）；`on_init`/`on_step` 必须非空，`on_reset`/`on_shutdown` 可为 NULL。
-- 插件与宿主应为同一平台、同一架构，并尽量使用兼容的工具链/CRT（尤其 Windows：不要跨不同 MSVC 运行库/编译器版本分配后释放内存）；Linux 下避免用 `-Bsymbolic` 等破坏 RTTI/符号唯一性的选项（虽然 v1 不传递 C++ 异常类型）。
-- 头文件字段顺序与版本由 `tests/test_c_header.c` 的 C `_Static_assert` 与 `core.c_algorithm_adapter` 校验；修改字段必须评估 ABI 兼容并更新版本/测试。
+- v1 插件必须导出 `fogre_algorithm_get_ops_v1` 并正确填写 `ops.struct_size`（等于 `sizeof(fogre_algorithm_ops_t)`）与 `ops.abi_version`（等于 `FOGRE_ALGORITHM_ABI_VERSION`）；`on_init`/`on_step` 必须非空，`on_reset`/`on_shutdown` 可为 NULL。
+- v2 插件导出 `fogre_algorithm_get_ops_v2` 并填写 `fogre_algorithm_ops_v2_t`（`struct_size` 等于 `sizeof(fogre_algorithm_ops_v2_t)`，`abi_version` 等于 `FOGRE_ALGORITHM_ABI_VERSION_V2`）。`fogre_observation_view_v2_t` 提供可选帧、IMU、编码器与距离传感器（雷达/ToF）观测；传感器类观测可在无相机帧时独立触发 `on_step`。宿主优先加载 v2，未导出 v2 时回退 v1。
+- 插件与宿主应为同一平台、同一架构，并尽量使用兼容的工具链/CRT（尤其 Windows：不要跨不同 MSVC 运行库/编译器版本分配后释放内存）；Linux 下避免用 `-Bsymbolic` 等破坏 RTTI/符号唯一性的选项（虽然 ABI 不传递 C++ 异常类型）。
+- 头文件字段顺序与版本由 `tests/test_c_header.c` 的 C 兼容性检查与 `core.c_algorithm_adapter` 校验；修改字段必须评估 ABI 兼容并更新版本/测试。
 
 ## 2. 生命周期与线程
 
 - `on_init` / `on_step` / `on_reset` / `on_shutdown` 由宿主串行调用（同步模式下在仿真线程，异步模式下 `on_step` 在宿主 worker 线程，生命周期回调在主线程且等待在途 `on_step` 完成）。
-- 插件**不得**把宿主传入的 `fogre_observation_view_t`、`frame.data`、`debug_sink` 指针保存到 `on_step` 返回之后使用；这些指针只在本次调用期间有效。
+- 插件**不得**把宿主传入的 `fogre_observation_view_t`/`fogre_observation_view_v2_t`、`frame.data`、`range_sensors`、`debug_sink` 指针保存到 `on_step` 返回之后使用；这些指针只在本次调用期间有效。
 - 插件若自行创建线程、定时器、异步回调或全局对象：
   - 必须在 `on_shutdown` 返回前停止并 join/回收所有线程与资源；
   - `dlclose`/`FreeLibrary` 时任何线程仍在该库代码栈帧中或仍持有库内函数/数据指针属于未定义行为；
@@ -33,4 +34,4 @@
 ## 5. 宿主保障与已知限制
 
 - 宿主侧已有：`AlgorithmSlot` 延迟旧后端 `on_shutdown` 直到在途 `on_step` 返回；异步 worker 线程 `stop/join`；实验/运行日志与状态导出；C ABI 结构版本/大小校验；debug sink 异常与输出上限；C 头文件字段顺序静态断言。
-- 未实现：ABI v2 长度化字符串/传感器/定位传输、沙箱隔离、插件崩溃隔离（插件段错误会终止宿主进程）、跨编译器 ABI 兼容性自动检测。
+- 未实现：ABI 长度化字符串、场外定位传输（需规则确认）、沙箱隔离、插件崩溃隔离（插件段错误会终止宿主进程）、跨编译器 ABI 兼容性自动检测。

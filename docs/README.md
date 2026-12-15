@@ -48,6 +48,7 @@
 - [`adr/027-loongarch-cross-build-and-behavior-probe.md`](adr/027-loongarch-cross-build-and-behavior-probe.md) — LoongArch64 交叉编译测试与跨架构行为差异探针
 - [`adr/028-target-timing-service-model.md`](adr/028-target-timing-service-model.md) — 目标芯片算法服务时序模型（Target Timing 队列）
 - [`adr/029-world-observation-fidelity-sprint3.md`](adr/029-world-observation-fidelity-sprint3.md) — World & Observation Fidelity Sprint III（定位入画面、传感器缓存/积分、多速率与 C ABI v2、几何一致性、物理雾解耦、控制权 epoch）
+- [`adr/030-gui-usability-and-log-fixes.md`](adr/030-gui-usability-and-log-fixes.md) — GUI 实测问题修复（事件日志环形缓冲、遥测布局与碰撞语义、Use Demo 回切、ABI v1/v2 标签、无帧 DebugOutput 代际、道路丢失停车）
 
 ## 验证报告
 
@@ -90,6 +91,7 @@
 - [`reports/2026-12-15-loongarch-cross-build-behavior-diff.md`](reports/2026-12-15-loongarch-cross-build-behavior-diff.md) — LoongArch64 交叉编译、QEMU 测试与跨架构行为差异验证报告
 - [`reports/2026-12-15-target-timing-service-model.md`](reports/2026-12-15-target-timing-service-model.md) — Target Timing 目标芯片算法服务时序模型验证报告
 - [`reports/2026-12-15-sprint3-world-observation-fidelity.md`](reports/2026-12-15-sprint3-world-observation-fidelity.md) — World & Observation Fidelity Sprint III（虚实定位显示链路、多速率传感器/ABI v2、几何与雾语义、控制权隔离）验证报告
+- [`reports/2026-12-15-gui-usability-and-log-fixes.md`](reports/2026-12-15-gui-usability-and-log-fixes.md) — GUI 实测问题修复验证报告（事件日志环形缓冲/Reset、遥测面板、Use Demo、ABI v1/v2、DebugOutput 代际、演示道路丢失停车）
 
 ## 基线与配置
 

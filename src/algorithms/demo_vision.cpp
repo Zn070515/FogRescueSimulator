@@ -133,6 +133,13 @@ auto DemoVisionAlgorithm::on_step(ObservationBundle const& observation, TimeNs) 
     char text[160] = {};
     if (!road_found) {
         result.debug.texts.push_back("road_not_found");
+        if (config_.stop_when_road_lost) {
+            AlgorithmCommandIntent stop;
+            stop.speed_mps = 0.0;
+            stop.steering_kind = SteeringKind::kFrontWheelRad;
+            stop.steering_value = 0.0;
+            result.command = stop;
+        }
         return result;
     }
 

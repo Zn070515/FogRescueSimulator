@@ -16,6 +16,7 @@ using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
 using fogrescue::core::AppliedCommand;
 using fogrescue::core::ExperimentLogError;
+using fogrescue::core::ExperimentLogOverflow;
 using fogrescue::core::ExperimentRecorder;
 using fogrescue::core::ExperimentRecorderConfig;
 using fogrescue::core::ExperimentReplay;
@@ -193,6 +194,27 @@ void test_recorder_and_replay()
     const std::string csv = recorder.export_csv();
     FOGRE_CHECK(csv.rfind("sequence,sim_time_ns,session_generation,kind,payload_json\n", 0) == 0);
     FOGRE_CHECK(std::count(csv.begin(), csv.end(), '\n') == 4);
+
+    // Ring-buffer policy keeps the newest events and preserves monotonic sequence.
+    {
+        ExperimentRecorderConfig ring_config;
+        ring_config.max_events = 3;
+        ring_config.overflow = ExperimentLogOverflow::kDropOldest;
+        ExperimentRecorder ring(ring_config, "{}");
+        for (int i = 0; i < 5; ++i) {
+            Json payload = Json::object();
+            payload["value"] = i;
+            ring.record(static_cast<TimeNs>(i) * 1000, "tick", payload.dump());
+        }
+        FOGRE_CHECK(ring.events().size() == 3U);
+        FOGRE_CHECK(ring.dropped_events() == 2U);
+        if (ring.events().size() == 3U) {
+            FOGRE_CHECK(ring.events()[0].sequence == 3U);
+            FOGRE_CHECK(ring.events()[1].sequence == 4U);
+            FOGRE_CHECK(ring.events()[2].sequence == 5U);
+            FOGRE_CHECK(ring.events()[2].sim_time_ns == 4000);
+        }
+    }
 
     ExperimentReplay replay(log);
     FOGRE_CHECK(replay.remaining() == 3);
@@ -512,6 +534,20 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     const AppliedCommand& new_command = controller.runtime().effective_commands()[0];
     FOGRE_CHECK(new_command.session_generation == 2);
     FOGRE_CHECK(new_command.command_sequence == 1);
+
+    // Even after a full ring-buffer log, reset must still record session_reset.
+    {
+        WorkbenchConfig small_log = base_config(scene);
+        small_log.log.max_events = 1;
+        small_log.log.overflow = ExperimentLogOverflow::kDropOldest;
+        ScriptedAlgorithm small_algorithm;
+        WorkbenchController small_controller(small_log, small_algorithm);
+        FOGRE_CHECK(small_controller.recorder().events().size() == 1U);
+        small_controller.reset(5'000'000);
+        FOGRE_CHECK(small_controller.recorder().events().size() == 1U);
+        FOGRE_CHECK(small_controller.recorder().events().back().kind == "session_reset");
+        FOGRE_CHECK(small_controller.recorder().dropped_events() == 1U);
+    }
 }
 
 void test_bounded_runtime_history(SceneDefinition const& scene)

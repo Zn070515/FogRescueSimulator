@@ -46,9 +46,9 @@ struct AlgorithmWorkspaceState
     std::vector<fogrescue::core::DebugDetection> detections;
 };
 
-/// Algorithm inspection workspace: loads an external C ABI v1 algorithm shared
-/// library via DynamicAlgorithm, supports failure-safe hot reload while paused,
-/// runs it synchronously on an observation frame and records real command
+/// Algorithm inspection workspace: loads an external C ABI v1/v2 algorithm shared
+/// library via DynamicAlgorithm (v2 preferred, v1 fallback), supports failure-safe
+/// hot reload while paused, runs it on an observation frame and records real command
 /// intent/debug output/wall timing. Never fabricates outputs or mutates world state.
 class AlgorithmWorkspace
 {

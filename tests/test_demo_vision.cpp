@@ -148,6 +148,19 @@ int main()
         FOGRE_CHECK(!result.command.has_value());
         FOGRE_CHECK(result.debug.source_frame_id == 14);
         FOGRE_CHECK(algorithm.frames_processed() == 1);
+
+        // Workbench demo mode opts into an explicit safe stop on road loss.
+        DemoVisionConfig stop_config;
+        stop_config.stop_when_road_lost = true;
+        DemoVisionAlgorithm stop_algorithm(stop_config);
+        auto stop_result = stop_algorithm.on_step(bundle_for(make_frame(pixels, 15)), 0);
+        FOGRE_CHECK(stop_result.status == fogrescue::core::AlgorithmStatus::kOk);
+        FOGRE_CHECK(stop_result.command.has_value());
+        if (stop_result.command) {
+            FOGRE_CHECK_NEAR(stop_result.command->speed_mps, 0.0, 1e-12);
+            FOGRE_CHECK_NEAR(stop_result.command->steering_value, 0.0, 1e-12);
+            FOGRE_CHECK(stop_result.command->steering_kind == SteeringKind::kFrontWheelRad);
+        }
     }
 
     // No frame in bundle: returns ok without command; reset clears counters.

@@ -59,7 +59,10 @@ def main() -> int:
     check(workbench_path.is_file(), "workbench_state.json exists")
     workbench = json.loads(workbench_path.read_text(encoding="utf-8")) if workbench_path.is_file() else {}
     latest_obs = workbench.get("latest_observation") or {}
-    check(state.get("abi_version") == 1, "algorithm state reports C ABI v1")
+    check(state.get("abi_version") == 2,
+          "algorithm state reports C ABI v2 (v1 compatible)")
+    check(set(state.get("abi_versions_supported", [])) == {1, 2},
+          "algorithm state reports supported ABI versions [1, 2]")
     check(state.get("status") == args.expect_status,
           f"algorithm status = {state.get('status')!r} expected {args.expect_status!r}")
     check(state.get("latest_has_observation") is True,

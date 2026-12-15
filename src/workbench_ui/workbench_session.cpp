@@ -161,7 +161,8 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.algorithm_epoch_provider = [this]() {
         return algorithm_slot_->switch_count();
     };
-    workbench_config.log.max_events = 2048;
+    workbench_config.log.max_events = 8192;
+    workbench_config.log.overflow = core::ExperimentLogOverflow::kDropOldest;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;

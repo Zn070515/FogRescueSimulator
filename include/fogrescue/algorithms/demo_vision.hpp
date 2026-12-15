@@ -17,6 +17,10 @@ struct DemoVisionConfig
     double red_area_threshold = 0.001;
     /// Minimum RGB channel value for road pixels.
     double min_road_brightness = 200.0;
+    /// When true, a delivered frame without detectable road emits an explicit
+    /// zero-speed/straight command instead of leaving the runtime to hold the
+    /// previous command. Default false preserves "no command on lost road".
+    bool stop_when_road_lost = false;
 };
 
 /// Deterministic demonstration algorithm that processes only Frame pixels:

@@ -118,6 +118,10 @@ int main()
             FOGRE_CHECK(!call.has_frame);
             FOGRE_CHECK(call.has_imu);
         }
+        FOGRE_CHECK(!runtime.debug_outputs().empty());
+        if (!runtime.debug_outputs().empty()) {
+            FOGRE_CHECK(runtime.debug_outputs().back().session_generation == runtime.generation());
+        }
         // Samples due at 2.5ms (initial), 10ms and 20ms.
         FOGRE_CHECK(algorithm.calls.size() == 3U);
         if (algorithm.calls.size() == 3U) {

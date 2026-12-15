@@ -301,7 +301,9 @@ int main()
         FOGRE_CHECK(!workspace.submit_frame(frame));
         FOGRE_CHECK(!workspace.poll_async());
         FOGRE_CHECK(workspace.state().reload_count == 0);
-        FOGRE_CHECK(workspace.state_json(true, 1, 1).find("\"abi_version\": 1") !=
+        FOGRE_CHECK(workspace.state_json(true, 1, 1).find("\"abi_version\": 2") !=
+                    std::string::npos);
+        FOGRE_CHECK(workspace.state_json(true, 1, 1).find("\"abi_versions_supported\"") !=
                     std::string::npos);
 
         AlgorithmWorkspaceConfig missing;
