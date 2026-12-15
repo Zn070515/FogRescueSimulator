@@ -418,7 +418,7 @@ auto decode_rgb(std::span<const std::uint8_t> encoded, std::size_t raw_bytes)
             continue;
         }
         // tag == kTagRun: 0xC0..0xFD; 0xFE/0xFF handled above.
-        const std::size_t run_length = static_cast<std::size_t>((op & 0x3FU) + 1U);
+        const std::size_t run_length = static_cast<std::size_t>(op & 0x3FU) + 1U;
         if (run_length > 62U || run_length > reader.remaining_output() / 3U) {
             throw FrameCodecError("FRSQ run exceeds expected output");
         }
@@ -495,7 +495,7 @@ auto decode_gray(std::span<const std::uint8_t> encoded, std::size_t raw_bytes)
         if (tag == kTagLuma) {
             throw FrameCodecError("FRSQ GRAY reserved opcode encountered");
         }
-        const std::size_t run_length = static_cast<std::size_t>((op & 0x3FU) + 1U);
+        const std::size_t run_length = static_cast<std::size_t>(op & 0x3FU) + 1U;
         if (run_length > 62U || run_length > reader.remaining_output()) {
             throw FrameCodecError("FRSQ run exceeds expected output");
         }
