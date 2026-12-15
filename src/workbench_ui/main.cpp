@@ -29,6 +29,7 @@
 #include "fogrescue/render/renderer.hpp"
 #include "model_workspace.hpp"
 #include "raylib.h"
+#include "replay_workspace.hpp"
 #include "ui_canvas.hpp"
 #include "workbench_session.hpp"
 
@@ -75,6 +76,9 @@ using fogrescue::workbench_ui::ModelWorkspaceState;
 using fogrescue::workbench_ui::PlotPoint;
 using fogrescue::workbench_ui::PlotSeries;
 using fogrescue::workbench_ui::RectF;
+using fogrescue::workbench_ui::ReplayWorkspace;
+using fogrescue::workbench_ui::ReplayWorkspaceConfig;
+using fogrescue::workbench_ui::ReplayWorkspaceState;
 using fogrescue::workbench_ui::text_width;
 using fogrescue::workbench_ui::TextureSlot;
 using fogrescue::workbench_ui::WorkbenchSession;
@@ -117,11 +121,14 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::filesystem::path ort_library_path;
     std::filesystem::path litert_library_path;
     std::string page = "main";
+    std::filesystem::path replay_log_path;
+    bool replay_log_supplied = false;
     std::filesystem::path algorithm_plugin_path;
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
     bool sensor_triggered_algorithm = false;
+    bool record_frame_pixels = false;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool collisions_enabled = false;
@@ -189,6 +196,14 @@ struct UiState
     std::uint64_t algorithm_auto_generation = 0;
     bool model_manual_pending = false;
     bool algorithm_manual_pending = false;
+
+    // Replay preview texture cache key.
+    bool replay_tex_valid = false;
+    std::uint64_t replay_tex_frame_id = 0;
+    std::uint64_t replay_tex_generation = 0;
+    std::uint64_t replay_tex_width = 0;
+    std::uint64_t replay_tex_height = 0;
+    std::uint64_t replay_tex_load_serial = 0;
 };
 
 struct UiActions
@@ -215,6 +230,18 @@ struct UiActions
     bool activate_model = false;
     bool activate_algorithm = false;
     bool activate_demo = false;
+    // Replay workspace actions.
+    bool replay_toggle_page = false;
+    bool replay_reload = false;
+    bool replay_toggle_play = false;
+    bool replay_step_prev = false;
+    bool replay_step_next = false;
+    bool replay_back_100ms = false;
+    bool replay_forward_100ms = false;
+    bool replay_seek_start = false;
+    bool replay_seek_end = false;
+    bool replay_cycle_generation = false;
+    double replay_seek_fraction = -1.0;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -303,12 +330,13 @@ CliOptions parse_args(int argc, char** argv)
             "[--seed=N] [--obs-delay-ms=F] [--obs-jitter-ms=F] [--cmd-delay-ms=F] "
             "[--cmd-jitter-ms=F] [--speed-sigma=F] [--steer-sigma=F] [--window=WxH] "
             "[--font=path] [--auto-steps=N] [--auto-param=name=value]... [--auto-reset] "
-            "[--tab=0..4] [--page=main|model|algorithm] [--screenshot=path] [--hidden] "
+            "[--tab=0..4] [--page=main|model|algorithm|replay] [--replay-log=<experiment.json>] "
+            "[--screenshot=path] [--hidden] "
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
             "[--algorithm-mode=sync|async] [--sensors=on|off] [--sensor-triggered=on|off] "
-            "[--range-fog=<1/m>] "
+            "[--record-frame-pixels=on|off] [--range-fog=<1/m>] "
             "[--localization=on|off] "
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
             "[--target-realtime] "
@@ -373,8 +401,15 @@ CliOptions parse_args(int argc, char** argv)
             options.litert_library_path = arg.substr(17U);
         } else if (arg.rfind("--page=", 0) == 0) {
             options.page = arg.substr(7U);
-            if (options.page != "main" && options.page != "model" && options.page != "algorithm") {
-                throw std::invalid_argument("--page must be main, model or algorithm");
+            if (options.page != "main" && options.page != "model" && options.page != "algorithm" &&
+                options.page != "replay") {
+                throw std::invalid_argument("--page must be main, model, algorithm or replay");
+            }
+        } else if (arg.rfind("--replay-log=", 0) == 0) {
+            options.replay_log_path = arg.substr(13U);
+            options.replay_log_supplied = true;
+            if (options.replay_log_path.empty()) {
+                throw std::invalid_argument("--replay-log requires an experiment JSON path");
             }
         } else if (arg.rfind("--algorithm-plugin=", 0) == 0) {
             options.algorithm_plugin_path = arg.substr(19U);
@@ -406,6 +441,15 @@ CliOptions parse_args(int argc, char** argv)
                 options.sensor_triggered_algorithm = false;
             } else {
                 throw std::invalid_argument("--sensor-triggered must be on or off");
+            }
+        } else if (arg.rfind("--record-frame-pixels=", 0) == 0) {
+            const std::string value = arg.substr(22U);
+            if (value == "on") {
+                options.record_frame_pixels = true;
+            } else if (value == "off") {
+                options.record_frame_pixels = false;
+            } else {
+                throw std::invalid_argument("--record-frame-pixels must be on or off");
             }
         } else if (arg.rfind("--localization=", 0) == 0) {
             const std::string value = arg.substr(15U);
@@ -706,6 +750,56 @@ auto build_algorithm_config(CliOptions const& options) -> AlgorithmWorkspaceConf
     config.plugin_path = options.algorithm_plugin_path;
     config.supplied_any_option = !options.algorithm_plugin_path.empty();
     return config;
+}
+
+auto build_replay_config(CliOptions const& options) -> ReplayWorkspaceConfig
+{
+    ReplayWorkspaceConfig config;
+    if (options.replay_log_supplied) {
+        config.log_path = options.replay_log_path;
+        config.supplied_any_option = true;
+        return config;
+    }
+    const std::filesystem::path default_log = options.out_dir / "experiment.json";
+    config.log_path = default_log;
+    config.supplied_any_option = std::filesystem::exists(default_log);
+    return config;
+}
+
+void update_replay_preview_texture(ReplayWorkspace const* workspace, UiState& state,
+                                   TextureSlot& replay_tex)
+{
+    if (workspace == nullptr) {
+        if (replay_tex.valid()) {
+            replay_tex.clear();
+        }
+        state.replay_tex_valid = false;
+        return;
+    }
+    const ReplayWorkspaceState& replay_state = workspace->state();
+    const auto& frame = replay_state.frame;
+    const bool has_frame = !frame.rgb.empty() && frame.width > 0 && frame.height > 0;
+    if (!has_frame) {
+        if (replay_tex.valid()) {
+            replay_tex.clear();
+        }
+        state.replay_tex_valid = false;
+        return;
+    }
+    const bool changed = !state.replay_tex_valid || state.replay_tex_frame_id != frame.frame_id ||
+                         state.replay_tex_generation != frame.generation ||
+                         state.replay_tex_width != static_cast<std::uint64_t>(frame.width) ||
+                         state.replay_tex_height != static_cast<std::uint64_t>(frame.height) ||
+                         state.replay_tex_load_serial != replay_state.load_serial;
+    if (changed) {
+        replay_tex.update(frame.width, frame.height, frame.rgb.data(), true);
+        state.replay_tex_frame_id = frame.frame_id;
+        state.replay_tex_generation = frame.generation;
+        state.replay_tex_width = static_cast<std::uint64_t>(frame.width);
+        state.replay_tex_height = static_cast<std::uint64_t>(frame.height);
+        state.replay_tex_load_serial = replay_state.load_serial;
+        state.replay_tex_valid = replay_tex.valid();
+    }
 }
 
 void update_model_preview_texture(ModelWorkspace const* workspace, UiState& state,
@@ -1323,34 +1417,37 @@ void draw_controls_panel(Font font, WorkbenchSession& session, UiState& state, R
         x += width + gap;
         return r;
     };
-    if (draw_button(font, next_button(52.0f), state.running ? "Pause" : "Run", state.running, true,
+    if (draw_button(font, next_button(48.0f), state.running ? "Pause" : "Run", state.running, true,
                     interactive, kColorGreen)) {
         actions.toggle_run = true;
     }
-    if (draw_button(font, next_button(38.0f), "Step", false, true, interactive, kColorAccent)) {
+    if (draw_button(font, next_button(36.0f), "Step", false, true, interactive, kColorAccent)) {
         actions.step = true;
     }
     if (draw_button(font, next_button(42.0f), "Reset", false, true, interactive, kColorRed)) {
         actions.reset = true;
     }
-    if (draw_button(font, next_button(62.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
+    if (draw_button(font, next_button(58.0f), fmt("Speed %s", kSpeedLabels[state.speed_index]),
                     false, true, interactive, kColorPurple)) {
         actions.cycle_speed = true;
     }
-    if (draw_button(font, next_button(48.0f), "JSON", false, true, interactive)) {
+    if (draw_button(font, next_button(42.0f), "JSON", false, true, interactive)) {
         actions.save_json = true;
     }
-    if (draw_button(font, next_button(44.0f), "CSV", false, true, interactive)) {
+    if (draw_button(font, next_button(38.0f), "CSV", false, true, interactive)) {
         actions.save_csv = true;
     }
-    if (draw_button(font, next_button(52.0f), "Model", false, true, interactive, kColorOrange)) {
+    if (draw_button(font, next_button(48.0f), "Model", false, true, interactive, kColorOrange)) {
         actions.toggle_page = true;
     }
-    if (draw_button(font, next_button(48.0f), "Algo", false, true, interactive, kColorOrange)) {
+    if (draw_button(font, next_button(44.0f), "Algo", false, true, interactive, kColorOrange)) {
         actions.algorithm_toggle_page = true;
     }
-    if (draw_button(font, next_button(84.0f), "Use Demo", false, true, interactive, kColorGreen)) {
+    if (draw_button(font, next_button(76.0f), "Use Demo", false, true, interactive, kColorGreen)) {
         actions.activate_demo = true;
+    }
+    if (draw_button(font, next_button(56.0f), "Replay", false, true, interactive, kColorAccent)) {
+        actions.replay_toggle_page = true;
     }
 
     const auto config = session.algorithm_config();
@@ -2004,6 +2101,354 @@ void draw_algorithm_page(Font font, WorkbenchSession& session, AlgorithmWorkspac
                                 RectF{right_x, ry, right_w_col, result_h});
 }
 
+void draw_replay_preview_panel(Font font, ReplayWorkspace const* workspace,
+                               TextureSlot const& preview_tex, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "REPLAY OBSERVATION FRAME (recorded pixels)");
+    if (workspace == nullptr) {
+        draw_text(font, "replay workspace unavailable", content.x + 6.0f, content.y + 6.0f, 13.0f,
+                  kColorMuted);
+        return;
+    }
+    const auto& rs = workspace->state();
+    if (rs.status == "not_configured") {
+        draw_text(font, "no replay log loaded", content.x + 6.0f, content.y + 6.0f, 13.0f,
+                  kColorMuted);
+        draw_text(font, "use --replay-log=<experiment.json> or save JSON then Reload",
+                  content.x + 6.0f, content.y + 24.0f, 12.0f, kColorMuted);
+        return;
+    }
+    if (rs.status == "error") {
+        draw_text(font, trim_to_width(font, "replay error: " + rs.error, 13.0f, content.w),
+                  content.x + 6.0f, content.y + 6.0f, 13.0f, kColorRed);
+        return;
+    }
+    const auto& frame = rs.frame;
+    if (!frame.rgb.empty() && frame.width > 0 && frame.height > 0 && preview_tex.valid()) {
+        const ImagePlacement placement =
+            draw_image_fit(preview_tex.texture(), preview_tex.width(), preview_tex.height(),
+                           content, kColorBackground);
+        if (placement.valid) {
+            const float strip_h = 22.0f;
+            DrawRectangleRec(
+                Rectangle{placement.image_rect.x, placement.image_rect.bottom() - strip_h,
+                          placement.image_rect.w, strip_h},
+                Color{10, 13, 18, 215});
+            const std::string caption =
+                fmt("REPLAY frame #%llu gen %llu capture %.1f ms (offline evidence, not live)",
+                    static_cast<unsigned long long>(frame.frame_id),
+                    static_cast<unsigned long long>(frame.generation),
+                    static_cast<double>(frame.capture_time_ns) / 1.0e6);
+            draw_text(font, trim_to_width(font, caption, 12.0f, placement.image_rect.w - 10.0f),
+                      placement.image_rect.x + 5.0f, placement.image_rect.bottom() - strip_h + 5.0f,
+                      12.0f, kColorAccent);
+        }
+        return;
+    }
+    const std::string note = frame.note.empty() ? "no recorded frame at cursor" : frame.note;
+    draw_text(font, trim_to_width(font, note, 13.0f, content.w), content.x + 6.0f, content.y + 6.0f,
+              13.0f, kColorMuted);
+    draw_text(font,
+              fmt("log: %s | frames with pixels: %llu", rs.log_file.c_str(),
+                  static_cast<unsigned long long>(rs.frames_with_pixels)),
+              content.x + 6.0f, content.y + 28.0f, 12.0f, kColorMuted);
+}
+
+void draw_replay_events_panel(Font font, ReplayWorkspace const* workspace, RectF rect)
+{
+    if (workspace == nullptr) {
+        draw_panel(font, rect, "REPLAY EVENTS");
+        return;
+    }
+    const auto& rs = workspace->state();
+    RectF const content = draw_panel(font, rect,
+                                     fmt("REPLAY EVENTS (prefix %zu / total %zu)",
+                                         rs.cursor_event_count, rs.event_count_in_generation));
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    if (rs.status != "loaded" || rs.event_count_in_generation == 0) {
+        draw_text(font,
+                  rs.status == "not_configured" ? "no replay log loaded"
+                                                : (rs.error.empty() ? "no events" : rs.error),
+                  content.x + 4.0f, content.y + 4.0f, 13.0f, kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    auto const& events = workspace->generation_events();
+    const float line_h = 17.0f;
+    const int max_rows = std::max(1, static_cast<int>((content.h - 4.0f) / line_h));
+    const std::size_t selected = rs.has_selected_event ? rs.selected_event_index : 0U;
+    const std::size_t total = events.size();
+    const std::size_t window_start =
+        total > static_cast<std::size_t>(max_rows) &&
+                selected + 3U > static_cast<std::size_t>(max_rows)
+            ? std::min(selected + 3U - static_cast<std::size_t>(max_rows),
+                       total - static_cast<std::size_t>(max_rows))
+            : 0U;
+    const std::size_t window_end =
+        std::min(total, window_start + static_cast<std::size_t>(max_rows));
+    float y = content.y;
+    for (std::size_t i = window_start; i < window_end; ++i) {
+        const auto& event = events[i];
+        const bool is_selected = rs.has_selected_event && i == selected;
+        const bool is_future = event.sim_time_ns > rs.cursor_time_ns;
+        if (is_selected) {
+            DrawRectangleRec(Rectangle{content.x, y - 1.0f, content.w, line_h - 1.0f},
+                             Color{42, 58, 82, 255});
+        }
+        const Color color = is_selected ? kColorAccent : (is_future ? kColorMuted : kColorText);
+        const std::string line =
+            fmt("%5llu  %8.1fms g%llu %-16s %s", static_cast<unsigned long long>(event.sequence),
+                static_cast<double>(event.sim_time_ns) / 1.0e6,
+                static_cast<unsigned long long>(event.session_generation), event.kind.c_str(),
+                summarize_event(event.kind, event.payload_json).c_str());
+        draw_text(font, trim_to_width(font, line, 11.5f, content.w - 4.0f), content.x + 2.0f, y,
+                  11.5f, color);
+        y += line_h;
+        if (y + 12.0f > content.bottom()) {
+            break;
+        }
+    }
+    EndScissorMode();
+}
+
+void draw_replay_controls_panel(Font font, ReplayWorkspace const* workspace, RectF rect,
+                                bool interactive, UiActions& actions)
+{
+    RectF const content = draw_panel(font, rect, "REPLAY CONTROLS");
+    const ReplayWorkspaceState* rs = workspace != nullptr ? &workspace->state() : nullptr;
+    const bool loaded = rs != nullptr && rs->loaded && rs->event_count_in_generation > 0;
+    float x = content.x;
+    const float row1 = content.y;
+    const float row2 = content.y + 31.0f;
+    const float h = 26.0f;
+    const float gap = 5.0f;
+    auto next = [&](float y, float width) -> RectF {
+        RectF r{x, y, width, h};
+        x += width + gap;
+        return r;
+    };
+    if (draw_button(font, next(row1, 54.0f), "Main", false, true, interactive, kColorAccent)) {
+        actions.go_main = true;
+    }
+    if (draw_button(font, next(row1, 64.0f), "Reload", false, true, interactive, kColorYellow)) {
+        actions.replay_reload = true;
+    }
+    const std::string gen_label =
+        rs != nullptr && !rs->generations.empty()
+            ? fmt("Gen %llu", static_cast<unsigned long long>(rs->selected_generation))
+            : "Gen -";
+    if (draw_button(font, next(row1, 88.0f), gen_label, false, loaded, interactive, kColorPurple)) {
+        actions.replay_cycle_generation = true;
+    }
+    if (draw_button(font, next(row1, 64.0f), rs != nullptr && rs->playing ? "Pause" : "Play",
+                    rs != nullptr && rs->playing, loaded, interactive, kColorGreen)) {
+        actions.replay_toggle_play = true;
+    }
+    x = content.x;
+    if (draw_button(font, next(row2, 48.0f), "Prev", false, loaded, interactive)) {
+        actions.replay_step_prev = true;
+    }
+    if (draw_button(font, next(row2, 48.0f), "Next", false, loaded, interactive)) {
+        actions.replay_step_next = true;
+    }
+    if (draw_button(font, next(row2, 62.0f), "-100ms", false, loaded, interactive)) {
+        actions.replay_back_100ms = true;
+    }
+    if (draw_button(font, next(row2, 62.0f), "+100ms", false, loaded, interactive)) {
+        actions.replay_forward_100ms = true;
+    }
+    if (draw_button(font, next(row2, 48.0f), "Start", false, loaded, interactive)) {
+        actions.replay_seek_start = true;
+    }
+    if (draw_button(font, next(row2, 40.0f), "End", false, loaded, interactive)) {
+        actions.replay_seek_end = true;
+    }
+
+    const float track_y = content.y + 64.0f;
+    if (track_y + 14.0f > content.bottom()) {
+        return;
+    }
+    const RectF track{content.x, track_y, content.w, 12.0f};
+    DrawRectangleRounded(Rectangle{track.x, track.y, track.w, track.h}, 0.5f, 4,
+                         Color{42, 49, 62, 255});
+    if (loaded && rs != nullptr) {
+        const fogrescue::core::TimeNs span = rs->end_time_ns - rs->start_time_ns;
+        const double fraction = span > 0
+                                    ? static_cast<double>(rs->cursor_time_ns - rs->start_time_ns) /
+                                          static_cast<double>(span)
+                                    : 0.0;
+        const float fill = std::clamp(static_cast<float>(fraction), 0.0f, 1.0f) * track.w;
+        DrawRectangleRounded(Rectangle{track.x, track.y, std::max(fill, 2.0f), track.h}, 0.5f, 4,
+                             kColorAccent);
+        if (interactive) {
+            const Vector2 mouse = GetMousePosition();
+            if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && track.contains(mouse)) {
+                actions.replay_seek_fraction =
+                    std::clamp(static_cast<double>((mouse.x - track.x) / track.w), 0.0, 1.0);
+            }
+        }
+        draw_text(
+            font,
+            fmt("cursor %.1f / %.1f ms (%.1f%%)", static_cast<double>(rs->cursor_time_ns) / 1.0e6,
+                static_cast<double>(rs->end_time_ns) / 1.0e6, fraction * 100.0),
+            content.x, track_y + 14.0f, 11.0f, kColorMuted);
+    }
+}
+
+void draw_replay_info_panel(Font font, ReplayWorkspace const* workspace, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "REPLAY INFO / EXPERIMENT MANIFEST");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    float y = content.y;
+    if (workspace == nullptr) {
+        draw_text(font, "replay workspace unavailable", content.x + 4.0f, y, 13.0f, kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    const auto& rs = workspace->state();
+    if (rs.status == "error") {
+        for (auto const& line_text : wrap_text(font, "ERROR: " + rs.error, 12.0f, content.w)) {
+            if (y + 16.0f > content.bottom()) {
+                break;
+            }
+            draw_text(font, line_text, content.x + 4.0f, y, 12.0f, kColorRed);
+            y += 16.0f;
+        }
+        EndScissorMode();
+        return;
+    }
+    const std::string log_line =
+        fmt("replay log: %s | events retained=%llu dropped=%llu | frames_with_pixels=%llu",
+            rs.log_file.c_str(), static_cast<unsigned long long>(rs.total_events),
+            static_cast<unsigned long long>(rs.dropped_events),
+            static_cast<unsigned long long>(rs.frames_with_pixels));
+    for (auto const& line_text : wrap_text(font, log_line, 12.0f, content.w - 4.0f)) {
+        if (y + 16.0f > content.bottom()) {
+            EndScissorMode();
+            return;
+        }
+        draw_text(font, line_text, content.x + 4.0f, y, 12.0f, kColorAccent);
+        y += 16.0f;
+    }
+    for (auto const& line_text : rs.metadata_lines) {
+        for (auto const& wrapped : wrap_text(font, line_text, 12.0f, content.w - 4.0f)) {
+            if (y + 16.0f > content.bottom()) {
+                EndScissorMode();
+                return;
+            }
+            draw_text(font, wrapped, content.x + 4.0f, y, 12.0f, kColorText);
+            y += 16.0f;
+        }
+    }
+    if (rs.status == "loaded" && !rs.generations.empty()) {
+        std::string gens = "generations:";
+        for (auto generation : rs.generations) {
+            gens += " " + std::to_string(generation);
+        }
+        gens += fmt(" | selected=%llu", static_cast<unsigned long long>(rs.selected_generation));
+        if (y + 16.0f <= content.bottom()) {
+            draw_text(font, trim_to_width(font, gens, 12.0f, content.w - 4.0f), content.x + 4.0f, y,
+                      12.0f, kColorAccent);
+        }
+    }
+    EndScissorMode();
+}
+
+auto replay_payload_preview(std::string const& payload_json) -> std::string
+{
+    using Json = nlohmann::json;
+    Json payload = Json::parse(payload_json, nullptr, false);
+    if (payload.is_discarded() || !payload.is_object()) {
+        return payload_json;
+    }
+    auto it = payload.find("frame_pixels_base64");
+    if (it != payload.end() && it->is_string()) {
+        const std::size_t chars = it->get<std::string>().size();
+        *it = fmt("<base64 omitted: %zu chars>", chars);
+    }
+    return payload.dump(2);
+}
+
+void draw_replay_detail_panel(Font font, ReplayWorkspace const* workspace, RectF rect)
+{
+    RectF const content = draw_panel(font, rect, "SELECTED EVENT / PAYLOAD");
+    BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
+                     static_cast<int>(content.w), static_cast<int>(content.h));
+    if (workspace == nullptr) {
+        EndScissorMode();
+        return;
+    }
+    const auto& rs = workspace->state();
+    if (!rs.has_selected_event) {
+        draw_text(font, "no event at cursor", content.x + 4.0f, content.y, 13.0f, kColorMuted);
+        EndScissorMode();
+        return;
+    }
+    float y = content.y;
+    draw_text(font,
+              trim_to_width(font,
+                            fmt("seq #%llu gen %llu t=%.1f ms kind=%s",
+                                static_cast<unsigned long long>(rs.selected_event_sequence),
+                                static_cast<unsigned long long>(rs.selected_event_generation),
+                                static_cast<double>(rs.selected_event_time_ns) / 1.0e6,
+                                rs.selected_event_kind.c_str()),
+                            12.0f, content.w - 4.0f),
+              content.x + 4.0f, y, 12.0f, kColorAccent);
+    y += 17.0f;
+    const std::string pretty = replay_payload_preview(rs.selected_event_payload_json);
+    std::istringstream stream(pretty);
+    std::string line_text;
+    while (std::getline(stream, line_text)) {
+        if (y + 15.0f > content.bottom()) {
+            draw_text(font, "... (truncated)", content.x + 4.0f, y, 11.0f, kColorMuted);
+            break;
+        }
+        draw_text(font, trim_to_width(font, line_text, 11.0f, content.w - 4.0f), content.x + 4.0f,
+                  y, 11.0f, kColorText);
+        y += 15.0f;
+    }
+    EndScissorMode();
+}
+
+void draw_replay_page(Font font, WorkbenchSession& session, UiState& state,
+                      ReplayWorkspace const* workspace, TextureSlot const& preview_tex, float width,
+                      float height, float top_h, float bottom_h, float margin, bool interactive,
+                      UiActions& actions)
+{
+    (void)session;
+    (void)state;
+    const float content_y = top_h + margin;
+    const float content_h = height - top_h - bottom_h - margin * 2.0f;
+    const float usable_w = width - margin * 3.0f;
+    const float left_w = usable_w * 0.62f;
+    const float right_w_col = usable_w - left_w;
+    const float left_x = margin;
+    const float right_x = margin * 2.0f + left_w;
+    if (content_h < 120.0f || usable_w < 320.0f) {
+        draw_text(font, "window too small", margin, content_y, 14.0f, kColorRed);
+        return;
+    }
+    const float left_top_h = content_h * 0.52f;
+    const float lower_y = content_y + left_top_h + margin;
+    const float lower_h = content_h - left_top_h - margin;
+    draw_replay_preview_panel(font, workspace, preview_tex,
+                              RectF{left_x, content_y, left_w, left_top_h});
+    draw_replay_events_panel(font, workspace, RectF{left_x, lower_y, left_w, lower_h});
+
+    const float controls_h = 136.0f;
+    const float info_h = content_h * 0.30f;
+    const float detail_h = std::max(80.0f, content_h - controls_h - info_h - margin * 2.0f);
+    float ry = content_y;
+    draw_replay_controls_panel(font, workspace, RectF{right_x, ry, right_w_col, controls_h},
+                               interactive, actions);
+    ry += controls_h + margin;
+    draw_replay_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
+    ry += info_h + margin;
+    draw_replay_detail_panel(font, workspace, RectF{right_x, ry, right_w_col, detail_h});
+}
+
 void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
                      UiState& state, TextureSlot const& obs_tex, TextureSlot const& preview_tex,
                      float width, float height, float top_h, float bottom_h, float margin,
@@ -2043,8 +2488,10 @@ void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const*
 
 void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, UiState& state,
                     TextureSlot const& view_tex, TextureSlot const& obs_tex,
-                    TextureSlot const& model_preview_tex, ModelWorkspace const* model_workspace,
-                    AlgorithmWorkspace const* algorithm_workspace, int width, int height,
+                    TextureSlot const& model_preview_tex, TextureSlot const& replay_tex,
+                    ModelWorkspace const* model_workspace,
+                    AlgorithmWorkspace const* algorithm_workspace,
+                    ReplayWorkspace const* replay_workspace, int width, int height,
                     bool interactive, UiActions& actions)
 {
     const Font font = font_handle.get();
@@ -2110,6 +2557,10 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         draw_algorithm_page(font, session, algorithm_workspace, state, obs_tex,
                             static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
                             margin, interactive, actions);
+    } else if (state.page == 3) {
+        draw_replay_page(font, session, state, replay_workspace, replay_tex,
+                         static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
+                         margin, interactive, actions);
     } else {
         const float left_top_h = content_h * 0.58f;
         const float lower_y = content_y + left_top_h + margin;
@@ -2148,11 +2599,12 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
     draw_text(font, state.status_message, margin, static_cast<float>(height) - bottom_h + 7.0f,
               13.0f, state.status_error ? kColorRed : kColorText);
     const std::string hint =
-        state.page == 1 ? "M Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
-        : state.page == 2
-            ? "A Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
+        state.page == 1   ? "M Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
+        : state.page == 2 ? "A Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
+        : state.page == 3
+            ? "P Main  Space Play/Pause  Prev/Next event  Drag timeline  Reload  Esc Quit"
             : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  A Algo  "
-              "Esc Quit";
+              "P Replay  Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
     draw_text(font, hint, static_cast<float>(width) - hint_w - margin,
               static_cast<float>(height) - bottom_h + 8.0f, 12.0f, kColorMuted);
@@ -2177,7 +2629,7 @@ auto save_experiments(WorkbenchSession& session, CliOptions const& options, bool
 
 void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& actions,
                    CliOptions const& options, ModelWorkspace* model_workspace,
-                   AlgorithmWorkspace* algorithm_workspace)
+                   AlgorithmWorkspace* algorithm_workspace, ReplayWorkspace* replay_workspace)
 {
     if (actions.select_tab >= 0 && actions.select_tab < kTabCount &&
         actions.select_tab != state.active_tab) {
@@ -2214,6 +2666,76 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         state.status_message =
             state.page == 2 ? "Algorithm workspace (inspection only)" : "Main workspace";
         state.status_error = false;
+    }
+    if (actions.replay_toggle_page) {
+        state.page = state.page == 3 ? 0 : 3;
+        if (state.page == 0) {
+            state.direct_rendered = false;
+            state.force_direct_render = true;
+        }
+        if (replay_workspace != nullptr && state.page == 3 &&
+            replay_workspace->state().status != "loaded" &&
+            !replay_workspace->config().log_path.empty()) {
+            (void)replay_workspace->reload();
+        }
+        state.status_message =
+            state.page == 3 ? "Replay workspace (offline experiment log)" : "Main workspace";
+        state.status_error = false;
+    }
+    if (actions.replay_reload && replay_workspace != nullptr) {
+        const bool ok = replay_workspace->reload();
+        const auto& rs = replay_workspace->state();
+        if (ok && rs.loaded) {
+            state.status_message =
+                fmt("Replay loaded: %s (%llu events, gen %llu)", rs.log_file.c_str(),
+                    static_cast<unsigned long long>(rs.total_events),
+                    static_cast<unsigned long long>(rs.selected_generation));
+            state.status_error = false;
+        } else if (rs.status == "not_configured") {
+            state.status_message =
+                "Replay not configured: save JSON or pass --replay-log=<experiment.json>";
+            state.status_error = false;
+        } else {
+            state.status_message = "Replay load error: " + rs.error;
+            state.status_error = true;
+        }
+    }
+    if (replay_workspace != nullptr) {
+        if (actions.replay_toggle_play) {
+            replay_workspace->toggle_playing();
+        }
+        if (actions.replay_step_prev) {
+            replay_workspace->step_event(-1);
+        }
+        if (actions.replay_step_next) {
+            replay_workspace->step_event(1);
+        }
+        if (actions.replay_back_100ms) {
+            replay_workspace->seek_relative(-100'000'000);
+        }
+        if (actions.replay_forward_100ms) {
+            replay_workspace->seek_relative(100'000'000);
+        }
+        if (actions.replay_seek_start) {
+            replay_workspace->seek_start();
+        }
+        if (actions.replay_seek_end) {
+            replay_workspace->seek_end();
+        }
+        if (actions.replay_cycle_generation) {
+            replay_workspace->cycle_generation();
+        }
+        if (actions.replay_seek_fraction >= 0.0) {
+            const auto& rs = replay_workspace->state();
+            if (rs.loaded) {
+                const fogrescue::core::TimeNs span = rs.end_time_ns - rs.start_time_ns;
+                const fogrescue::core::TimeNs target =
+                    rs.start_time_ns +
+                    static_cast<fogrescue::core::TimeNs>(static_cast<double>(span) *
+                                                         actions.replay_seek_fraction);
+                replay_workspace->set_cursor_time(target);
+            }
+        }
     }
     if (actions.algorithm_reload && algorithm_workspace != nullptr) {
         state.algorithm_manual_pending = false;
@@ -2508,6 +3030,7 @@ auto build_session_config(CliOptions const& options,
         config.entity_dynamics = std::move(dynamics);
     }
     config.sensor_triggered_algorithm = options.sensor_triggered_algorithm;
+    config.record_frame_pixels = options.record_frame_pixels;
     if (options.target_service_ms > 0.0) {
         fogrescue::core::TargetTimingConfig target_timing;
         target_timing.enabled = true;
@@ -2593,13 +3116,17 @@ auto build_session_config(CliOptions const& options,
 
 auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& fonts,
                    TextureSlot& view_tex, TextureSlot& obs_tex, TextureSlot& model_preview_tex,
-                   ModelWorkspace& model_workspace, AlgorithmWorkspace& algorithm_workspace,
+                   TextureSlot& replay_tex, ModelWorkspace& model_workspace,
+                   AlgorithmWorkspace& algorithm_workspace, ReplayWorkspace& replay_workspace,
                    CliOptions const& options) -> int
 {
     session.set_paused(false);
     state.running = false;
     state.active_tab = options.initial_tab;
-    state.page = options.page == "model" ? 1 : (options.page == "algorithm" ? 2 : 0);
+    state.page = options.page == "model"       ? 1
+                 : options.page == "algorithm" ? 2
+                 : options.page == "replay"    ? 3
+                                               : 0;
     const int param_step = options.auto_steps > 0 ? options.auto_steps / 2 : 0;
     for (int step = 0; step < options.auto_steps; ++step) {
         if (step == param_step) {
@@ -2646,6 +3173,13 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
         }
     }
     update_model_preview_texture(&model_workspace, state, model_preview_tex);
+    if (state.page == 3) {
+        if (replay_workspace.state().status != "loaded") {
+            (void)replay_workspace.reload();
+        }
+        replay_workspace.seek_end();
+    }
+    update_replay_preview_texture(&replay_workspace, state, replay_tex);
 
     const int width = options.window_width;
     const int height = options.window_height;
@@ -2657,8 +3191,9 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     UiActions actions;
     BeginTextureMode(target);
     ClearBackground(kColorBackground);
-    draw_workbench(fonts, session, state, view_tex, obs_tex, model_preview_tex, &model_workspace,
-                   &algorithm_workspace, width, height, false, actions);
+    draw_workbench(fonts, session, state, view_tex, obs_tex, model_preview_tex, replay_tex,
+                   &model_workspace, &algorithm_workspace, &replay_workspace, width, height, false,
+                   actions);
     EndTextureMode();
 
     Image image = LoadImageFromTexture(target.texture);
@@ -2720,6 +3255,11 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
             if (!algorithm_file) {
                 throw std::runtime_error("failed to write algorithm_state.json");
             }
+            std::ofstream replay_file(options.out_dir / "replay_state.json");
+            replay_file << replay_workspace.state_json() << '\n';
+            if (!replay_file) {
+                throw std::runtime_error("failed to write replay_state.json");
+            }
         }
         const std::string save_error = save_experiments(session, options, true, true);
         if (!save_error.empty()) {
@@ -2742,6 +3282,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
               << " model_status=" << model_workspace.state().status
               << " algorithm_state=" << (options.out_dir / "algorithm_state.json").string()
               << " algorithm_status=" << algorithm_workspace.state().status
+              << " replay_state=" << (options.out_dir / "replay_state.json").string()
+              << " replay_status=" << replay_workspace.state().status
               << " calibrated=0 optics_calibrated=0\n";
     return 0;
 }
@@ -2811,6 +3353,7 @@ auto run_application(int argc, char** argv) -> int
     TextureSlot view_tex;
     TextureSlot obs_tex;
     TextureSlot model_preview_tex;
+    TextureSlot replay_tex;
     std::unique_ptr<WorkbenchSession> session;
     try {
         session =
@@ -2820,21 +3363,26 @@ auto run_application(int argc, char** argv) -> int
         view_tex.clear();
         obs_tex.clear();
         model_preview_tex.clear();
+        replay_tex.clear();
         fonts.unload();
         CloseWindow();
         return 1;
     }
     std::unique_ptr<ModelWorkspace> model_workspace;
     std::unique_ptr<AlgorithmWorkspace> algorithm_workspace;
+    std::unique_ptr<ReplayWorkspace> replay_workspace;
     try {
         model_workspace = std::make_unique<ModelWorkspace>(build_model_config(options));
         algorithm_workspace = std::make_unique<AlgorithmWorkspace>(build_algorithm_config(options));
+        replay_workspace = std::make_unique<ReplayWorkspace>(build_replay_config(options));
     } catch (std::exception const& error) {
         std::cerr << "workspace init error: " << error.what() << '\n';
         view_tex.clear();
         obs_tex.clear();
         model_preview_tex.clear();
+        replay_tex.clear();
         fonts.unload();
+        replay_workspace.reset();
         algorithm_workspace.reset();
         model_workspace.reset();
         session.reset();
@@ -2844,14 +3392,18 @@ auto run_application(int argc, char** argv) -> int
 
     UiState state;
     state.active_tab = options.initial_tab;
-    state.page = options.page == "model" ? 1 : (options.page == "algorithm" ? 2 : 0);
+    state.page = options.page == "model"       ? 1
+                 : options.page == "algorithm" ? 2
+                 : options.page == "replay"    ? 3
+                                               : 0;
     state.running = false;
     session->set_paused(true);
 
     int exit_code = 0;
     if (auto_mode) {
-        exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex,
-                                  *model_workspace, *algorithm_workspace, options);
+        exit_code =
+            run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex, replay_tex,
+                          *model_workspace, *algorithm_workspace, *replay_workspace, options);
     } else {
         auto last_wall = std::chrono::steady_clock::now();
         while (!WindowShouldClose()) {
@@ -2867,7 +3419,11 @@ auto run_application(int argc, char** argv) -> int
 
             UiActions actions;
             if (IsKeyPressed(KEY_SPACE)) {
-                actions.toggle_run = true;
+                if (state.page == 3) {
+                    actions.replay_toggle_play = true;
+                } else {
+                    actions.toggle_run = true;
+                }
             }
             if (IsKeyPressed(KEY_S)) {
                 actions.step = true;
@@ -2905,6 +3461,9 @@ auto run_application(int argc, char** argv) -> int
             if (IsKeyPressed(KEY_A)) {
                 actions.algorithm_toggle_page = true;
             }
+            if (IsKeyPressed(KEY_P)) {
+                actions.replay_toggle_page = true;
+            }
             if (IsKeyPressed(KEY_F7)) {
                 if (state.page == 2) {
                     actions.algorithm_run = true;
@@ -2920,8 +3479,12 @@ auto run_application(int argc, char** argv) -> int
                 }
             }
             apply_actions(*session, state, actions, options, model_workspace.get(),
-                          algorithm_workspace.get());
+                          algorithm_workspace.get(), replay_workspace.get());
             poll_workspaces(model_workspace.get(), algorithm_workspace.get(), state);
+            if (state.page == 3) {
+                replay_workspace->advance_playback(
+                    static_cast<fogrescue::core::DurationNs>(dt * 1.0e9));
+            }
 
             if (state.running && !session->is_paused()) {
                 const double step_seconds =
@@ -2978,25 +3541,28 @@ auto run_application(int argc, char** argv) -> int
                     .count();
             update_visuals(*session, state, view_tex, obs_tex, now_seconds, false);
             update_model_preview_texture(model_workspace.get(), state, model_preview_tex);
+            update_replay_preview_texture(replay_workspace.get(), state, replay_tex);
 
             const int screen_w = GetScreenWidth();
             const int screen_h = GetScreenHeight();
             UiActions mouse_actions;
             BeginDrawing();
             ClearBackground(kColorBackground);
-            draw_workbench(fonts, *session, state, view_tex, obs_tex, model_preview_tex,
-                           model_workspace.get(), algorithm_workspace.get(), screen_w, screen_h,
-                           true, mouse_actions);
+            draw_workbench(fonts, *session, state, view_tex, obs_tex, model_preview_tex, replay_tex,
+                           model_workspace.get(), algorithm_workspace.get(), replay_workspace.get(),
+                           screen_w, screen_h, true, mouse_actions);
             EndDrawing();
             apply_actions(*session, state, mouse_actions, options, model_workspace.get(),
-                          algorithm_workspace.get());
+                          algorithm_workspace.get(), replay_workspace.get());
         }
     }
 
     view_tex.clear();
     obs_tex.clear();
     model_preview_tex.clear();
+    replay_tex.clear();
     fonts.unload();
+    replay_workspace.reset();
     algorithm_workspace.reset();
     model_workspace.reset();
     session.reset();

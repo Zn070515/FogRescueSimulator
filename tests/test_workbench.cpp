@@ -433,6 +433,15 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     FOGRE_CHECK(metadata.at("run_config").at("algorithm_mode") == "deterministic_synchronous");
     FOGRE_CHECK(metadata.at("run_config").at("scene_id") == "demo_fog_rescue");
     FOGRE_CHECK(metadata.at("recording").at("record_frame_pixels").get<bool>());
+    FOGRE_CHECK(metadata.at("manifest_version") == 2);
+    FOGRE_CHECK(metadata.at("run_config").contains("sensors"));
+    FOGRE_CHECK(metadata.at("run_config").contains("localization"));
+    FOGRE_CHECK(metadata.at("run_config").contains("target_timing"));
+    FOGRE_CHECK(metadata.at("run_config").contains("entity_dynamics"));
+    FOGRE_CHECK(metadata.at("run_config").contains("renderer"));
+    FOGRE_CHECK(metadata.at("run_config").contains("algorithm_config"));
+    FOGRE_CHECK(metadata.at("mission").contains("rules"));
+    FOGRE_CHECK(metadata.at("recording").at("overflow") == "drop_new");
     FOGRE_CHECK(!metadata.at("build_version").get<std::string>().empty());
     FOGRE_CHECK(!metadata.at("determinism").get<std::string>().empty());
 

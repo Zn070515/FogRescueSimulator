@@ -168,6 +168,7 @@ add_executable(test_workbench_logic
     test_workbench_logic.cpp
     ${PROJECT_SOURCE_DIR}/src/workbench_ui/algorithm_workspace.cpp
     ${PROJECT_SOURCE_DIR}/src/workbench_ui/model_workspace.cpp
+    ${PROJECT_SOURCE_DIR}/src/workbench_ui/replay_workspace.cpp
 )
 target_link_libraries(test_workbench_logic PRIVATE FogRescue::Core FogRescue::Algorithms)
 target_include_directories(test_workbench_logic PRIVATE

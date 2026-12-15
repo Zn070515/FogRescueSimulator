@@ -92,6 +92,9 @@ struct WorkbenchSessionConfig
     core::PhysicalToVirtualTransform vehicle_pose_transform{};
     /// Allow sensor samples to trigger algorithm steps without a camera frame.
     bool sensor_triggered_algorithm = false;
+    /// Optionally embed delivered frame pixels (base64, bounded by budget) into
+    /// experiment logs so the Replay workspace can display them.
+    bool record_frame_pixels = false;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

@@ -3,8 +3,11 @@
 // state JSON without requiring an OpenGL context.
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -15,10 +18,12 @@
 #include "fogrescue/algorithms/demo_vision.hpp"
 #include "fogrescue/core/algorithm_slot.hpp"
 #include "fogrescue/core/dynamic_algorithm.hpp"
+#include "fogrescue/core/experiment_log.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/world.hpp"
 #include "latest_wins_task_runner.hpp"
 #include "model_workspace.hpp"
+#include "replay_workspace.hpp"
 
 using fogrescue::core::Frame;
 using fogrescue::core::ObservationBundle;
@@ -29,6 +34,8 @@ using fogrescue::workbench_ui::AlgorithmWorkspaceConfig;
 using fogrescue::workbench_ui::ModelBackend;
 using fogrescue::workbench_ui::ModelWorkspace;
 using fogrescue::workbench_ui::ModelWorkspaceConfig;
+using fogrescue::workbench_ui::ReplayWorkspace;
+using fogrescue::workbench_ui::ReplayWorkspaceConfig;
 
 namespace {
 
@@ -414,6 +421,155 @@ int main()
         FOGRE_CHECK(workspace.state().result_frame_id == 1);
     }
 #endif
+
+    // Replay workspace: strict log loading, generation selection, time/event
+    // scrubbing, playback and recorded-frame preview decoding.
+    {
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_replay_workspace_test";
+        std::filesystem::create_directories(temp_dir);
+        const auto log_path = temp_dir / "experiment.json";
+        using Json = nlohmann::json;
+        const Json metadata = {
+            {"manifest_version", 2},
+            {"scenario_id", "replay_test"},
+            {"algorithm_id", "DemoVisionAlgorithm"},
+            {"model_id", "none"},
+            {"build_version", "test-build"},
+            {"determinism", "fixed-seed synchronous deterministic"},
+            {"vehicle",
+             {{"model_id", "TestVehicleStub"},
+              {"calibration_status", "UNCALIBRATED"},
+              {"calibrated", false}}},
+            {"mission",
+             {{"id", "replay_mission"},
+              {"status", "experimental"},
+              {"rule_count", 1},
+              {"rules", Json::array()}}},
+            {"run_config",
+             {{"scene_status", "experimental"},
+              {"algorithm_mode", "deterministic_synchronous"},
+              {"sensor_triggered_algorithm", true},
+              {"sensors", {{"configured", true}}},
+              {"localization", {{"configured", true}}},
+              {"collisions", {{"enabled", true}}},
+              {"target_timing", {{"enabled", false}}}}},
+            {"recording",
+             {{"record_frame_pixels", true}, {"max_events", 16}, {"overflow", "drop_oldest"}}}};
+
+        fogrescue::core::ExperimentRecorderConfig rec_config;
+        rec_config.max_events = 32;
+        fogrescue::core::ExperimentRecorder recorder(rec_config, metadata.dump());
+        const std::vector<std::uint8_t> pixels1{255, 0, 0, 0, 255, 0, 0, 0, 255, 1, 2, 3};
+        const std::vector<std::uint8_t> pixels2{9, 8, 7, 6, 5, 4, 3, 2, 1, 10, 20, 30};
+        auto obs_payload = [](std::uint64_t frame_id, std::uint64_t generation,
+                              std::int64_t capture_ns, std::vector<std::uint8_t> const& pixels) {
+            Json payload = {{"frame_id", frame_id},
+                            {"session_generation", generation},
+                            {"capture_time_ns", capture_ns},
+                            {"width", 2},
+                            {"height", 2},
+                            {"pixel_format", "rgb8"},
+                            {"frame_pixels_recorded", true},
+                            {"frame_pixels_base64",
+                             fogrescue::core::base64_encode(
+                                 std::span<std::uint8_t const>(pixels.data(), pixels.size()))}};
+            return payload.dump();
+        };
+        recorder.record(0, "session_start", R"({"generation":1})", 1);
+        recorder.record(10'000'000, "observation", obs_payload(1, 1, 5'000'000, pixels1), 1);
+        recorder.record(20'000'000, "effective_command",
+                        R"({"command_sequence":1,"original_speed_mps":0.5})", 1);
+        recorder.record(0, "session_reset", R"({"old_generation":1,"new_generation":2})", 2);
+        recorder.record(5'000'000, "observation", obs_payload(1, 2, 2'000'000, pixels2), 2);
+        recorder.record(15'000'000, "debug_output", R"({"texts":["road_center_x"]})", 2);
+        recorder.save_json(log_path);
+
+        ReplayWorkspaceConfig config;
+        config.log_path = log_path;
+        config.supplied_any_option = true;
+        ReplayWorkspace workspace(config);
+        const auto& loaded_state = workspace.state();
+        FOGRE_CHECK(loaded_state.status == "loaded");
+        FOGRE_CHECK(loaded_state.loaded);
+        FOGRE_CHECK(loaded_state.total_events == 6U);
+        FOGRE_CHECK(loaded_state.generations.size() == 2U);
+        if (loaded_state.generations.size() == 2U) {
+            FOGRE_CHECK(loaded_state.generations[0] == 1U);
+            FOGRE_CHECK(loaded_state.generations[1] == 2U);
+        }
+        FOGRE_CHECK(loaded_state.selected_generation == 2U);
+        FOGRE_CHECK(loaded_state.event_count_in_generation == 3U);
+        FOGRE_CHECK(loaded_state.start_time_ns == 0);
+        FOGRE_CHECK(loaded_state.end_time_ns == 15'000'000);
+        FOGRE_CHECK(loaded_state.cursor_time_ns == 0);
+        FOGRE_CHECK(loaded_state.has_selected_event);
+        FOGRE_CHECK(loaded_state.selected_event_kind == "session_reset");
+        FOGRE_CHECK(loaded_state.cursor_event_count == 1U);
+        FOGRE_CHECK(loaded_state.frames_with_pixels == 1U);
+        FOGRE_CHECK(loaded_state.frame.rgb.empty());
+        FOGRE_CHECK(loaded_state.metadata_lines.size() >= 6U);
+
+        workspace.set_cursor_time(5'000'000);
+        FOGRE_CHECK(workspace.state().cursor_event_count == 2U);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "observation");
+        FOGRE_CHECK(workspace.state().frame.width == 2);
+        FOGRE_CHECK(workspace.state().frame.height == 2);
+        FOGRE_CHECK(!workspace.state().frame.rgb.empty());
+        if (!workspace.state().frame.rgb.empty()) {
+            FOGRE_CHECK(workspace.state().frame.rgb.size() == 12U);
+            FOGRE_CHECK(workspace.state().frame.rgb[0] == 9U);
+            FOGRE_CHECK(workspace.state().frame.rgb[11] == 30U);
+        }
+        workspace.step_event(1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 15'000'000);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "debug_output");
+        FOGRE_CHECK(!workspace.state().frame.rgb.empty());
+        workspace.step_event(-1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 5'000'000);
+
+        workspace.cycle_generation();
+        FOGRE_CHECK(workspace.state().selected_generation == 1U);
+        workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "observation");
+        FOGRE_CHECK(!workspace.state().frame.rgb.empty());
+        if (!workspace.state().frame.rgb.empty()) {
+            FOGRE_CHECK(workspace.state().frame.rgb[0] == 255U);
+            FOGRE_CHECK(workspace.state().frame.rgb[1] == 0U);
+        }
+        workspace.seek_relative(-5'000'000);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 5'000'000);
+        workspace.seek_start();
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 0);
+        workspace.seek_end();
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 20'000'000);
+        workspace.toggle_playing();
+        FOGRE_CHECK(workspace.state().playing);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 0);
+        workspace.advance_playback(12'000'000);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 12'000'000);
+        FOGRE_CHECK(workspace.state().playing);
+        workspace.advance_playback(20'000'000);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 20'000'000);
+        FOGRE_CHECK(!workspace.state().playing);
+        const std::string replay_json = workspace.state_json();
+        FOGRE_CHECK(replay_json.find("\"selected_generation\": 1") != std::string::npos);
+        FOGRE_CHECK(replay_json.find("\"loaded\": true") != std::string::npos);
+        workspace.reload();
+        FOGRE_CHECK(workspace.state().status == "loaded");
+
+        ReplayWorkspaceConfig missing;
+        missing.log_path = temp_dir / "missing.json";
+        missing.supplied_any_option = true;
+        ReplayWorkspace broken(missing);
+        FOGRE_CHECK(broken.state().status == "error");
+        FOGRE_CHECK(!broken.state().error.empty());
+        ReplayWorkspace unconfigured(ReplayWorkspaceConfig{});
+        FOGRE_CHECK(unconfigured.state().status == "not_configured");
+        FOGRE_CHECK(!unconfigured.reload());
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
 
     return fogrescue::test::summary("test_workbench_logic");
 }

@@ -20,6 +20,10 @@ struct WorkbenchMetadata
     std::string algorithm_id;
     std::string algorithm_version;
     std::string model_id;
+    /// Optional JSON objects embedded into the experiment manifest (renderer/
+    /// display/capture/optics configuration and active algorithm parameters).
+    std::string renderer_config_json = "{}";
+    std::string algorithm_config_json = "{}";
 };
 
 struct WorkbenchConfig

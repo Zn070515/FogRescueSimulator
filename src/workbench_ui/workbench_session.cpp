@@ -135,6 +135,55 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     renderer_config.use_measured_vehicle_pose =
         config_.localization.has_value() && config_.localization->enabled;
     renderer_config.vehicle_pose_transform = config_.vehicle_pose_transform;
+
+    Json renderer_meta = Json::object();
+    renderer_meta["view_width"] = renderer_config.view_width;
+    renderer_meta["view_height"] = renderer_config.view_height;
+    renderer_meta["vertical_fov_deg"] = renderer_config.vertical_fov_deg;
+    renderer_meta["use_measured_vehicle_pose"] = renderer_config.use_measured_vehicle_pose;
+    renderer_meta["vehicle_pose_transform"] = {
+        {"scale", renderer_config.vehicle_pose_transform.scale},
+        {"yaw_rad", renderer_config.vehicle_pose_transform.yaw_rad},
+        {"offset_x_m", renderer_config.vehicle_pose_transform.offset_x_m},
+        {"offset_y_m", renderer_config.vehicle_pose_transform.offset_y_m}};
+    renderer_meta["display"] = {
+        {"width", renderer_config.display.width},
+        {"height", renderer_config.display.height},
+        {"refresh_interval_ns", renderer_config.display.refresh_interval_ns},
+        {"refresh_phase_ns", renderer_config.display.refresh_phase_ns},
+        {"fit", renderer_config.display.fit == core::DisplayFitMode::kFill ? "fill" : "contain"}};
+    renderer_meta["capture"] = {
+        {"width", renderer_config.capture.width},
+        {"height", renderer_config.capture.height},
+        {"exposure_ns", renderer_config.capture.exposure_ns},
+        {"reference_exposure_ns", renderer_config.capture.reference_exposure_ns},
+        {"line_time_ns", renderer_config.capture.line_time_ns},
+        {"k1", renderer_config.capture.k1},
+        {"k2", renderer_config.capture.k2}};
+    Json fog_meta = Json::object();
+    fog_meta["density_per_m"] = renderer_config.fog.density_per_m;
+    fog_meta["fog_color_rgb"] =
+        Json::array({renderer_config.fog.fog_color_rgb[0], renderer_config.fog.fog_color_rgb[1],
+                     renderer_config.fog.fog_color_rgb[2]});
+    fog_meta["fully_obscured_transmittance"] = renderer_config.fog.fully_obscured_transmittance;
+    fog_meta["max_path_m"] = renderer_config.fog.max_path_m;
+    Json zone_density = Json::object();
+    for (auto const& [id, density] : renderer_config.fog.zone_density_overrides) {
+        zone_density[id] = density;
+    }
+    fog_meta["zone_density_overrides"] = std::move(zone_density);
+    renderer_meta["fog"] = std::move(fog_meta);
+    renderer_meta["vehicle_camera"] = {
+        {"offset_forward_m", renderer_config.vehicle_camera.offset_forward_m},
+        {"offset_left_m", renderer_config.vehicle_camera.offset_left_m},
+        {"camera_height_m", renderer_config.vehicle_camera.camera_height_m},
+        {"look_ahead_m", renderer_config.vehicle_camera.look_ahead_m},
+        {"look_height_m", renderer_config.vehicle_camera.look_height_m}};
+    Json qr_assets_meta = Json::object();
+    for (auto const& [label, path] : renderer_config.qr_assets) {
+        qr_assets_meta[label] = std::filesystem::path(path).filename().string();
+    }
+    renderer_meta["qr_assets"] = std::move(qr_assets_meta);
     renderer_ = std::make_unique<render::WorldRenderer>(renderer_config);
 
     core::WorkbenchConfig workbench_config;
@@ -163,9 +212,19 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     };
     workbench_config.log.max_events = 8192;
     workbench_config.log.overflow = core::ExperimentLogOverflow::kDropOldest;
-    workbench_config.record_frame_pixels = false;
+    workbench_config.record_frame_pixels = config_.record_frame_pixels;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
+    workbench_config.metadata.renderer_config_json = renderer_meta.dump();
+    workbench_config.metadata.algorithm_config_json = Json{
+        {"demo_vision",
+         {{"cruise_speed_mps", config_.algorithm.cruise_speed_mps},
+          {"slowed_speed_mps", config_.algorithm.slowed_speed_mps},
+          {"steering_gain_rad", config_.algorithm.steering_gain_rad},
+          {"red_area_threshold", config_.algorithm.red_area_threshold},
+          {"min_road_brightness", config_.algorithm.min_road_brightness},
+          {"stop_when_road_lost",
+           config_.algorithm.stop_when_road_lost}}}}.dump();
     workbench_config.metadata.algorithm_version = "workbench-session";
     if (config_.active_algorithm == ActiveAlgorithmKind::kDemo) {
         workbench_config.metadata.algorithm_id = "DemoVisionAlgorithm";

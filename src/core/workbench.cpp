@@ -43,6 +43,50 @@ auto interaction_name(InteractionKind interaction) -> char const*
     return interaction == InteractionKind::kPhysical ? "physical" : "virtual_task";
 }
 
+auto mission_rule_type_name(MissionRuleType type) -> char const*
+{
+    switch (type) {
+        case MissionRuleType::kEnterZone:
+            return "enter_zone";
+        case MissionRuleType::kExitZone:
+            return "exit_zone";
+        case MissionRuleType::kStayInZone:
+            return "stay_in_zone";
+        case MissionRuleType::kTimeout:
+            return "timeout";
+        case MissionRuleType::kCollision:
+            return "collision";
+    }
+    return "unknown";
+}
+
+auto experiment_overflow_name(ExperimentLogOverflow overflow) -> char const*
+{
+    return overflow == ExperimentLogOverflow::kDropOldest ? "drop_oldest" : "drop_new";
+}
+
+auto handoff_name(ControlHandoffBehavior handoff) -> char const*
+{
+    return handoff == ControlHandoffBehavior::kHold ? "hold" : "stop";
+}
+
+auto range_sensor_kind_name(RangeSensorKind kind) -> char const*
+{
+    return kind == RangeSensorKind::kRadar ? "radar" : "tof";
+}
+
+auto parse_embedded_json(std::string const& text) -> Json
+{
+    try {
+        Json parsed = Json::parse(text);
+        if (parsed.is_object()) {
+            return parsed;
+        }
+    } catch (Json::exception const&) {
+    }
+    return Json::object();
+}
+
 auto entity_kind_name(EntityKind kind) -> char const*
 {
     switch (kind) {
@@ -117,6 +161,7 @@ auto submission_result_name(FrameSubmissionResult result) -> char const*
 auto build_metadata_json(WorkbenchConfig const& config) -> std::string
 {
     Json metadata = Json::object();
+    metadata["manifest_version"] = 2;
     metadata["scenario_id"] = config.metadata.scenario_id;
     metadata["scenario_json"] = config.metadata.scenario_json;
     metadata["algorithm_id"] = config.metadata.algorithm_id;
@@ -153,12 +198,127 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         config.runtime.collisions.has_value() ? config.runtime.collisions->vehicle_radius_m : 0.0;
     collisions["calibrated"] = false;
     run["collisions"] = std::move(collisions);
+
+    Json sensors = Json::object();
+    sensors["configured"] = config.runtime.sensors.has_value();
+    if (config.runtime.sensors.has_value()) {
+        const SensorSuiteConfig& suite = *config.runtime.sensors;
+        Json imu = Json::object();
+        imu["enabled"] = suite.imu.enabled;
+        imu["period_ns"] = suite.imu.period_ns;
+        imu["accel_noise_sigma_mps2"] = suite.imu.accel_noise_sigma_mps2;
+        imu["gyro_noise_sigma_radps"] = suite.imu.gyro_noise_sigma_radps;
+        imu["gyro_bias_radps"] = suite.imu.gyro_bias_radps;
+        imu["gyro_bias_ou_sigma_radps"] = suite.imu.gyro_bias_ou_sigma_radps;
+        imu["gyro_bias_ou_tau_s"] = suite.imu.gyro_bias_ou_tau_s;
+        imu["gravity_mps2"] = suite.imu.gravity_mps2;
+        sensors["imu"] = std::move(imu);
+        Json encoder = Json::object();
+        encoder["enabled"] = suite.encoder.enabled;
+        encoder["period_ns"] = suite.encoder.period_ns;
+        encoder["ticks_per_meter"] = suite.encoder.ticks_per_meter;
+        encoder["track_width_m"] = suite.encoder.track_width_m;
+        encoder["speed_noise_sigma_mps"] = suite.encoder.speed_noise_sigma_mps;
+        sensors["encoder"] = std::move(encoder);
+        Json ranges = Json::array();
+        for (auto const& range : suite.range_sensors) {
+            Json item = Json::object();
+            item["id"] = range.id;
+            item["kind"] = range_sensor_kind_name(range.kind);
+            item["enabled"] = range.enabled;
+            item["period_ns"] = range.period_ns;
+            item["mount_forward_m"] = range.mount_forward_m;
+            item["mount_left_m"] = range.mount_left_m;
+            item["mount_height_m"] = range.mount_height_m;
+            item["beam_angle_rad"] = range.beam_angle_rad;
+            item["fov_rad"] = range.fov_rad;
+            item["beam_count"] = range.beam_count;
+            item["max_range_m"] = range.max_range_m;
+            item["range_noise_sigma_m"] = range.range_noise_sigma_m;
+            item["bearing_noise_sigma_rad"] = range.bearing_noise_sigma_rad;
+            item["dropout_probability"] = range.dropout_probability;
+            ranges.push_back(std::move(item));
+        }
+        sensors["range_sensors"] = std::move(ranges);
+        Json fog = Json::object();
+        fog["enabled"] = suite.atmospheric_fog.enabled;
+        fog["extinction_per_m"] = suite.atmospheric_fog.extinction_per_m;
+        sensors["atmospheric_fog"] = std::move(fog);
+        sensors["max_sample_age_ns"] = suite.max_sample_age_ns;
+        sensors["calibrated"] = false;
+    }
+    run["sensors"] = std::move(sensors);
+
+    Json localization = Json::object();
+    localization["configured"] = config.runtime.localization.has_value();
+    localization["exposed_to_algorithm"] = config.runtime.expose_localization_to_algorithm;
+    if (config.runtime.localization.has_value()) {
+        const LocalizationConfig& loc = *config.runtime.localization;
+        localization["enabled"] = loc.enabled;
+        localization["period_ns"] = loc.period_ns;
+        localization["latency_ns"] = loc.latency_ns;
+        localization["position_noise_sigma_m"] = loc.position_noise_sigma_m;
+        localization["yaw_noise_sigma_rad"] = loc.yaw_noise_sigma_rad;
+        localization["position_bias_x_m"] = loc.position_bias_x_m;
+        localization["position_bias_y_m"] = loc.position_bias_y_m;
+        localization["yaw_bias_rad"] = loc.yaw_bias_rad;
+        localization["position_drift_ou_sigma_m"] = loc.position_drift_ou_sigma_m;
+        localization["yaw_drift_ou_sigma_rad"] = loc.yaw_drift_ou_sigma_rad;
+        localization["drift_ou_tau_s"] = loc.drift_ou_tau_s;
+        localization["dropout_probability"] = loc.dropout_probability;
+        localization["calibrated"] = false;
+    }
+    run["localization"] = std::move(localization);
+
+    Json target_timing = Json::object();
+    target_timing["configured"] = config.runtime.target_timing.has_value();
+    if (config.runtime.target_timing.has_value()) {
+        target_timing["enabled"] = config.runtime.target_timing->enabled;
+        target_timing["service_time_ns"] = config.runtime.target_timing->service_time_ns;
+        target_timing["realtime"] = config.runtime.target_timing->realtime;
+    }
+    run["target_timing"] = std::move(target_timing);
+
+    Json dynamics = Json::object();
+    dynamics["configured"] = config.runtime.entity_dynamics.has_value();
+    if (config.runtime.entity_dynamics.has_value()) {
+        Json motions = Json::array();
+        for (auto const& motion : config.runtime.entity_dynamics->motions) {
+            Json item = Json::object();
+            item["entity_id"] = motion.entity_id;
+            item["vx_mps"] = motion.velocity_mps.x;
+            item["vy_mps"] = motion.velocity_mps.y;
+            item["vz_mps"] = motion.velocity_mps.z;
+            motions.push_back(std::move(item));
+        }
+        dynamics["motions"] = std::move(motions);
+        Json paths = Json::array();
+        for (auto const& path : config.runtime.entity_dynamics->paths) {
+            Json item = Json::object();
+            item["entity_id"] = path.entity_id;
+            item["speed_mps"] = path.speed_mps;
+            item["mode"] = path.mode == EntityPathMode::kPingPong ? "pingpong" : "loop";
+            Json points = Json::array();
+            for (auto const& point : path.waypoints) {
+                points.push_back(Json{{"x_m", point.x}, {"y_m", point.y}, {"z_m", point.z}});
+            }
+            item["waypoints"] = std::move(points);
+            paths.push_back(std::move(item));
+        }
+        dynamics["paths"] = std::move(paths);
+    }
+    run["entity_dynamics"] = std::move(dynamics);
+    run["sensor_triggered_algorithm"] = config.runtime.sensor_triggered_algorithm;
+    run["control_handoff"] = handoff_name(config.runtime.control_handoff);
+    run["renderer"] = parse_embedded_json(config.metadata.renderer_config_json);
+    run["algorithm_config"] = parse_embedded_json(config.metadata.algorithm_config_json);
     metadata["run_config"] = std::move(run);
 
     Json recording = Json::object();
     recording["record_frame_pixels"] = config.record_frame_pixels;
     recording["max_recorded_frame_bytes"] = config.max_recorded_frame_bytes;
     recording["max_events"] = config.log.max_events;
+    recording["overflow"] = experiment_overflow_name(config.log.overflow);
     metadata["recording"] = std::move(recording);
     metadata["determinism"] =
         "fixed-seed synchronous simulation is deterministic in simulation time; "
@@ -178,11 +338,27 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     if (config.runtime.mission.has_value()) {
         mission["id"] = config.runtime.mission->id;
         mission["status"] = config.runtime.mission->status;
+        mission["schema_version"] = config.runtime.mission->schema_version;
         mission["rule_count"] = config.runtime.mission->rules.size();
+        Json rules = Json::array();
+        for (auto const& rule : config.runtime.mission->rules) {
+            Json item = Json::object();
+            item["id"] = rule.id;
+            item["type"] = mission_rule_type_name(rule.type);
+            item["zone_entity_id"] = rule.zone_entity_id;
+            item["target_entity_id"] = rule.target_entity_id;
+            item["duration_ns"] = rule.duration_ns;
+            item["event_label"] = rule.event_label;
+            item["repeat"] = rule.repeat;
+            rules.push_back(std::move(item));
+        }
+        mission["rules"] = std::move(rules);
     } else {
         mission["id"] = "";
         mission["status"] = "NONE";
+        mission["schema_version"] = 0;
         mission["rule_count"] = 0;
+        mission["rules"] = Json::array();
     }
     metadata["mission"] = std::move(mission);
     return metadata.dump();

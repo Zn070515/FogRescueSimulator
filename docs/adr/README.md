@@ -31,3 +31,4 @@
 | [016](016-world-integration-and-transaction.md) | 世界集成冲刺：步进事务因果性、世界语义与有界事件流 | Accepted | 2026-12-14 | 交易式步进顺序、虚拟/物理世界归属与交互属性、任务/位姿驱动渲染相机、有界历史+流式回调、控制/噪声/时间/量化边界与热重载互斥 |
 | [029](029-world-observation-fidelity-sprint3.md) | World & Observation Fidelity Sprint III | Accepted | 2026-12-15 | 定位入虚拟相机/显示、传感器缓存与编码器积分、多速率调度与 C ABI v2、统一几何查询、物理雾解耦、算法 epoch/控制权、工作台任务/路径配置 |
 | [030](030-gui-usability-and-log-fixes.md) | GUI 实测问题修复 | Accepted | 2026-12-15 | 事件日志环形缓冲与 Reset 保留、遥测布局/碰撞语义、Use Demo 回切、ABI v1/v2 标签、无帧 DebugOutput 代际、演示道路丢失停车 |
+| [031](031-experiment-manifest-v2-and-replay-workspace.md) | 实验 Manifest v2 与离线回放工作区 | Accepted | 2026-12-15 | 完整可复现实验元数据、可选像素录制、ReplayWorkspace 与 Replay GUI 页（generation/时间/事件/播放/录制帧解码） |
