@@ -176,6 +176,17 @@ add_dependencies(test_dynamic_algorithm
 )
 set_tests_properties(core.dynamic_algorithm PROPERTIES TIMEOUT 120 LABELS "core;integration;plugin")
 
+fogrescue_add_test(test_resimulation test_resimulation.cpp core.resimulation)
+target_link_libraries(test_resimulation PRIVATE FogRescue::Algorithms)
+target_include_directories(test_resimulation PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+target_compile_definitions(test_resimulation PRIVATE
+    FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    FOGRE_PLUGIN_V2_PATH="$<TARGET_FILE:fogrescue_test_plugin_v2>"
+)
+add_dependencies(test_resimulation fogrescue_test_plugin_v2)
+set_tests_properties(core.resimulation PROPERTIES TIMEOUT 180
+    LABELS "core;integration;unit;resimulation")
+
 if(TARGET FogRescue::Render)
     fogrescue_add_test(test_render_observation_source test_render_observation_source.cpp
         core.render_observation_source)

@@ -36,3 +36,4 @@
 | [033](033-system-semantics-sprint.md) | System Semantics Sprint | Accepted | 2026-12-15 | Target Execution Service/因果队列、虚实位姿契约、定位失效策略、多速率任务调度、编码器基准、Manifest v3 资产哈希、Replay 排序与像素预算回收 |
 | [034](034-developer-preview-and-experimental-scenes.md) | Developer Preview、C SDK 示例、实验场景包与可配置双视角 | Accepted | 2026-12-15 | C ABI v2 示例插件、结构化实验场景/任务库、可配置双视角（默认关闭/非官方协议）、install/export/CPack ZIP 与 Developer Preview 文档 |
 | [035](035-binary-frame-store-and-replay.md) | 二进制帧侧车存储（FGFS v1）与回放解析 | Accepted | 2026-12-15 | 独立二进制帧侧车、CRC/索引、stride 抽帧与有界压缩淘汰、Manifest v4 引用、Replay 侧车解析与显式损坏/淘汰提示 |
+| [036](036-offline-resimulation-and-branch-execution.md) | 离线确定性重仿真与替换算法分支执行 | Accepted | 2026-12-15 | Manifest 重建、录制帧注入、归一化事件对比、generation reset、demo/plugin/model 重执行 CLI、缺失/不支持输入显式拒绝 |

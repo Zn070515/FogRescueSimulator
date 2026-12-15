@@ -23,6 +23,7 @@ add_library(fogrescue_core STATIC
     ou_noise.cpp
     random.cpp
     render_model.cpp
+    resimulation.cpp
     runtime.cpp
     scene.cpp
     screen_camera.cpp

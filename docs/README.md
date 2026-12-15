@@ -54,6 +54,7 @@
 - [`adr/033-system-semantics-sprint.md`](adr/033-system-semantics-sprint.md) — System Semantics Sprint（Target Execution Service 与因果队列、三态位姿契约、定位失效策略、多速率任务、编码器基准、Manifest v3 哈希与回放排序）
 - [`adr/034-developer-preview-and-experimental-scenes.md`](adr/034-developer-preview-and-experimental-scenes.md) — Developer Preview、C SDK 示例、实验场景包与可配置双视角（默认关闭/非官方协议、install/export/CPack）
 - [`adr/035-binary-frame-store-and-replay.md`](adr/035-binary-frame-store-and-replay.md) — 二进制帧侧车存储 FGFS v1（CRC/索引/stride/有界压缩淘汰、Manifest v4、Replay 解析）
+- [`adr/036-offline-resimulation-and-branch-execution.md`](adr/036-offline-resimulation-and-branch-execution.md) — 离线确定性重仿真与替换算法分支执行（Manifest 重建、录制帧注入、事件对比、`fogrescue_resim` CLI）
 
 ## 验证报告
 
@@ -103,6 +104,7 @@
 - [`reports/2026-12-15-developer-preview-sprint.md`](reports/2026-12-15-developer-preview-sprint.md) — Developer Preview / 实验场景库 / C SDK 示例 / 可配置双视角 / CPack ZIP 验证报告
 - [`reports/2026-12-15-binary-frame-store.md`](reports/2026-12-15-binary-frame-store.md) — 二进制帧侧车存储（FGFS v1）与回放验证报告
 - [`reports/2026-12-15-code-review-hardening.md`](reports/2026-12-15-code-review-hardening.md) — 业务逻辑 / 生命周期 / RAII / 异常输入与崩溃隐患审阅加固报告
+- [`reports/2026-12-15-offline-resimulation.md`](reports/2026-12-15-offline-resimulation.md) — 离线确定性重仿真与替换算法分支验证报告
 
 ## 其他文档
 

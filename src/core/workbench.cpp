@@ -187,6 +187,10 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     observation["max_jitter_ns"] = config.runtime.observation.max_jitter_ns;
     observation["capacity"] = config.runtime.observation.capacity;
     observation["overflow"] = overflow_policy_name(config.runtime.observation.overflow);
+    observation["order_policy"] =
+        config.runtime.observation.order_policy == ObservationOrderPolicy::kAllowOutOfOrder
+            ? "allow_out_of_order"
+            : "drop_stale_frame_id";
     run["observation"] = std::move(observation);
 
     Json command = Json::object();
@@ -282,6 +286,10 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         target_timing["enabled"] = config.runtime.target_timing->enabled;
         target_timing["service_time_ns"] = config.runtime.target_timing->service_time_ns;
         target_timing["realtime"] = config.runtime.target_timing->realtime;
+        target_timing["mode"] =
+            config.runtime.target_timing->mode == TargetTimingMode::kResultLatency
+                ? "result_latency"
+                : "execution_service";
     }
     run["target_timing"] = std::move(target_timing);
 

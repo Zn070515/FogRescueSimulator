@@ -1,0 +1,11 @@
+add_executable(fogrescue_resim main.cpp)
+target_link_libraries(fogrescue_resim PRIVATE FogRescue::Core FogRescue::Algorithms)
+target_compile_features(fogrescue_resim PRIVATE cxx_std_20)
+target_include_directories(fogrescue_resim PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+if(MSVC)
+    target_compile_options(fogrescue_resim PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_resim PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+install(TARGETS fogrescue_resim RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

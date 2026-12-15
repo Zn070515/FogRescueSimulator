@@ -54,6 +54,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_subdirectory(src/core)
 add_subdirectory(src/algorithms)
 add_subdirectory(poc/workbench_demo)
+add_subdirectory(poc/resim)
 
 # C SDK example algorithm plugins (traditional CV / sensor fusion, C ABI v2).
 option(FOGRE_BUILD_EXAMPLES "Build C SDK example algorithm plugins" ON)

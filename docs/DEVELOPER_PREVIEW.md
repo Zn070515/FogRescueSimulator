@@ -10,7 +10,7 @@
 
 ```text
 FogRescueSimulator-DeveloperPreview-<version>-<platform>-<arch>/
-├── bin/                                    # C ABI v2 示例插件动态库（Windows .dll / Linux .so）
+├── bin/                                    # C ABI v2 示例插件动态库（.dll/.so）与 fogrescue_resim 重仿真 CLI
 ├── include/fogrescue/                      # 核心 C++ 头文件与 C ABI 头文件
 │   └── c_api/fogrescue_algorithm.h
 ├── lib/                                    # fogrescue_core / fogrescue_algorithms 静态库与 CMake 导出
@@ -41,6 +41,7 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
 - `core.sdk_examples`：通过公开 C ABI v2 动态加载并执行两个示例插件。
 - `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
+- `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
 
 ## 3. 生成可分发 ZIP 包
 
@@ -119,7 +120,30 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 uv run --extra poc python tools/poc/verify_replay_workspace.py build/frame_store_replay --screenshot build/frame_store_replay/workbench.png --expect-status loaded --expect-frame --expect-frame-store --expect-frame-source store
 ```
 
-## 7. 可配置双视角显示（实验性，默认关闭）
+## 7. 离线确定性重仿真与算法替换分支（`fogrescue_resim`）
+
+Manifest v4 + FGFS 侧车现在不仅可查看，还可在全新确定性同步运行时上重执行实验，用于验证可复现性或替换算法做反事实对比：
+
+```powershell
+# 1) 用足够大的侧车预算完整录制（stride=1，避免早期帧被淘汰；注意保留尾随 pending 告警）
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/resim_run/rec "ES1-142-B-P4=build/render_poc/qr.png" --frame-store=on --frame-store-budget-mb=64 --frame-store-stride=1 --sensors=on --localization=on --collisions=on --mission=config/missions/demo_fog_rescue_experimental.json --auto-steps=160 --hidden --screenshot=build/resim_run/rec/workbench.png
+
+# 2) 同算法重执行并要求归一化事件完全匹配（退出 0 才表示匹配）
+build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/resim_run/rec/experiment.json --algorithm=demo --out=build/resim_run/demo_resim.json --report=build/resim_run/demo_report.json --require-match
+
+# 3) 替换为 C ABI 插件执行同一实验分支（不要求匹配，仅输出差异报告）
+build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/resim_run/rec/experiment.json --algorithm=plugin --plugin=build/render-poc/examples/fogrescue_example_cv_road_centering.dll --out=build/resim_run/plugin_resim.json --report=build/resim_run/plugin_report.json
+
+# 4) 模型分支（ONNX/TFLite，运行库路径按本机提供）
+# --algorithm=model --model-backend=onnx|tflite --model-profile=<json> --model-path=<model> --runtime-library=<lib>
+```
+
+- 重建内容：场景 JSON、步长/seed、观察/指令延迟抖动容量/overflow、sensors、localization、collisions、target_timing（含 mode）、multirate、entity dynamics、mission rules、virtual frame transform/task pose source、control handoff、`TestVehicleStub` 初始物理位姿（由 renderer 初始虚拟位姿逆变换恢复）。
+- 输入帧：仅重放原 `accepted` frame_submit；像素从 FGFS 侧车引用（校验 record_index/元数据/CRC）或旧内联 Base64 读取，不合成像素；末尾无观测的 pending 帧后缀会被跳过并告警，且其 frame_submit 不参与基线对比。
+- 对比：按 `(sim_time_ns, sequence)` 归一化比较 frame_submit/observation/debug_output/algorithm_timing/effective_command/mission_event/collision/error，剔除 generation、像素存储字段、frame_submit.delivery_time_ns、wall_duration_ns、target_deadline_missed；报告含 matched/mismatched 与前 10 条差异。
+- 显式不支持：异步 worker 模式、日志丢事件、中途 parameter_change、运行中算法切换、非 accepted 帧提交、已交付帧缺像素（如 stride>1 或预算淘汰导致）、非尾随缺帧、非 `TestVehicleStub` 车辆；重仿真不重新渲染拍屏/光学链路，也不保存任意时刻世界状态快照。
+
+## 8. 可配置双视角显示（实验性，默认关闭）
 
 为后续确认官方双视角规则预留了可配置能力，**不宣称官方协议**：
 
@@ -133,7 +157,7 @@ build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo
 
 `--display-layout` 支持 `single|dual`，角位置 `tr|tl|br|bl`，`inset_fraction ∈ (0, 0.8]`，`margin_fraction ∈ [0, 0.25)`，`border_px ∈ [0, 32]`。开启后副视角属于比赛显示缓冲，拍屏相机观测会看到该画中画；在官方规则确认前，不要将开启双视角的实验结果当作合规比赛输入或官方布局。
 
-## 8. 验证脚本与已知限制
+## 9. 验证脚本与已知限制
 
 ```powershell
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
@@ -147,5 +171,6 @@ uv run python tools/lint_cpp.py
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
 - 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
 - C ABI v1/v2 仍为实验性草案；无沙箱隔离、无插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务仅对进程内 C++ 算法开放。
-- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案；Replay 仍是离线证据查看器，不能从任意时刻重建世界状态、重渲染或分支重仿真。
+- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案。
+- 重仿真仅支持确定性同步运行与录制帧输入（非重新渲染）；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；不支持任意时刻世界状态快照重建、重渲染或分支状态保存；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。
