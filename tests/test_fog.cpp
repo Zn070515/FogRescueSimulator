@@ -11,6 +11,7 @@ using fogrescue::core::compute_fog_attenuation;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityKind;
 using fogrescue::core::fog_ray_box_path_length;
+using fogrescue::core::fog_zone_path_length;
 using fogrescue::core::FogOpticalConfig;
 using fogrescue::core::SceneDefinition;
 using fogrescue::core::Vec3;
@@ -66,8 +67,22 @@ int main()
                                              Vec3{1, 0, 0}, Vec3{0, 0, 0}, Vec3{1, 1, 1}),
                      0.0, 0.0);
 
-    // No fog zones: transmittance is identity.
+    // Pure geometric path through all fog zones (without density limits).
     SceneDefinition empty_scene;
+    FOGRE_CHECK_NEAR(fog_zone_path_length(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, empty_scene), 0.0, 1e-12);
+    {
+        SceneDefinition geometric_scene;
+        geometric_scene.entities.push_back(make_fog_zone("zone_a", Vec3{1, 1, 0}, Vec3{2, 2, 2}));
+        geometric_scene.entities.push_back(make_fog_zone("zone_b", Vec3{1, 1, 0}, Vec3{1, 2, 2}));
+        FOGRE_CHECK_NEAR(fog_zone_path_length(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, geometric_scene), 3.0,
+                         1e-12);
+        FOGRE_CHECK(throws_invalid_argument([&] {
+            (void)fog_zone_path_length(Vec3{std::numeric_limits<double>::quiet_NaN(), 0, 0},
+                                       Vec3{1, 0, 0}, empty_scene);
+        }));
+    }
+
+    // No fog zones: transmittance is identity.
     FogOpticalConfig config;
     config.density_per_m = 0.5;
     const auto clear = compute_fog_attenuation(Vec3{-1, 1, 1}, Vec3{3, 1, 1}, empty_scene, config);

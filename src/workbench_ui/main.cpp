@@ -121,6 +121,7 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
+    double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool collisions_enabled = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
@@ -300,7 +301,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
-            "[--algorithm-mode=sync|async] [--sensors=on|off] [--localization=on|off] "
+            "[--algorithm-mode=sync|async] [--sensors=on|off] [--range-fog=<1/m>] "
+            "[--localization=on|off] "
             "[--collisions=on|off] [--entity-velocity=<id>=<vx>,<vy>]");
     }
     CliOptions options;
@@ -391,6 +393,11 @@ CliOptions parse_args(int argc, char** argv)
             } else {
                 throw std::invalid_argument("--localization must be on or off");
             }
+        } else if (arg.rfind("--range-fog=", 0) == 0) {
+            options.range_fog_extinction = parse_double(arg.substr(12U), "range fog extinction");
+            if (options.range_fog_extinction < 0.0) {
+                throw std::invalid_argument("--range-fog extinction must be non-negative");
+            }
         } else if (arg.rfind("--collisions=", 0) == 0) {
             const std::string value = arg.substr(13U);
             if (value == "on") {
@@ -425,6 +432,9 @@ CliOptions parse_args(int argc, char** argv)
     if (options.obs_delay_ms < 0.0 || options.obs_jitter_ms < 0.0 || options.cmd_delay_ms < 0.0 ||
         options.cmd_jitter_ms < 0.0 || options.speed_sigma < 0.0 || options.steer_sigma < 0.0) {
         throw std::invalid_argument("delays, jitter and noise sigmas must be non-negative");
+    }
+    if (options.range_fog_extinction > 0.0 && !options.sensors_enabled) {
+        throw std::invalid_argument("--range-fog requires --sensors=on");
     }
     if (options.auto_steps < 0 &&
         (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
@@ -2424,6 +2434,10 @@ auto build_session_config(CliOptions const& options,
         radar.bearing_noise_sigma_rad = 0.01;
         radar.dropout_probability = 0.05;
         sensors.range_sensors.push_back(radar);
+        if (options.range_fog_extinction > 0.0) {
+            sensors.range_fog.enabled = true;
+            sensors.range_fog.extinction_per_m = options.range_fog_extinction;
+        }
         config.sensors = std::move(sensors);
     }
     return config;

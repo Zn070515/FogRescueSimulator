@@ -98,11 +98,20 @@ struct RangeSensorConfig
     double dropout_probability = 0.0;
 };
 
+/// Experimental/UNCALIBRATED fog attenuation for range sensors: each detected
+/// ray's return probability is exp(-extinction_per_m * path_inside_fog_m).
+struct RangeFogConfig
+{
+    bool enabled = false;
+    double extinction_per_m = 0.0;
+};
+
 struct SensorSuiteConfig
 {
     ImuSensorConfig imu{};
     EncoderSensorConfig encoder{};
     std::vector<RangeSensorConfig> range_sensors;
+    RangeFogConfig range_fog{};
 };
 
 struct SensorSuiteOutput

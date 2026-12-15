@@ -36,6 +36,11 @@ struct FogAttenuation
 auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 box_max_m) noexcept
     -> double;
 
+/// Total geometric path length (metres) of the segment origin->target through all
+/// kFogZone entities (oriented boxes), without applying density or max-path
+/// limits. Throws std::invalid_argument for non-finite endpoints.
+auto fog_zone_path_length(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene) -> double;
+
 /// Accumulates fog-zone optical depth along the segment from origin to target.
 /// Fog zones are treated as oriented boxes: rays are transformed into each
 /// zone's local frame using its placement yaw_rad (z-up rotation) before slab

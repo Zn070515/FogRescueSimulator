@@ -116,6 +116,39 @@ auto fog_ray_box_path_length(Vec3 origin_m, Vec3 target_m, Vec3 box_min_m, Vec3 
     return finite(path) && path > 0.0 ? path : 0.0;
 }
 
+auto fog_zone_path_length(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene) -> double
+{
+    if (!finite_vec(origin_m) || !finite_vec(target_m)) {
+        throw std::invalid_argument("fog ray endpoints must be finite");
+    }
+    double total_path = 0.0;
+    for (auto const& entity : scene.entities) {
+        if (entity.kind != EntityKind::kFogZone) {
+            continue;
+        }
+        const Vec3& position = entity.placement.position_m;
+        const double yaw = entity.placement.yaw_rad;
+        const double cos_yaw = std::cos(yaw);
+        const double sin_yaw = std::sin(yaw);
+        const auto to_local = [&](Vec3 point) -> Vec3 {
+            const double dx = point.x - position.x;
+            const double dy = point.y - position.y;
+            return Vec3{dx * cos_yaw + dy * sin_yaw, -dx * sin_yaw + dy * cos_yaw,
+                        point.z - position.z};
+        };
+        const Vec3 local_origin = to_local(origin_m);
+        const Vec3 local_target = to_local(target_m);
+        const Vec3 box_min{-entity.extent_x_m * 0.5, -entity.extent_y_m * 0.5, 0.0};
+        const Vec3 box_max{entity.extent_x_m * 0.5, entity.extent_y_m * 0.5, entity.extent_z_m};
+        const double segment =
+            fog_ray_box_path_length(local_origin, local_target, box_min, box_max);
+        if (segment > 0.0) {
+            total_path += segment;
+        }
+    }
+    return total_path;
+}
+
 auto compute_fog_attenuation(Vec3 origin_m, Vec3 target_m, SceneDefinition const& scene,
                              FogOpticalConfig const& config) -> FogAttenuation
 {

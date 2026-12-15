@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--expect-algorithm-mode", choices=["sync", "async"], default=None)
     parser.add_argument("--expect-debug-text", action="append", default=[])
     parser.add_argument("--expect-sensors", action="store_true")
+    parser.add_argument("--expect-range-fog", type=float, default=None)
     parser.add_argument("--expect-localization", action="store_true")
     args = parser.parse_args()
 
@@ -133,6 +134,15 @@ def main() -> int:
     check(state.get("collisions_calibrated") is False,
           "collision envelope is explicitly marked uncalibrated")
     check("latest_collision" in state, "latest_collision field present in state")
+
+    if args.expect_range_fog is not None:
+        sensors = state.get("sensors") or {}
+        check(sensors.get("range_fog_enabled") is True, "range fog attenuation enabled in state")
+        check(
+            abs(float(sensors.get("range_fog_extinction_per_m", -1.0)) - args.expect_range_fog)
+            < 1e-9,
+            f"range fog extinction matches {args.expect_range_fog}",
+        )
 
     if args.expect_localization:
         loc = state.get("localization") or {}

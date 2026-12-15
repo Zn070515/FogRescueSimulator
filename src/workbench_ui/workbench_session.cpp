@@ -808,6 +808,10 @@ auto WorkbenchSession::export_state_json() const -> std::string
             ranges.push_back(std::move(item));
         }
         sensors["range_sensors"] = std::move(ranges);
+        sensors["range_fog_enabled"] =
+            config_.sensors.has_value() && config_.sensors->range_fog.enabled;
+        sensors["range_fog_extinction_per_m"] =
+            config_.sensors.has_value() ? config_.sensors->range_fog.extinction_per_m : 0.0;
         root["sensors"] = std::move(sensors);
     }
     root["collision_events_recorded"] = runtime().collision_event_count();

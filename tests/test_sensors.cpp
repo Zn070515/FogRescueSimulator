@@ -23,6 +23,7 @@ using fogrescue::core::ImuSensorConfig;
 using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
+using fogrescue::core::RangeFogConfig;
 using fogrescue::core::RangeSensorConfig;
 using fogrescue::core::RangeSensorKind;
 using fogrescue::core::RangeSensorSample;
@@ -203,6 +204,62 @@ int main()
         FOGRE_CHECK(out.range_sensors.size() == 1);
         const SensorSuiteOutput again = suite.update(near_max);
         FOGRE_CHECK(again.imu.has_value());
+    }
+
+    // Fog attenuation: path through fog zones reduces return probability.
+    {
+        auto fog_scene = make_scene();
+        fog_scene->entities.push_back(make_entity("fog_zone_1", WorldLayer::kVirtual,
+                                                  EntityKind::kFogZone, Vec3{1.0, 1.0, 0.0},
+                                                  Vec3{0.4, 2.0, 1.5}, false));
+        SensorSuiteConfig clear_config = make_sensor_config();
+        clear_config.range_fog = RangeFogConfig{false, 2.0};
+        RngRegistry clear_rng(55);
+        SensorSuite clear_suite(clear_config, *fog_scene, clear_rng);
+        const SensorSuiteOutput clear_out = clear_suite.update(snap0);
+        FOGRE_CHECK(clear_out.range_sensors.size() == 1);
+        if (clear_out.range_sensors.size() == 1) {
+            FOGRE_CHECK(clear_out.range_sensors[0].detections.size() == 1);
+        }
+
+        SensorSuiteConfig opaque_config = clear_config;
+        opaque_config.range_fog = RangeFogConfig{true, 1000.0};
+        RngRegistry opaque_rng(55);
+        SensorSuite opaque_suite(opaque_config, *fog_scene, opaque_rng);
+        const SensorSuiteOutput opaque_out = opaque_suite.update(snap0);
+        FOGRE_CHECK(opaque_out.range_sensors.size() == 1);
+        if (opaque_out.range_sensors.size() == 1) {
+            FOGRE_CHECK(opaque_out.range_sensors[0].detections.empty());
+        }
+
+        // Path through zone x=[0.8,1.2] is 0.4m; choose extinction for 50% return.
+        SensorSuiteConfig half_config = clear_config;
+        const double half_extinction = std::log(2.0) / 0.4;
+        half_config.range_fog = RangeFogConfig{true, half_extinction};
+        int detected = 0;
+        constexpr int kTrials = 400;
+        for (int i = 0; i < kTrials; ++i) {
+            RngRegistry rng(static_cast<std::uint64_t>(1000 + i));
+            SensorSuite suite(half_config, *fog_scene, rng);
+            const SensorSuiteOutput out = suite.update(snap0);
+            if (out.range_sensors.size() == 1 && !out.range_sensors[0].detections.empty()) {
+                ++detected;
+            }
+        }
+        const double ratio = static_cast<double>(detected) / static_cast<double>(kTrials);
+        FOGRE_CHECK(ratio > 0.40 && ratio < 0.60);
+
+        SensorSuiteConfig invalid_config = clear_config;
+        invalid_config.range_fog = RangeFogConfig{true, -1.0};
+        bool threw = false;
+        try {
+            RngRegistry rng(1);
+            SensorSuite suite(invalid_config, *fog_scene, rng);
+            (void)suite;
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
     }
 
     // Deterministic noise + OU gyro bias: same seed produces identical sequences.

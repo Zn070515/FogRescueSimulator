@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "fogrescue/core/fog.hpp"
+
 namespace fogrescue::core {
 namespace {
 
@@ -47,6 +49,9 @@ void validate_config(SensorSuiteConfig const& config)
     }
     if (config.imu.period_ns <= 0 || config.encoder.period_ns <= 0) {
         throw std::invalid_argument("sensor sample periods must be positive");
+    }
+    if (!finite(config.range_fog.extinction_per_m) || config.range_fog.extinction_per_m < 0.0) {
+        throw std::invalid_argument("invalid range fog extinction configuration");
     }
     if (!finite(config.encoder.ticks_per_meter) || config.encoder.ticks_per_meter <= 0.0 ||
         !finite(config.encoder.track_width_m) || config.encoder.track_width_m < 0.0 ||
@@ -311,6 +316,22 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
             }
             if (!std::isfinite(best_range)) {
                 continue;
+            }
+            if (config_.range_fog.enabled && config_.range_fog.extinction_per_m > 0.0) {
+                const Vec3 fog_origin{origin_x, origin_y, state.config.mount_height_m};
+                const Vec3 fog_target{origin_x + dir_x * best_range, origin_y + dir_y * best_range,
+                                      state.config.mount_height_m};
+                const double fog_path = fog_zone_path_length(fog_origin, fog_target, *scene_);
+                if (fog_path > 0.0) {
+                    const double transmittance =
+                        std::exp(-config_.range_fog.extinction_per_m * fog_path);
+                    if (transmittance <= 0.0) {
+                        continue;
+                    }
+                    if (transmittance < 1.0 && state.stream->next_uniform01() >= transmittance) {
+                        continue;
+                    }
+                }
             }
             if (state.config.dropout_probability > 0.0 &&
                 state.stream->next_uniform01() < state.config.dropout_probability) {
