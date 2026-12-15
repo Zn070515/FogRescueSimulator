@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "fogrescue/core/collision.hpp"
 #include "fogrescue/core/command_channel.hpp"
 #include "fogrescue/core/entity_dynamics.hpp"
 #include "fogrescue/core/localization.hpp"
@@ -88,6 +89,7 @@ struct RuntimeHistoryConfig
     std::size_t max_debug_outputs = 1024;
     std::size_t max_algorithm_timings = 2048;
     std::size_t max_effective_commands = 2048;
+    std::size_t max_collision_events = 2048;
     std::size_t max_errors = 256;
 };
 
@@ -101,6 +103,7 @@ struct RuntimeEventCallbacks
     std::function<void(AppliedCommand const&)> on_effective_command;
     std::function<void(std::string const&)> on_error;
     std::function<void(MissionEvent const&)> on_mission_event;
+    std::function<void(EntityCollisionEvent const&)> on_collision;
 };
 
 struct RuntimeConfig
@@ -123,6 +126,8 @@ struct RuntimeConfig
     /// Optional independent off-board localization chain attached to
     /// ObservationBundle; measurement state never writes back to WorldState.
     std::optional<LocalizationConfig> localization;
+    /// Optional experimental vehicle/entity collision event detection.
+    std::optional<CollisionConfig> collisions;
     RuntimeHistoryConfig history{};
 };
 
@@ -166,6 +171,10 @@ class SimulationRuntime
     /// Latest off-board localization measurement (nullptr before first sample or
     /// when localization is not configured/reset).
     auto latest_localization() const noexcept -> LocalizationSample const*;
+
+    /// Bounded history and monotonic total of objective collision events.
+    auto collision_events() const noexcept -> std::vector<EntityCollisionEvent> const&;
+    auto collision_event_count() const noexcept -> std::uint64_t;
 
     auto is_healthy() const noexcept -> bool;
     auto error_count() const noexcept -> std::size_t;
@@ -242,6 +251,9 @@ class SimulationRuntime
     std::unique_ptr<LocalizationPipeline> localization_pipeline_;
     LocalizationSample latest_localization_;
     bool has_localization_ = false;
+    std::unique_ptr<CollisionDetector> collision_detector_;
+    std::vector<EntityCollisionEvent> collision_events_;
+    std::uint64_t total_collision_events_ = 0;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;

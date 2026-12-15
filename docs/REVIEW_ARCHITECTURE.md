@@ -28,7 +28,7 @@
 | 规则 ID | 类别 | 检查内容 |
 |---|---|---|
 | RA-001 | world | 校验 `config/scenes/*.json`：kind/layer 归属、`collidable` 仅物理层、布尔交互字段、QR 标牌 label |
-| RA-002 | memory | `RuntimeHistoryConfig` 容量/观测字节预算契约、`runtime.cpp` 历史向量必须经 `push_bounded` 或带审批注记的字节预算路径、MissionEngine 保留事件上限 |
+| RA-002 | memory | `RuntimeHistoryConfig` 容量/观测字节预算/碰撞事件历史契约、`runtime.cpp` 历史向量必须经 `push_bounded` 或带审批注记的字节预算路径、MissionEngine 保留事件上限 |
 | RA-003 | causality | `SimulationRuntime::step_physics` 事务顺序：`vehicle_->step` → `step_physics_with_state` → `poll_delivered` → `collect_effective` |
 | RA-004 | control | `CommandChannel::submit` 非有限值拒绝、`collect_effective` 乱序拒绝与 `SteeringKind` 传入噪声模型、三类转向噪声 sigma |
 | RA-005 | numeric | `SimClock::step/advance_to` 溢出检查、`now_ns` 非未检查乘法、MissionEngine 超时/停留安全差值 |

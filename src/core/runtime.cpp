@@ -224,6 +224,10 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         localization_pipeline_->reset(session_.now_ns(),
                                       session_.current_snapshot()->physical.vehicle_pose);
     }
+    if (config_.collisions.has_value()) {
+        collision_detector_ =
+            std::make_unique<CollisionDetector>(*config_.session.scene, *config_.collisions);
+    }
 
     try {
         const AlgorithmStatus status = algorithm_->on_init();
@@ -325,6 +329,17 @@ auto SimulationRuntime::latest_localization() const noexcept -> LocalizationSamp
     return has_localization_ ? &latest_localization_ : nullptr;
 }
 
+auto SimulationRuntime::collision_events() const noexcept
+    -> std::vector<EntityCollisionEvent> const&
+{
+    return collision_events_;
+}
+
+auto SimulationRuntime::collision_event_count() const noexcept -> std::uint64_t
+{
+    return total_collision_events_;
+}
+
 auto SimulationRuntime::is_healthy() const noexcept -> bool
 {
     return !init_failed_;
@@ -365,13 +380,6 @@ auto SimulationRuntime::step_physics() -> bool
     if (vehicle_ != nullptr) {
         vehicle_->step(step_target, step_ns, active_vehicle_command_, next_pose);
     }
-    std::vector<MissionEvent> new_mission_events;
-    std::uint64_t mission_count =
-        session_.current_snapshot()->virtual_world.mission_events_recorded;
-    if (mission_engine_ != nullptr) {
-        new_mission_events = mission_engine_->update(step_target, next_pose);
-        mission_count = mission_engine_->total_events();
-    }
     EntityStateUpdate entity_update;
     const WorldSnapshot before_snapshot = session_.current_snapshot();
     if (entity_engine_ != nullptr) {
@@ -379,6 +387,19 @@ auto SimulationRuntime::step_physics() -> bool
     } else {
         entity_update.physical_entities = before_snapshot->physical.entity_states;
         entity_update.virtual_entities = before_snapshot->virtual_world.entity_states;
+    }
+    std::vector<EntityCollisionEvent> new_collision_events;
+    if (collision_detector_ != nullptr) {
+        new_collision_events =
+            collision_detector_->update(step_target, next_pose, entity_update.physical_entities,
+                                        entity_update.virtual_entities);
+    }
+    std::vector<MissionEvent> new_mission_events;
+    std::uint64_t mission_count =
+        session_.current_snapshot()->virtual_world.mission_events_recorded;
+    if (mission_engine_ != nullptr) {
+        new_mission_events = mission_engine_->update(step_target, next_pose, new_collision_events);
+        mission_count = mission_engine_->total_events();
     }
     if (vehicle_ != nullptr || mission_engine_ != nullptr || entity_engine_ != nullptr) {
         if (!session_.step_physics_with_state(next_pose, mission_count, entity_update)) {
@@ -399,6 +420,14 @@ auto SimulationRuntime::step_physics() -> bool
         if (localization_sample.has_value()) {
             latest_localization_ = *localization_sample;
             has_localization_ = true;
+        }
+    }
+    for (auto const& collision : new_collision_events) {
+        push_bounded(collision_events_, collision, config_.history.max_collision_events,
+                     history_dropped_count_);
+        ++total_collision_events_;
+        if (callbacks_.on_collision) {
+            callbacks_.on_collision(collision);
         }
     }
     if (callbacks_.on_mission_event) {
@@ -578,8 +607,13 @@ void SimulationRuntime::reset(TimeNs start_ns)
         localization_pipeline_->reset(session_.now_ns(),
                                       session_.current_snapshot()->physical.vehicle_pose);
     }
+    if (collision_detector_ != nullptr) {
+        collision_detector_->reset();
+    }
     delivered_observations_.clear();
     observation_history_bytes_ = 0;
+    collision_events_.clear();
+    total_collision_events_ = 0;
     debug_outputs_.clear();
     effective_commands_.clear();
     algorithm_timings_.clear();

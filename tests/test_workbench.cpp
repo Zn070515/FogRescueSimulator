@@ -640,7 +640,7 @@ void test_world_mission_integration(SceneDefinition const& scene)
     const Json& mission_meta = root.at("metadata").at("mission");
     FOGRE_CHECK(mission_meta.at("id") == "demo_fog_rescue_experimental");
     FOGRE_CHECK(mission_meta.at("status") == "experimental_not_official");
-    FOGRE_CHECK(mission_meta.at("rule_count") == 4);
+    FOGRE_CHECK(mission_meta.at("rule_count") == 5);
 
     controller.reset(0);
     FOGRE_CHECK(controller.runtime().mission_events_recorded() == 0);

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "fogrescue/core/collision.hpp"
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/time.hpp"
 #include "fogrescue/core/world.hpp"
@@ -25,6 +26,7 @@ enum class MissionRuleType : std::uint8_t {
     kExitZone = 2,
     kStayInZone = 3,
     kTimeout = 4,
+    kCollision = 5,
 };
 
 /// Versioned experimental mission rule (docs/03_WORLD.md). Not official scoring.
@@ -33,6 +35,8 @@ struct MissionRule
     std::string id;
     MissionRuleType type = MissionRuleType::kEnterZone;
     std::string zone_entity_id;
+    /// Target entity id for collision rules.
+    std::string target_entity_id;
     DurationNs duration_ns = 0;
     std::string event_label;
     bool repeat = false;
@@ -53,6 +57,7 @@ struct MissionEvent
     MissionRuleType type = MissionRuleType::kEnterZone;
     std::string event_label;
     std::string zone_entity_id;
+    std::string target_entity_id;
 };
 
 /// Parses and validates a mission JSON schema v1 document. When scene is
@@ -81,8 +86,11 @@ class MissionEngine
 
     void reset(TimeNs start_ns = 0);
 
-    /// Evaluates all rules at the given simulation time and pose; returns new events.
-    auto update(TimeNs now_ns, Pose2D const& pose) -> std::vector<MissionEvent>;
+    /// Evaluates all rules at the given simulation time and pose; collision rules
+    /// consume the objective collision events produced for this step.
+    auto update(TimeNs now_ns, Pose2D const& pose,
+                std::vector<EntityCollisionEvent> const& collisions = {})
+        -> std::vector<MissionEvent>;
 
     auto events() const noexcept -> std::vector<MissionEvent> const&;
     auto total_events() const noexcept -> std::uint64_t;

@@ -15,6 +15,8 @@ using fogrescue::core::EntityDynamicsConfig;
 using fogrescue::core::EntityDynamicsEngine;
 using fogrescue::core::EntityKind;
 using fogrescue::core::EntityMotionSpec;
+using fogrescue::core::EntityPathMode;
+using fogrescue::core::EntityPathSpec;
 using fogrescue::core::EntityRuntimeState;
 using fogrescue::core::EntityShape;
 using fogrescue::core::EntityStateUpdate;
@@ -108,6 +110,142 @@ int main()
             FOGRE_CHECK_NEAR(ped_reset->position_m.x, 1.5, 1e-12);
             FOGRE_CHECK_NEAR(ped_reset->position_m.y, 1.25, 1e-12);
         }
+    }
+
+    // Waypoint path modes: closed loop, ping-pong reversal and validation.
+    {
+        EntityDynamicsConfig path_config;
+        EntityPathSpec loop;
+        loop.entity_id = "pedestrian_1";
+        loop.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}, Vec3{2.0, 2.0, 0.0}};
+        loop.speed_mps = 1.0;
+        loop.mode = EntityPathMode::kLoop;
+        path_config.paths.push_back(loop);
+        EntityDynamicsEngine loop_engine(*scene, path_config, 0);
+        const auto loop0 = loop_engine.update(0);
+        const auto* loop_start = find_state(loop0.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(loop_start != nullptr);
+        if (loop_start != nullptr) {
+            FOGRE_CHECK_NEAR(loop_start->position_m.x, 1.0, 1e-12);
+            FOGRE_CHECK_NEAR(loop_start->position_m.y, 1.0, 1e-12);
+            FOGRE_CHECK_NEAR(loop_start->yaw_rad, 0.0, 1e-12);
+        }
+        const auto loop_1s = loop_engine.update(1'500'000'000);
+        const auto* loop_mid = find_state(loop_1s.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(loop_mid != nullptr);
+        if (loop_mid != nullptr) {
+            FOGRE_CHECK_NEAR(loop_mid->position_m.x, 2.0, 1e-9);
+            FOGRE_CHECK_NEAR(loop_mid->position_m.y, 1.5, 1e-9);
+            FOGRE_CHECK_NEAR(loop_mid->yaw_rad, 1.5707963267948966, 1e-9);
+        }
+        // Closing segment from (2,2) back to (1,1): at 2.5s it is halfway.
+        const auto loop_close = loop_engine.update(2'500'000'000);
+        const auto* loop_return = find_state(loop_close.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(loop_return != nullptr);
+        if (loop_return != nullptr) {
+            FOGRE_CHECK_NEAR(loop_return->position_m.x, 2.0 - 0.5 / std::sqrt(2.0), 1e-9);
+            FOGRE_CHECK_NEAR(loop_return->position_m.y, 2.0 - 0.5 / std::sqrt(2.0), 1e-9);
+            FOGRE_CHECK_NEAR(loop_return->yaw_rad, -2.356194490192345, 1e-9);
+        }
+        const double closing_total = 2.0 + std::sqrt(2.0);
+        const auto loop_wrapped = loop_engine.update(
+            static_cast<fogrescue::core::TimeNs>(std::llround(closing_total * 1.0e9)));
+        const auto* loop_again = find_state(loop_wrapped.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(loop_again != nullptr);
+        if (loop_again != nullptr) {
+            FOGRE_CHECK_NEAR(loop_again->position_m.x, 1.0, 1e-6);
+            FOGRE_CHECK_NEAR(loop_again->position_m.y, 1.0, 1e-6);
+        }
+
+        EntityDynamicsConfig pingpong_config;
+        EntityPathSpec pingpong;
+        pingpong.entity_id = "pedestrian_1";
+        pingpong.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{3.0, 1.0, 0.0}};
+        pingpong.speed_mps = 1.0;
+        pingpong.mode = EntityPathMode::kPingPong;
+        pingpong_config.paths.push_back(pingpong);
+        EntityDynamicsEngine pingpong_engine(*scene, pingpong_config, 0);
+        const auto pp_forward = pingpong_engine.update(1'000'000'000);
+        const auto* pp_mid = find_state(pp_forward.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(pp_mid != nullptr);
+        if (pp_mid != nullptr) {
+            FOGRE_CHECK_NEAR(pp_mid->position_m.x, 2.0, 1e-9);
+            FOGRE_CHECK_NEAR(pp_mid->yaw_rad, 0.0, 1e-9);
+        }
+        const auto pp_return = pingpong_engine.update(3'000'000'000);
+        const auto* pp_back = find_state(pp_return.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(pp_back != nullptr);
+        if (pp_back != nullptr) {
+            FOGRE_CHECK_NEAR(pp_back->position_m.x, 2.0, 1e-9);
+            FOGRE_CHECK_NEAR(std::fabs(pp_back->yaw_rad), 3.14159265358979323846, 1e-9);
+        }
+        const auto pp_end = pingpong_engine.update(4'000'000'000);
+        const auto* pp_start = find_state(pp_end.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(pp_start != nullptr);
+        if (pp_start != nullptr) {
+            FOGRE_CHECK_NEAR(pp_start->position_m.x, 1.0, 1e-9);
+        }
+    }
+
+    // Path config validation rejects malformed paths and motion/path conflicts.
+    {
+        auto rejects = [&](EntityDynamicsConfig const& config) -> bool {
+            try {
+                EntityDynamicsEngine engine(*scene, config, 0);
+                (void)engine;
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+        EntityDynamicsConfig short_path;
+        EntityPathSpec one_point;
+        one_point.entity_id = "pedestrian_1";
+        one_point.waypoints = {Vec3{1.0, 1.0, 0.0}};
+        short_path.paths.push_back(one_point);
+        FOGRE_CHECK(rejects(short_path));
+
+        EntityDynamicsConfig nonfinite_path;
+        EntityPathSpec bad_point;
+        bad_point.entity_id = "pedestrian_1";
+        bad_point.waypoints = {Vec3{1.0, 1.0, 0.0},
+                               Vec3{std::numeric_limits<double>::quiet_NaN(), 1.0, 0.0}};
+        bad_point.speed_mps = 1.0;
+        nonfinite_path.paths.push_back(bad_point);
+        FOGRE_CHECK(rejects(nonfinite_path));
+
+        EntityDynamicsConfig zero_speed;
+        EntityPathSpec slow;
+        slow.entity_id = "pedestrian_1";
+        slow.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        slow.speed_mps = 0.0;
+        zero_speed.paths.push_back(slow);
+        FOGRE_CHECK(rejects(zero_speed));
+
+        EntityDynamicsConfig zero_length;
+        EntityPathSpec identical;
+        identical.entity_id = "pedestrian_1";
+        identical.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{1.0, 1.0, 0.0}};
+        identical.speed_mps = 1.0;
+        zero_length.paths.push_back(identical);
+        FOGRE_CHECK(rejects(zero_length));
+
+        EntityDynamicsConfig duplicate;
+        EntityPathSpec first;
+        first.entity_id = "pedestrian_1";
+        first.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        first.speed_mps = 1.0;
+        duplicate.paths.push_back(first);
+        duplicate.paths.push_back(first);
+        FOGRE_CHECK(rejects(duplicate));
+
+        EntityDynamicsConfig conflict;
+        conflict.paths.push_back(first);
+        EntityMotionSpec path_conflict_motion;
+        path_conflict_motion.entity_id = "pedestrian_1";
+        path_conflict_motion.velocity_mps = Vec3{0.1, 0.0, 0.0};
+        conflict.motions.push_back(path_conflict_motion);
+        FOGRE_CHECK(rejects(conflict));
     }
 
     // Non-finite motion speeds are rejected; unknown ids are ignored.

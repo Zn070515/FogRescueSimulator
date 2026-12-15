@@ -18,13 +18,32 @@ struct EntityMotionSpec
     Vec3 velocity_mps{};
 };
 
+enum class EntityPathMode : std::uint8_t {
+    /// Follows waypoint polyline and closes back to the first waypoint continuously.
+    kLoop = 1,
+    /// Follows waypoint polyline forward then reverses back along the same path.
+    kPingPong = 2,
+};
+
+/// Experimental deterministic waypoint path behavior (e.g. scripted virtual
+/// pedestrian patrol). Not a real pedestrian behavior or calibrated dynamics.
+struct EntityPathSpec
+{
+    std::string entity_id;
+    std::vector<Vec3> waypoints;
+    double speed_mps = 0.0;
+    EntityPathMode mode = EntityPathMode::kLoop;
+};
+
 struct EntityDynamicsConfig
 {
     std::vector<EntityMotionSpec> motions;
+    std::vector<EntityPathSpec> paths;
 };
 
 /// Maintains runtime entity states (initialized from the static scene, then
-/// advanced by configured constant-velocity motion) for commit into snapshots.
+/// advanced by configured constant-velocity motion or waypoint paths) for
+/// commit into snapshots.
 class EntityDynamicsEngine
 {
    public:
@@ -46,7 +65,14 @@ class EntityDynamicsEngine
         double yaw_rad = 0.0;
         Vec3 velocity_mps{};
         bool physical = false;
+        bool has_path = false;
+        std::vector<Vec3> waypoints;
+        double path_speed_mps = 0.0;
+        double path_length_m = 0.0;
+        EntityPathMode path_mode = EntityPathMode::kLoop;
     };
+
+    static auto path_pose(TrackedEntity const& entity, double distance_m) -> EntityRuntimeState;
 
     EntityDynamicsConfig config_;
     std::vector<TrackedEntity> entities_;

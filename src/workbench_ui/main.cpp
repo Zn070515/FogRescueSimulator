@@ -122,6 +122,7 @@ struct CliOptions
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
     bool localization_enabled = false;
+    bool collisions_enabled = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
 };
 
@@ -300,7 +301,7 @@ CliOptions parse_args(int argc, char** argv)
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
             "[--algorithm-mode=sync|async] [--sensors=on|off] [--localization=on|off] "
-            "[--entity-velocity=<id>=<vx>,<vy>]");
+            "[--collisions=on|off] [--entity-velocity=<id>=<vx>,<vy>]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -389,6 +390,15 @@ CliOptions parse_args(int argc, char** argv)
                 options.localization_enabled = false;
             } else {
                 throw std::invalid_argument("--localization must be on or off");
+            }
+        } else if (arg.rfind("--collisions=", 0) == 0) {
+            const std::string value = arg.substr(13U);
+            if (value == "on") {
+                options.collisions_enabled = true;
+            } else if (value == "off") {
+                options.collisions_enabled = false;
+            } else {
+                throw std::invalid_argument("--collisions must be on or off");
             }
         } else if (arg.rfind("--entity-velocity=", 0) == 0) {
             const std::string value = arg.substr(18U);
@@ -721,6 +731,10 @@ auto summarize_event(std::string const& kind, std::string const& payload_json) -
     if (kind == "mission_event") {
         return fmt("rule=%s type=%s label=%s", string_field("rule_id").c_str(),
                    string_field("type").c_str(), string_field("event_label").c_str());
+    }
+    if (kind == "collision") {
+        return fmt("entity=%s interaction=%s penetration=%.3f", string_field("entity_id").c_str(),
+                   string_field("interaction").c_str(), number_field("penetration_m"));
     }
     if (kind == "error") {
         return string_field("message");
@@ -1081,6 +1095,11 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
                  sensors->imu.has_value() ? 1 : 0, sensors->encoder.has_value() ? 1 : 0,
                  sensors->range_sensors.size(), detections),
              kColorAccent);
+    }
+    if (session.runtime().collision_event_count() > 0U) {
+        line(fmt("collisions=%llu (uncalibrated envelope)",
+                 static_cast<unsigned long long>(session.runtime().collision_event_count())),
+             kColorYellow);
     }
     if (const auto* localization = session.runtime().latest_localization();
         localization != nullptr) {
@@ -2341,6 +2360,12 @@ auto build_session_config(CliOptions const& options,
             dynamics.motions.push_back(std::move(spec));
         }
         config.entity_dynamics = std::move(dynamics);
+    }
+    if (options.collisions_enabled) {
+        fogrescue::core::CollisionConfig collisions;
+        collisions.enabled = true;
+        collisions.vehicle_radius_m = 0.15;  // uncalibrated experimental envelope
+        config.collisions = collisions;
     }
     if (options.localization_enabled) {
         fogrescue::core::LocalizationConfig localization;

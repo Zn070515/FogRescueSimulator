@@ -129,6 +129,11 @@ def main() -> int:
         check(len(entity_states.get("virtual", [])) >= 1,
               "runtime virtual entity states present in snapshot")
 
+    check("collision_events_recorded" in state, "collision event counter present in state")
+    check(state.get("collisions_calibrated") is False,
+          "collision envelope is explicitly marked uncalibrated")
+    check("latest_collision" in state, "latest_collision field present in state")
+
     if args.expect_localization:
         loc = state.get("localization") or {}
         check(isinstance(loc, dict) and bool(loc), "localization state object present")

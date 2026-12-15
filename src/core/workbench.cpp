@@ -25,6 +25,45 @@ auto algorithm_mode_name(AlgorithmExecutionMode mode) -> char const*
                                                                : "deterministic_synchronous";
 }
 
+auto collision_layer_name(WorldLayer layer) -> char const*
+{
+    switch (layer) {
+        case WorldLayer::kPhysical:
+            return "physical";
+        case WorldLayer::kVirtual:
+            return "virtual";
+        case WorldLayer::kCompetition:
+            return "competition";
+    }
+    return "unknown";
+}
+
+auto interaction_name(InteractionKind interaction) -> char const*
+{
+    return interaction == InteractionKind::kPhysical ? "physical" : "virtual_task";
+}
+
+auto entity_kind_name(EntityKind kind) -> char const*
+{
+    switch (kind) {
+        case EntityKind::kRoad:
+            return "road";
+        case EntityKind::kBoundary:
+            return "boundary";
+        case EntityKind::kRealObstacle:
+            return "real_obstacle";
+        case EntityKind::kVirtualEntity:
+            return "virtual_entity";
+        case EntityKind::kQrMarker:
+            return "qr_marker";
+        case EntityKind::kSign:
+            return "sign";
+        case EntityKind::kFogZone:
+            return "fog_zone";
+    }
+    return "unknown";
+}
+
 auto steering_kind_name(SteeringKind kind) -> char const*
 {
     switch (kind) {
@@ -107,6 +146,13 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     command["speed_sigma_mps"] = config.runtime.command.noise.speed_sigma_mps;
     command["steering_sigma_rad"] = config.runtime.command.noise.steering_sigma_rad;
     run["command"] = std::move(command);
+    Json collisions = Json::object();
+    collisions["enabled"] =
+        config.runtime.collisions.has_value() && config.runtime.collisions->enabled;
+    collisions["vehicle_radius_m"] =
+        config.runtime.collisions.has_value() ? config.runtime.collisions->vehicle_radius_m : 0.0;
+    collisions["calibrated"] = false;
+    run["collisions"] = std::move(collisions);
     metadata["run_config"] = std::move(run);
 
     Json recording = Json::object();
@@ -158,6 +204,7 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         [this](AppliedCommand const& command) { record_command(runtime_.now_ns(), command); },
         [this](std::string const& message) { record_error_event(runtime_.now_ns(), message); },
         [this](MissionEvent const& event) { record_mission_event(event.time_ns, event); },
+        [this](EntityCollisionEvent const& event) { record_collision_event(event.time_ns, event); },
     });
     Json payload = Json::object();
     payload["generation"] = runtime_.generation();
@@ -350,6 +397,7 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
         telemetry.mission_status = mission->definition().status;
     }
     telemetry.mission_events_recorded = runtime_.mission_events_recorded();
+    telemetry.collision_events_recorded = runtime_.collision_event_count();
     return telemetry;
 }
 
@@ -405,12 +453,32 @@ void WorkbenchController::record_mission_event(TimeNs event_time_ns, MissionEven
                 return "stay_in_zone";
             case MissionRuleType::kTimeout:
                 return "timeout";
+            case MissionRuleType::kCollision:
+                return "collision";
         }
         return "unknown";
     }();
     payload["event_label"] = event.event_label;
     payload["zone_entity_id"] = event.zone_entity_id;
+    payload["target_entity_id"] = event.target_entity_id;
     recorder_.record(event_time_ns, "mission_event", payload.dump(), runtime_.generation());
+}
+
+void WorkbenchController::record_collision_event(TimeNs event_time_ns,
+                                                 EntityCollisionEvent const& event)
+{
+    Json payload = Json::object();
+    payload["entity_id"] = event.entity_id;
+    payload["layer"] = collision_layer_name(event.layer);
+    payload["kind"] = entity_kind_name(event.kind);
+    payload["interaction"] = interaction_name(event.interaction);
+    payload["penetration_m"] = event.penetration_m;
+    payload["vehicle_x_m"] = event.vehicle_position_m.x;
+    payload["vehicle_y_m"] = event.vehicle_position_m.y;
+    payload["entity_x_m"] = event.entity_position_m.x;
+    payload["entity_y_m"] = event.entity_position_m.y;
+    payload["uncalibrated"] = true;
+    recorder_.record(event_time_ns, "collision", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_observation(TimeNs event_time_ns,

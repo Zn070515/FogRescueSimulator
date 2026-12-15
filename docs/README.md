@@ -43,6 +43,7 @@
 - [`adr/022-active-algorithm-and-world-sensor-slice.md`](adr/022-active-algorithm-and-world-sensor-slice.md) — Active Algorithm Selection、异步主算法执行、动态实体运行时状态与 IMU/编码器/距离传感器切片
 - [`adr/023-unified-async-workspace-service.md`](adr/023-unified-async-workspace-service.md) — 统一异步工作台推理服务（latest-wins worker、UI 结果订阅、页面无关 Auto-run）
 - [`adr/024-offboard-localization-chain.md`](adr/024-offboard-localization-chain.md) — 独立场外定位链路（历史真值位姿延迟测量、噪声/漂移与独立写通道）
+- [`adr/025-entity-paths-and-collision-events.md`](adr/025-entity-paths-and-collision-events.md) — 动态实体路径行为、碰撞交互事件与任务碰撞规则
 
 ## 验证报告
 
@@ -78,6 +79,7 @@
 - [`reports/2026-12-15-unified-async-workspace-service.md`](reports/2026-12-15-unified-async-workspace-service.md) — 统一异步工作台推理服务（Model/Algorithm Workspace 后台 latest-wins 执行与 UI 订阅）验证报告
 - [`reports/2026-12-15-offboard-localization-chain.md`](reports/2026-12-15-offboard-localization-chain.md) — 独立场外定位链路（历史位姿延迟测量、噪声/OU 漂移、Runtime 观测附加与独立写通道）验证报告
 - [`reports/2026-12-15-ci-test-workflow-hardening.md`](reports/2026-12-15-ci-test-workflow-hardening.md) — CI / Test / Workflow Lint 加强（跨平台工作区测试、覆盖率三重门禁、RA-014 最小权限卫生）验证报告
+- [`reports/2026-12-15-entity-paths-collision-events.md`](reports/2026-12-15-entity-paths-collision-events.md) — 动态实体路径行为、碰撞交互事件与任务碰撞规则验证报告
 
 ## 基线与配置
 

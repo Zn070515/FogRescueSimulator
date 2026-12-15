@@ -79,6 +79,7 @@ struct WorkbenchTelemetry
     std::string mission_id;
     std::string mission_status;
     std::uint64_t mission_events_recorded = 0;
+    std::uint64_t collision_events_recorded = 0;
 };
 
 /// Headless W4 workbench controller: run/pause/single-step, parameter-change
@@ -138,6 +139,7 @@ class WorkbenchController
     void record_command(TimeNs event_time_ns, AppliedCommand const& command);
     void record_error_event(TimeNs event_time_ns, std::string const& message);
     void record_mission_event(TimeNs event_time_ns, MissionEvent const& event);
+    void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
 
     WorkbenchConfig config_;
     SimulationRuntime runtime_;

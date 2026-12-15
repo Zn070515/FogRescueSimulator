@@ -83,6 +83,7 @@ struct WorkbenchSessionConfig
     std::optional<core::EntityDynamicsConfig> entity_dynamics;
     std::optional<core::SensorSuiteConfig> sensors;
     std::optional<core::LocalizationConfig> localization;
+    std::optional<core::CollisionConfig> collisions;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

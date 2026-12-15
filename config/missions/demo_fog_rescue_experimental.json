@@ -27,6 +27,12 @@
       "type": "timeout",
       "duration_ns": 30000000000,
       "event_label": "session_timeout"
+    },
+    {
+      "id": "collision_pedestrian_1",
+      "type": "collision",
+      "target_entity_id": "pedestrian_1",
+      "event_label": "virtual_pedestrian_contact"
     }
   ]
 }

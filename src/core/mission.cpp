@@ -104,6 +104,9 @@ auto parse_rule_type(std::string const& text, std::string const& path) -> Missio
     if (text == "timeout") {
         return MissionRuleType::kTimeout;
     }
+    if (text == "collision") {
+        return MissionRuleType::kCollision;
+    }
     throw error_at(path, "unsupported mission rule type '" + text + "'");
 }
 
@@ -118,6 +121,8 @@ auto type_name(MissionRuleType type) -> char const*
             return "stay_in_zone";
         case MissionRuleType::kTimeout:
             return "timeout";
+        case MissionRuleType::kCollision:
+            return "collision";
     }
     return "unknown";
 }
@@ -191,8 +196,10 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
     for (std::size_t i = 0; i < rules_value.size(); ++i) {
         const std::string path = "$.rules[" + std::to_string(i) + "]";
         const Json& item = require_object(rules_value[i], path);
-        require_allowed_keys(
-            item, {"id", "type", "zone_entity_id", "duration_ns", "event_label", "repeat"}, path);
+        require_allowed_keys(item,
+                             {"id", "type", "zone_entity_id", "target_entity_id", "duration_ns",
+                              "event_label", "repeat"},
+                             path);
         MissionRule rule;
         rule.id = require_nonempty_string(item, "id", path);
         for (auto const& existing : definition.rules) {
@@ -208,7 +215,17 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
             }
         } else if (item.contains("zone_entity_id")) {
             throw error_at(path + ".zone_entity_id",
-                           "zone_entity_id is not allowed for timeout rules");
+                           "zone_entity_id is only allowed for zone rules");
+        }
+        if (rule.type == MissionRuleType::kCollision) {
+            rule.target_entity_id = require_nonempty_string(item, "target_entity_id", path);
+            if (scene != nullptr && scene->find_entity(rule.target_entity_id) == nullptr) {
+                throw error_at(path + ".target_entity_id",
+                               "target entity '" + rule.target_entity_id + "' not found in scene");
+            }
+        } else if (item.contains("target_entity_id")) {
+            throw error_at(path + ".target_entity_id",
+                           "target_entity_id is only allowed for collision rules");
         }
         const auto duration_it = item.find("duration_ns");
         if (requires_duration(rule.type)) {
@@ -288,7 +305,20 @@ MissionEngine::MissionEngine(SceneDefinition const& scene, MissionDefinition def
             compiled.zone = compile_zone(scene, rule.zone_entity_id, path + ".zone_entity_id");
         } else if (!rule.zone_entity_id.empty()) {
             throw error_at(path + ".zone_entity_id",
-                           "zone_entity_id is not allowed for timeout rules");
+                           "zone_entity_id is only allowed for zone rules");
+        }
+        if (rule.type == MissionRuleType::kCollision) {
+            if (rule.target_entity_id.empty()) {
+                throw error_at(path + ".target_entity_id",
+                               "collision rule requires a non-empty target_entity_id");
+            }
+            if (scene.find_entity(rule.target_entity_id) == nullptr) {
+                throw error_at(path + ".target_entity_id",
+                               "target entity '" + rule.target_entity_id + "' not found in scene");
+            }
+        } else if (!rule.target_entity_id.empty()) {
+            throw error_at(path + ".target_entity_id",
+                           "target_entity_id is only allowed for collision rules");
         }
         if (requires_duration(rule.type)) {
             if (rule.duration_ns <= 0) {
@@ -322,7 +352,9 @@ void MissionEngine::reset(TimeNs start_ns)
     }
 }
 
-auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<MissionEvent>
+auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
+                           std::vector<EntityCollisionEvent> const& collisions)
+    -> std::vector<MissionEvent>
 {
     std::vector<MissionEvent> new_events;
     auto emit = [&](CompiledRule& rule) {
@@ -332,6 +364,7 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<Mis
         event.type = rule.rule.type;
         event.event_label = rule.rule.event_label;
         event.zone_entity_id = rule.rule.zone_entity_id;
+        event.target_entity_id = rule.rule.target_entity_id;
         ++total_events_;
         if (events_.size() < max_retained_events_) {
             events_.push_back(event);
@@ -398,6 +431,25 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose) -> std::vector<Mis
                         break;
                     }
                     state.next_timeout_ns += rule.rule.duration_ns;
+                }
+                break;
+            }
+            case MissionRuleType::kCollision: {
+                if (state.completed && !rule.rule.repeat) {
+                    break;
+                }
+                bool matched = false;
+                for (auto const& collision : collisions) {
+                    if (collision.entity_id == rule.rule.target_entity_id) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) {
+                    emit(rule);
+                    if (rule.rule.repeat) {
+                        state.completed = false;
+                    }
                 }
                 break;
             }

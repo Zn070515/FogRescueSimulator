@@ -151,6 +151,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.entity_dynamics = config_.entity_dynamics;
     workbench_config.runtime.sensors = config_.sensors;
     workbench_config.runtime.localization = config_.localization;
+    workbench_config.runtime.collisions = config_.collisions;
     workbench_config.log.max_events = 2048;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
@@ -625,6 +626,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["mission_id"] = t.mission_id;
     telemetry_json["mission_status"] = t.mission_status;
     telemetry_json["mission_events_recorded"] = t.mission_events_recorded;
+    telemetry_json["collision_events_recorded"] = t.collision_events_recorded;
     root["telemetry"] = std::move(telemetry_json);
 
     if (latest_captured_frame_.has_value()) {
@@ -807,6 +809,25 @@ auto WorkbenchSession::export_state_json() const -> std::string
         }
         sensors["range_sensors"] = std::move(ranges);
         root["sensors"] = std::move(sensors);
+    }
+    root["collision_events_recorded"] = runtime().collision_event_count();
+    root["collisions_calibrated"] = false;
+    if (!runtime().collision_events().empty()) {
+        const auto& collision = runtime().collision_events().back();
+        Json entry = Json::object();
+        entry["time_ns"] = collision.time_ns;
+        entry["entity_id"] = collision.entity_id;
+        entry["layer"] = collision.layer == core::WorldLayer::kPhysical ? "physical" : "virtual";
+        entry["interaction"] =
+            collision.interaction == core::InteractionKind::kPhysical ? "physical" : "virtual_task";
+        entry["penetration_m"] = collision.penetration_m;
+        entry["vehicle_x_m"] = collision.vehicle_position_m.x;
+        entry["vehicle_y_m"] = collision.vehicle_position_m.y;
+        entry["entity_x_m"] = collision.entity_position_m.x;
+        entry["entity_y_m"] = collision.entity_position_m.y;
+        root["latest_collision"] = std::move(entry);
+    } else {
+        root["latest_collision"] = nullptr;
     }
     root["localization_calibrated"] = false;
     if (const auto* localization = runtime().latest_localization(); localization != nullptr) {

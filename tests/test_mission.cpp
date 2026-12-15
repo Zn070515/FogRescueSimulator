@@ -8,6 +8,7 @@
 #include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/scene.hpp"
 
+using fogrescue::core::EntityCollisionEvent;
 using fogrescue::core::load_mission_from_file;
 using fogrescue::core::load_mission_from_json;
 using fogrescue::core::load_scene_from_file;
@@ -44,10 +45,10 @@ void test_shipped_mission_engine(SceneDefinition const& scene)
     FOGRE_CHECK(definition.schema_version == 1);
     FOGRE_CHECK(definition.id == "demo_fog_rescue_experimental");
     FOGRE_CHECK(definition.status == "experimental_not_official");
-    FOGRE_CHECK(definition.rules.size() == 4);
+    FOGRE_CHECK(definition.rules.size() == 5);
 
     MissionEngine engine(scene, definition);
-    FOGRE_CHECK(engine.definition().rules.size() == 4);
+    FOGRE_CHECK(engine.definition().rules.size() == 5);
 
     const Pose2D outside{0.0, 0.0, 0.0};
     const Pose2D inside{2.0, 1.2, 0.0};
@@ -95,6 +96,27 @@ void test_shipped_mission_engine(SceneDefinition const& scene)
     }
     FOGRE_CHECK(engine.update(31'000'000'000, outside).empty());
     FOGRE_CHECK(engine.events().size() == 4);
+
+    // Collision rules consume objective collision events for the matching target only.
+    EntityCollisionEvent collision;
+    collision.time_ns = 31'500'000'000;
+    collision.entity_id = "pedestrian_1";
+    collision.layer = fogrescue::core::WorldLayer::kVirtual;
+    emitted = engine.update(31'500'000'000, outside, {collision});
+    FOGRE_CHECK(emitted.size() == 1);
+    if (emitted.size() == 1) {
+        FOGRE_CHECK(emitted[0].rule_id == "collision_pedestrian_1");
+        FOGRE_CHECK(emitted[0].type == MissionRuleType::kCollision);
+        FOGRE_CHECK(emitted[0].event_label == "virtual_pedestrian_contact");
+        FOGRE_CHECK(emitted[0].target_entity_id == "pedestrian_1");
+        FOGRE_CHECK(emitted[0].zone_entity_id.empty());
+        FOGRE_CHECK(emitted[0].time_ns == 31'500'000'000);
+    }
+    FOGRE_CHECK(engine.events().size() == 5);
+    FOGRE_CHECK(engine.update(31'600'000'000, outside, {collision}).empty());
+    EntityCollisionEvent other = collision;
+    other.entity_id = "barrel_1";
+    FOGRE_CHECK(engine.update(31'700'000'000, outside, {other}).empty());
 
     // Reset clears events and rebases timeout at the new start time.
     engine.reset(5'000'000'000);
@@ -236,6 +258,64 @@ void test_validation(SceneDefinition const& scene)
     }));
     FOGRE_CHECK(throws_mission_error(
         [] { (void)load_mission_from_file("nonexistent_mission_file.json"); }));
+
+    const std::string valid_collision = R"json({
+      "schema_version": 1,
+      "id": "collision_mission",
+      "status": "experimental_not_official",
+      "rules": [
+        {"id": "hit_ped", "type": "collision", "target_entity_id": "pedestrian_1",
+         "event_label": "pedestrian_contact"}
+      ]
+    })json";
+    const MissionDefinition parsed_collision = load_mission_from_json(valid_collision, &scene);
+    FOGRE_CHECK(parsed_collision.rules.size() == 1);
+    if (parsed_collision.rules.size() == 1) {
+        FOGRE_CHECK(parsed_collision.rules[0].type == MissionRuleType::kCollision);
+        FOGRE_CHECK(parsed_collision.rules[0].target_entity_id == "pedestrian_1");
+    }
+    FOGRE_CHECK(throws_mission_error([&] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"collision"}]})json",
+            &scene);
+    }));
+    FOGRE_CHECK(throws_mission_error([&] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"collision","target_entity_id":"missing_entity"}]})json",
+            &scene);
+    }));
+    FOGRE_CHECK(throws_mission_error([&] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"collision","target_entity_id":"pedestrian_1",
+            "duration_ns":1}]})json",
+            &scene);
+    }));
+    FOGRE_CHECK(throws_mission_error([&] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1,
+            "target_entity_id":"pedestrian_1"}]})json",
+            &scene);
+    }));
+    MissionDefinition bad_collision;
+    bad_collision.id = "bad_collision";
+    bad_collision.status = "experimental_not_official";
+    MissionRule collision_rule;
+    collision_rule.id = "r";
+    collision_rule.type = MissionRuleType::kCollision;
+    collision_rule.target_entity_id = "missing_entity";
+    bad_collision.rules.push_back(collision_rule);
+    bool collision_engine_threw = false;
+    try {
+        MissionEngine rejected(scene, bad_collision);
+        (void)rejected;
+    } catch (MissionError const&) {
+        collision_engine_threw = true;
+    }
+    FOGRE_CHECK(collision_engine_threw);
 
     MissionDefinition empty;
     empty.id = "empty";
