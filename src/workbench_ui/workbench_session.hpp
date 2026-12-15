@@ -188,12 +188,17 @@ class WorkbenchSession
     void sync_measured_vehicle_pose();
     void validate_scene_assets() const;
     void record_active_algorithm_event(std::string const& kind, std::string const& id);
+    void refresh_active_algorithm_metadata();
 
     WorkbenchSessionConfig config_;
     std::shared_ptr<algorithms::DemoVisionAlgorithm> demo_algorithm_;
     std::shared_ptr<core::AlgorithmSlot> algorithm_slot_;
     std::string active_algorithm_id_;
     std::string active_algorithm_error_;
+    std::string active_model_id_ = "none";
+    std::filesystem::path active_plugin_path_;
+    std::optional<ActiveModelAlgorithmConfig> active_model_config_;
+    ActiveAlgorithmKind current_algorithm_kind_ = ActiveAlgorithmKind::kDemo;
     std::unique_ptr<core::IVehicleModel> vehicle_;
     std::unique_ptr<core::WorkbenchController> controller_;
     std::unique_ptr<render::WorldRenderer> renderer_;

@@ -45,3 +45,4 @@
 | [042](042-frsq-inter-frame-compression.md) | 参考 H.264/H.265 的 FRSQ 帧间预测与 FGFS v3 | Accepted | 2026-12-15 | 16×16 块 SKIP、±8 整数 MV 两阶段运动估计、无损运动补偿、残差 COPY/DIFF/LUMA/INDEX/RAW、INTRA raw 回退、GOP 关键帧与淘汰链完整性、实测 71–208x |
 | [043](043-experiment-video-export.md) | 实验录制视频导出（离线 HTML 播放器与 H.264 MP4） | Accepted | 2026-12-15 | `fogrescue_video_export` CLI、内置 PNG/Base64 离线 HTML5 播放器、外部 ffmpeg H.264/yuv420p/faststart MP4、poster/summary、`core.video_export` 与 verify 脚本 |
 | [044](044-system-correctness-sprint.md) | 系统正确性冲刺（任务调度/统计、双域实体、定位失效策略） | Accepted | 2026-12-15 | 按任务类型独立调度槽+deadline+公平 credits+Emergency 粘性队列、AlgorithmTaskStats/TimingRecord 元数据、双域实体车辆位姿、LocalizationPosePolicy 启动/失效一致回退 |
+| [045](045-audit-fixes-sprint.md) | 全面审核问题修复冲刺（FRS-39–FRS-52） | Accepted | 2026-12-15 | 异步 Worker 按类型队列、按类型目标服务时间与过期策略、任务生命周期/唯一 ID、任务规则有效性、异步帧存储与安全替换、代际 Manifest/固定与闭环重仿真、视频导出 generation/时间轴/PNG 压缩/FFmpeg 生命周期、模糊测试多块边界 |

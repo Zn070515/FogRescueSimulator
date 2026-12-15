@@ -399,6 +399,102 @@ void test_validation(SceneDefinition const& scene)
     FOGRE_CHECK(bounded_engine.dropped_events() == 0);
 }
 
+void test_invalid_virtual_pose_rules()
+{
+    // FRS-47: when virtual localization is invalid, zone rules freeze/reset
+    // continuity and stay timers, while timeout and collision rules still run.
+    SceneDefinition scene;
+    scene.schema_version = 1;
+    scene.id = "mission_validity_scene";
+    scene.status = "experimental";
+    scene.arena_width_m = 4.0;
+    scene.arena_height_m = 4.0;
+    fogrescue::core::EntityDefinition zone;
+    zone.id = "zone";
+    zone.layer = fogrescue::core::WorldLayer::kVirtual;
+    zone.kind = fogrescue::core::EntityKind::kFogZone;
+    zone.shape = fogrescue::core::EntityShape::kZone;
+    zone.placement.position_m = {2.0, 2.0, 0.0};
+    zone.extent_x_m = 2.0;
+    zone.extent_y_m = 2.0;
+    scene.entities.push_back(zone);
+    fogrescue::core::EntityDefinition ped;
+    ped.id = "pedestrian";
+    ped.layer = fogrescue::core::WorldLayer::kPhysical;
+    ped.kind = fogrescue::core::EntityKind::kRealObstacle;
+    ped.shape = fogrescue::core::EntityShape::kBox;
+    ped.placement.position_m = {1.0, 1.0, 0.0};
+    ped.extent_x_m = 0.2;
+    ped.extent_y_m = 0.2;
+    scene.entities.push_back(ped);
+
+    MissionDefinition definition;
+    definition.schema_version = 1;
+    definition.id = "validity_rules";
+    definition.status = "experimental_not_official";
+    MissionRule enter;
+    enter.id = "enter";
+    enter.type = MissionRuleType::kEnterZone;
+    enter.zone_entity_id = "zone";
+    definition.rules.push_back(enter);
+    MissionRule stay;
+    stay.id = "stay";
+    stay.type = MissionRuleType::kStayInZone;
+    stay.zone_entity_id = "zone";
+    stay.duration_ns = 500'000'000;
+    definition.rules.push_back(stay);
+    MissionRule collision;
+    collision.id = "hit";
+    collision.type = MissionRuleType::kCollision;
+    collision.target_entity_id = "pedestrian";
+    definition.rules.push_back(collision);
+    MissionRule timeout;
+    timeout.id = "timeout";
+    timeout.type = MissionRuleType::kTimeout;
+    timeout.duration_ns = 1'000'000'000;
+    definition.rules.push_back(timeout);
+
+    MissionEngine engine(scene, definition);
+    engine.reset(0);
+    const Pose2D inside{2.0, 2.0, 0.0};
+    const Pose2D outside{0.0, 0.0, 0.0};
+    auto events = engine.update(100'000'000, inside, {}, true);
+    FOGRE_CHECK(events.size() == 1 && events[0].rule_id == "enter");
+    FOGRE_CHECK(engine.update(200'000'000, inside, {}, false).empty());
+    FOGRE_CHECK(engine.update(800'000'000, inside, {}, false).empty());
+    EntityCollisionEvent physical_hit;
+    physical_hit.time_ns = 900'000'000;
+    physical_hit.entity_id = "pedestrian";
+    physical_hit.layer = fogrescue::core::WorldLayer::kPhysical;
+    events = engine.update(900'000'000, inside, {physical_hit}, false);
+    FOGRE_CHECK(events.size() == 1 && events[0].rule_id == "hit");
+    // Timeout fires during the invalid-localization gap.
+    events = engine.update(1'000'000'000, inside, {}, false);
+    FOGRE_CHECK(events.size() == 1 && events[0].rule_id == "timeout");
+    // Stay duration restarts after recovery and does not count the invalid gap.
+    FOGRE_CHECK(engine.update(1'100'000'000, inside, {}, true).empty());
+    FOGRE_CHECK(engine.update(1'500'000'000, inside, {}, true).empty());
+    events = engine.update(1'600'000'000, inside, {}, true);
+    FOGRE_CHECK(events.size() == 1 && events[0].rule_id == "stay");
+
+    // Zone continuity is broken by invalid observation: no fabricated exit event
+    // after an unobserved departure.
+    MissionDefinition exit_definition;
+    exit_definition.schema_version = 1;
+    exit_definition.id = "exit_validity";
+    exit_definition.status = "experimental_not_official";
+    MissionRule exit;
+    exit.id = "exit";
+    exit.type = MissionRuleType::kExitZone;
+    exit.zone_entity_id = "zone";
+    exit_definition.rules.push_back(exit);
+    MissionEngine exit_engine(scene, exit_definition);
+    exit_engine.reset(0);
+    FOGRE_CHECK(exit_engine.update(100'000'000, inside, {}, true).empty());
+    FOGRE_CHECK(exit_engine.update(200'000'000, outside, {}, false).empty());
+    FOGRE_CHECK(exit_engine.update(300'000'000, outside, {}, true).empty());
+}
+
 }  // namespace
 
 int main()
@@ -408,5 +504,6 @@ int main()
     test_shipped_mission_engine(scene);
     test_repeat_and_rotated_zone();
     test_validation(scene);
+    test_invalid_virtual_pose_rules();
     return fogrescue::test::summary("test_mission");
 }

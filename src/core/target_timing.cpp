@@ -46,6 +46,21 @@ TargetTimingScheduler::TargetTimingScheduler(TargetTimingConfig config) : config
     if (config_.enabled && config_.service_time_ns <= 0) {
         throw std::invalid_argument("target timing service_time_ns must be positive when enabled");
     }
+    if (config_.enabled) {
+        const std::array<DurationNs, 4> overrides{
+            config_.observation_service_time_ns, config_.decision_service_time_ns,
+            config_.control_service_time_ns, config_.emergency_service_time_ns};
+        for (const DurationNs override_ns : overrides) {
+            if (override_ns < 0) {
+                throw std::invalid_argument("target timing per-kind service time must be >= 0");
+            }
+        }
+        if (config_.observation_service_time_ns == 0 && config_.decision_service_time_ns == 0 &&
+            config_.control_service_time_ns == 0 && config_.emergency_service_time_ns == 0 &&
+            config_.service_time_ns <= 0) {
+            throw std::invalid_argument("target timing service_time_ns must be positive");
+        }
+    }
     normal_credits_ = kNormalWeights;
 }
 
@@ -67,7 +82,7 @@ void TargetTimingScheduler::reset(TimeNs start_ns)
 auto TargetTimingScheduler::start_job_at(Job job, TimeNs earliest_start_ns) const -> Job
 {
     job.start_ns = std::max(earliest_start_ns, job.arrival_ns);
-    job.finish_ns = checked_add(job.start_ns, config_.service_time_ns);
+    job.finish_ns = checked_add(job.start_ns, config_.service_time_for(job.task_kind));
     return job;
 }
 
@@ -158,7 +173,7 @@ auto TargetTimingScheduler::submit(TimeNs arrival_ns, AlgorithmTaskKind task_kin
     pending_ = job;
     const TimeNs predicted_start = std::max(current_->finish_ns, arrival_ns);
     result.target_start_ns = predicted_start;
-    result.target_finish_ns = checked_add(predicted_start, config_.service_time_ns);
+    result.target_finish_ns = checked_add(predicted_start, config_.service_time_for(task_kind));
     return result;
 }
 
@@ -222,7 +237,7 @@ auto TargetTimingScheduler::submit_task(TimeNs arrival_ns, AlgorithmTaskKind tas
         current_.has_value() ? std::max(server_free_ns_, current_->finish_ns) : server_free_ns_;
     const TimeNs predicted_start = std::max(busy_until, arrival_ns);
     result.target_start_ns = predicted_start;
-    result.target_finish_ns = checked_add(predicted_start, config_.service_time_ns);
+    result.target_finish_ns = checked_add(predicted_start, config_.service_time_for(task_kind));
     return result;
 }
 

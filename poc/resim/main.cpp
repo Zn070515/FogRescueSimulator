@@ -24,6 +24,7 @@ namespace {
 using Json = nlohmann::json;
 using fogrescue::core::IAlgorithm;
 using fogrescue::core::ResimulationError;
+using fogrescue::core::ResimulationMode;
 using fogrescue::core::ResimulationOptions;
 using fogrescue::core::ResimulationPlan;
 using fogrescue::core::ResimulationResult;
@@ -32,6 +33,7 @@ struct Args
 {
     std::filesystem::path experiment_path;
     std::uint64_t generation = 0;
+    ResimulationMode mode = ResimulationMode::kFixedInput;
     std::string algorithm = "demo";
     std::filesystem::path plugin_path;
     std::string model_backend;
@@ -71,6 +73,15 @@ auto parse_args(int argc, char** argv) -> Args
             args.require_match = true;
         } else if (arg.rfind("--generation=", 0) == 0) {
             args.generation = parse_u64(value_of("--generation="), "generation");
+        } else if (arg.rfind("--mode=", 0) == 0) {
+            const std::string mode = value_of("--mode=");
+            if (mode == "fixed") {
+                args.mode = ResimulationMode::kFixedInput;
+            } else if (mode == "closed-loop") {
+                args.mode = ResimulationMode::kClosedLoop;
+            } else {
+                throw std::invalid_argument("--mode must be fixed or closed-loop");
+            }
         } else if (arg.rfind("--algorithm=", 0) == 0) {
             args.algorithm = value_of("--algorithm=");
             if (args.algorithm != "demo" && args.algorithm != "plugin" &&
@@ -102,6 +113,7 @@ auto parse_args(int argc, char** argv) -> Args
     if (args.experiment_path.empty()) {
         throw std::invalid_argument(
             "usage: fogrescue_resim <experiment.json> [--generation=N] "
+            "[--mode=fixed|closed-loop] "
             "[--algorithm=demo|plugin|model] [--plugin=<lib>] "
             "[--model-backend=onnx|tflite --model-profile=<json> --model-path=<model> "
             "--runtime-library=<lib>] [--out=<resim_experiment.json>] "
@@ -232,9 +244,15 @@ int main(int argc, char** argv)
         ResimulationOptions options;
         options.experiment_path = args.experiment_path;
         options.generation = args.generation;
+        options.mode = args.mode;
         const ResimulationPlan plan = fogrescue::core::load_resimulation_plan(options);
         std::unique_ptr<IAlgorithm> algorithm = build_algorithm(args, plan);
         const std::string label = algorithm_label(args, plan);
+        if (args.mode == ResimulationMode::kClosedLoop) {
+            throw std::invalid_argument(
+                "closed-loop mode requires a visual observation generator; core-only "
+                "fogrescue_resim provides fixed-input replay only");
+        }
         const ResimulationResult result =
             fogrescue::core::run_resimulation(plan, *algorithm, label);
         if (!result.ok) {

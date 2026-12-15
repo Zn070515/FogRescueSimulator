@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -63,6 +64,13 @@ class ExperimentRecorder
     auto metadata_json() const noexcept -> std::string const&;
     auto config() const noexcept -> ExperimentRecorderConfig const&;
 
+    /// Updates the active manifest and (when generation != 0) the per-generation
+    /// manifest record (FRS-40/FRS-41). Metadata must be a JSON object.
+    void update_metadata(std::string metadata_json, std::uint64_t generation = 0);
+    /// Records an independent manifest snapshot for a session generation.
+    void set_generation_manifest(std::uint64_t generation, std::string metadata_json);
+    auto generation_manifests() const noexcept -> std::map<std::uint64_t, std::string> const&;
+
     auto export_json(int indent = 2) const -> std::string;
     auto export_csv() const -> std::string;
     void save_json(std::filesystem::path const& path, int indent = 2) const;
@@ -71,6 +79,7 @@ class ExperimentRecorder
    private:
     ExperimentRecorderConfig config_;
     std::string metadata_json_;
+    std::map<std::uint64_t, std::string> generation_manifests_;
     std::vector<ExperimentEvent> events_;
     std::uint64_t dropped_events_ = 0;
 };
@@ -82,6 +91,8 @@ struct ExperimentLog
     std::string metadata_json;
     std::uint64_t dropped_events = 0;
     std::vector<ExperimentEvent> events;
+    /// Generation-indexed manifest snapshots (FRS-41; absent in legacy logs).
+    std::map<std::uint64_t, std::string> generation_manifests;
 };
 
 /// Parses and validates an experiment log JSON document. Throws ExperimentLogError

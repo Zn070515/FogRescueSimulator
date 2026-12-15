@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <map>
@@ -16,6 +17,9 @@
 
 namespace fogrescue::core {
 namespace {
+
+constexpr std::size_t kMaxStickyEmergencyJobs = 64U;
+constexpr std::array<std::uint32_t, 3> kNormalWeights{1U, 1U, 2U};  // obs, decision, control
 
 auto task_kind_slot(AlgorithmTaskKind kind) noexcept -> std::size_t
 {
@@ -80,6 +84,7 @@ struct SimulationRuntime::Worker
         ObservationBundle observation;
         TimeNs observation_time_ns = 0;
         TimeNs release_time_ns = 0;
+        TimeNs deadline_ns = 0;
         std::uint64_t generation = 0;
         std::uint64_t epoch = 0;
     };
@@ -89,6 +94,15 @@ struct SimulationRuntime::Worker
         Job job;
         AlgorithmResult result;
         std::uint64_t wall_duration_ns = 0;
+    };
+
+    struct SubmitOutcome
+    {
+        bool accepted = true;
+        bool replaced = false;
+        AlgorithmTaskKind dropped_kind = AlgorithmTaskKind::kObservation;
+        std::uint64_t dropped_task_id = 0;
+        TimeNs dropped_release_time_ns = 0;
     };
 
     Worker(IAlgorithm* algorithm, std::array<std::atomic<std::uint64_t>, 4>* started_counts)
@@ -106,24 +120,42 @@ struct SimulationRuntime::Worker
     Worker(Worker&&) = delete;
     auto operator=(Worker&&) -> Worker& = delete;
 
-    /// Stores a job in the single pending slot (latest-wins).
-    /// Returns true when an older pending job was replaced/dropped.
-    auto submit(Job job, AlgorithmTaskKind& dropped_kind) -> bool
+    /// Queues a job using the same per-kind policies as the target execution
+    /// service (FRS-44): separate Observation/Decision/Control latest-wins
+    /// slots and a bounded FIFO for Emergency (never replaced by normal work).
+    auto submit(Job job) -> SubmitOutcome
     {
-        bool replaced = false;
+        SubmitOutcome outcome;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stop_) {
-                return false;
+                outcome.accepted = false;
+                outcome.dropped_kind = job.observation.task_kind;
+                return outcome;
             }
-            replaced = pending_.has_value();
-            if (replaced) {
-                dropped_kind = pending_->observation.task_kind;
+            if (job.observation.task_kind == AlgorithmTaskKind::kEmergency) {
+                if (pending_emergency_.size() >= kMaxStickyEmergencyJobs) {
+                    outcome.accepted = false;
+                    outcome.dropped_kind = job.observation.task_kind;
+                    return outcome;
+                }
+                pending_emergency_.push_back(std::move(job));
+            } else {
+                std::optional<Job>* slot = normal_slot(job.observation.task_kind);
+                if (slot == nullptr) {
+                    slot = &pending_normal_[0];
+                }
+                if (slot->has_value()) {
+                    outcome.replaced = true;
+                    outcome.dropped_kind = slot->value().observation.task_kind;
+                    outcome.dropped_task_id = slot->value().observation.task_id;
+                    outcome.dropped_release_time_ns = slot->value().release_time_ns;
+                }
+                *slot = std::move(job);
             }
-            pending_ = std::move(job);
         }
         cv_.notify_one();
-        return replaced;
+        return outcome;
     }
 
     auto take_completed() -> std::vector<Completed>
@@ -134,16 +166,29 @@ struct SimulationRuntime::Worker
         return out;
     }
 
-    void clear_completed()
+    auto clear_completed() -> std::vector<Completed>
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        completed_.clear();
+        std::vector<Completed> out;
+        out.swap(completed_);
+        return out;
     }
 
-    void discard_pending()
+    auto discard_pending() -> std::vector<Job>
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        pending_.reset();
+        std::vector<Job> dropped;
+        for (auto& slot : pending_normal_) {
+            if (slot.has_value()) {
+                dropped.push_back(std::move(*slot));
+                slot.reset();
+            }
+        }
+        for (auto& job : pending_emergency_) {
+            dropped.push_back(std::move(job));
+        }
+        pending_emergency_.clear();
+        return dropped;
     }
 
     /// Drops pending work and blocks until the in-flight algorithm call (if any)
@@ -151,7 +196,10 @@ struct SimulationRuntime::Worker
     void discard_pending_and_wait_idle()
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        pending_.reset();
+        for (auto& slot : pending_normal_) {
+            slot.reset();
+        }
+        pending_emergency_.clear();
         idle_cv_.wait(lock, [this] { return !busy_; });
     }
 
@@ -163,7 +211,10 @@ struct SimulationRuntime::Worker
                 return;
             }
             stop_ = true;
-            pending_.reset();
+            for (auto& slot : pending_normal_) {
+                slot.reset();
+            }
+            pending_emergency_.clear();
         }
         cv_.notify_all();
         if (thread_.joinable()) {
@@ -172,18 +223,103 @@ struct SimulationRuntime::Worker
     }
 
    private:
+    auto normal_slot(AlgorithmTaskKind kind) noexcept -> std::optional<Job>*
+    {
+        switch (kind) {
+            case AlgorithmTaskKind::kObservation:
+                return &pending_normal_[0];
+            case AlgorithmTaskKind::kDecision:
+                return &pending_normal_[1];
+            case AlgorithmTaskKind::kControl:
+                return &pending_normal_[2];
+            default:
+                return nullptr;
+        }
+    }
+
+    auto has_pending_locked() const noexcept -> bool
+    {
+        return !pending_emergency_.empty() || pending_normal_[0].has_value() ||
+               pending_normal_[1].has_value() || pending_normal_[2].has_value();
+    }
+
+    auto take_next_locked() -> std::optional<Job>
+    {
+        if (!pending_emergency_.empty()) {
+            Job job = std::move(pending_emergency_.front());
+            pending_emergency_.pop_front();
+            return job;
+        }
+        bool any_credit_for_pending = false;
+        for (std::size_t i = 0; i < 3U; ++i) {
+            if (pending_normal_[i].has_value() && normal_credits_[i] > 0U) {
+                any_credit_for_pending = true;
+                break;
+            }
+        }
+        if (!any_credit_for_pending) {
+            normal_credits_ = kNormalWeights;
+        }
+        std::size_t best_index = 3U;
+        for (std::size_t i = 0; i < 3U; ++i) {
+            if (!pending_normal_[i].has_value() || normal_credits_[i] == 0U) {
+                continue;
+            }
+            const Job& candidate = pending_normal_[i].value();
+            if (best_index == 3U) {
+                best_index = i;
+                continue;
+            }
+            const Job& best = pending_normal_[best_index].value();
+            const TimeNs candidate_deadline =
+                candidate.deadline_ns != 0 ? candidate.deadline_ns : candidate.release_time_ns;
+            const TimeNs best_deadline =
+                best.deadline_ns != 0 ? best.deadline_ns : best.release_time_ns;
+            bool better = false;
+            if (candidate_deadline != best_deadline) {
+                better = candidate_deadline < best_deadline;
+            } else if (candidate.observation.task_kind != best.observation.task_kind) {
+                const int candidate_priority =
+                    candidate.observation.task_kind == AlgorithmTaskKind::kControl    ? 3
+                    : candidate.observation.task_kind == AlgorithmTaskKind::kDecision ? 2
+                                                                                      : 1;
+                const int best_priority =
+                    best.observation.task_kind == AlgorithmTaskKind::kControl    ? 3
+                    : best.observation.task_kind == AlgorithmTaskKind::kDecision ? 2
+                                                                                 : 1;
+                better = candidate_priority > best_priority;
+            } else if (candidate.release_time_ns != best.release_time_ns) {
+                better = candidate.release_time_ns < best.release_time_ns;
+            } else {
+                better = candidate.observation.task_id < best.observation.task_id;
+            }
+            if (better) {
+                best_index = i;
+            }
+        }
+        if (best_index == 3U) {
+            return std::nullopt;
+        }
+        Job job = std::move(pending_normal_[best_index].value());
+        pending_normal_[best_index].reset();
+        --normal_credits_[best_index];
+        return job;
+    }
+
     void run()
     {
         while (true) {
             std::optional<Job> job;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [this] { return stop_ || pending_.has_value(); });
-                if (stop_ || !pending_.has_value()) {
+                cv_.wait(lock, [this] { return stop_ || has_pending_locked(); });
+                if (stop_) {
                     return;
                 }
-                job = std::move(pending_.value());
-                pending_.reset();
+                job = take_next_locked();
+                if (!job.has_value()) {
+                    return;
+                }
                 busy_ = true;
             }
 
@@ -221,7 +357,9 @@ struct SimulationRuntime::Worker
     std::mutex mutex_;
     std::condition_variable cv_;
     std::condition_variable idle_cv_;
-    std::optional<Job> pending_;
+    std::array<std::optional<Job>, 3> pending_normal_;
+    std::deque<Job> pending_emergency_;
+    std::array<std::uint32_t, 3> normal_credits_{1U, 1U, 2U};
     std::vector<Completed> completed_;
     bool busy_ = false;
     bool stop_ = false;
@@ -607,10 +745,12 @@ auto SimulationRuntime::step_physics() -> bool
     std::uint64_t mission_count =
         session_.current_snapshot()->virtual_world.mission_events_recorded;
     if (mission_engine_ != nullptr) {
-        if (virtual_task_pose_valid) {
-            new_mission_events =
-                mission_engine_->update(step_target, virtual_task_pose, new_collision_events);
-        }
+        // FRS-47: always advance the mission engine. Timeout and physical
+        // collision rules remain valid when virtual localization is invalid;
+        // the engine itself freezes/resets zone rules via virtual_pose_valid.
+        new_mission_events = mission_engine_->update(
+            step_target, virtual_task_pose_valid ? virtual_task_pose : Pose2D{},
+            new_collision_events, virtual_task_pose_valid);
         mission_count = mission_engine_->total_events();
     }
     if (!session_.step_physics_with_state(next_pose, mission_count, entity_update,
@@ -702,14 +842,12 @@ auto SimulationRuntime::step_physics() -> bool
         worker_ != nullptr) {
         auto completed = worker_->take_completed();
         for (auto& item : completed) {
-            bool stale = item.job.generation != generation;
-            if (item.job.epoch != algorithm_epoch_) {
-                ++epoch_discarded_results_;
-                stale = true;
-            }
+            const bool stale =
+                item.job.generation != generation || item.job.epoch != algorithm_epoch_;
             if (stale) {
                 ++stale_algorithm_results_;
             }
+            ++task_stats_[task_kind_slot(item.job.observation.task_kind)].computed;
             handle_algorithm_result(item.job.observation, std::move(item.result),
                                     item.wall_duration_ns, now, stale, item.job.epoch,
                                     item.job.release_time_ns, item.job.observation_time_ns);
@@ -764,7 +902,7 @@ void SimulationRuntime::reset(TimeNs start_ns)
         }
     }
     if (worker_ != nullptr) {
-        worker_->clear_completed();
+        (void)worker_->clear_completed();
     }
 
     // Release IO objects before resetting session RNG streams so no dangling
@@ -866,6 +1004,7 @@ void SimulationRuntime::reset(TimeNs start_ns)
     algorithm_epoch_ = config_.algorithm_epoch_provider ? config_.algorithm_epoch_provider() : 0U;
     control_handoffs_ = 0;
     epoch_discarded_results_ = 0;
+    total_task_events_ = 0;
     sensor_triggered_algorithm_steps_ = 0;
     decision_task_steps_ = 0;
     control_task_steps_ = 0;
@@ -989,6 +1128,29 @@ auto SimulationRuntime::algorithm_task_stats(AlgorithmTaskKind kind) const noexc
     return stats;
 }
 
+auto SimulationRuntime::task_event_count() const noexcept -> std::uint64_t
+{
+    return total_task_events_;
+}
+
+void SimulationRuntime::emit_task_event(TimeNs time_ns, std::uint64_t task_id,
+                                        TimeNs release_time_ns, std::uint64_t generation,
+                                        AlgorithmTaskKind task_kind, AlgorithmTaskOutcome outcome)
+{
+    ++total_task_events_;
+    if (!callbacks_.on_task_event) {
+        return;
+    }
+    AlgorithmTaskEvent event;
+    event.time_ns = time_ns;
+    event.release_time_ns = release_time_ns;
+    event.task_id = task_id;
+    event.generation = generation;
+    event.task_kind = task_kind;
+    event.outcome = outcome;
+    callbacks_.on_task_event(event);
+}
+
 void SimulationRuntime::request_emergency_task() noexcept
 {
     if (!emergency_task_pending_) {
@@ -1105,11 +1267,48 @@ void SimulationRuntime::sync_algorithm_epoch(TimeNs now_ns)
     }
     algorithm_epoch_ = observed;
     ++control_handoffs_;
+    // FRS-46: account for every cleared task instead of silently dropping
+    // queued/computed work during an epoch handoff.
     if (worker_ != nullptr) {
-        worker_->discard_pending();
-        worker_->clear_completed();
+        for (auto const& dropped : worker_->discard_pending()) {
+            const AlgorithmTaskKind kind = dropped.observation.task_kind;
+            ++task_stats_[task_kind_slot(kind)].cancelled;
+            emit_task_event(now_ns, dropped.observation.task_id, dropped.release_time_ns,
+                            dropped.generation, kind, AlgorithmTaskOutcome::kCancelled);
+        }
+        for (auto const& cleared : worker_->clear_completed()) {
+            const AlgorithmTaskKind kind = cleared.job.observation.task_kind;
+            ++task_stats_[task_kind_slot(kind)].computed;
+            ++task_stats_[task_kind_slot(kind)].result_dropped;
+            emit_task_event(now_ns, cleared.job.observation.task_id, cleared.job.release_time_ns,
+                            cleared.job.generation, kind, AlgorithmTaskOutcome::kResultDropped);
+        }
     }
     if (target_timing_ != nullptr) {
+        for (auto const& entry : target_timing_->execution_requests) {
+            auto const& request = entry.second;
+            const AlgorithmTaskKind kind = request.bundle.task_kind;
+            ++task_stats_[task_kind_slot(kind)].cancelled;
+            emit_task_event(now_ns, request.bundle.task_id, request.release_time_ns,
+                            request.bundle.session_generation, kind,
+                            AlgorithmTaskOutcome::kCancelled);
+        }
+        for (auto const& entry : target_timing_->running_executions) {
+            auto const& running = entry.second;
+            const AlgorithmTaskKind kind = running.bundle.task_kind;
+            ++task_stats_[task_kind_slot(kind)].result_dropped;
+            emit_task_event(now_ns, running.bundle.task_id, running.release_time_ns,
+                            running.bundle.session_generation, kind,
+                            AlgorithmTaskOutcome::kResultDropped);
+        }
+        for (auto const& entry : target_timing_->pending) {
+            auto const& payload = entry.second;
+            const AlgorithmTaskKind kind = payload.bundle.task_kind;
+            ++task_stats_[task_kind_slot(kind)].result_dropped;
+            emit_task_event(now_ns, payload.bundle.task_id, payload.release_time_ns,
+                            payload.bundle.session_generation, kind,
+                            AlgorithmTaskOutcome::kResultDropped);
+        }
         target_timing_->pending.clear();
         target_timing_->execution_requests.clear();
         target_timing_->running_executions.clear();
@@ -1198,11 +1397,20 @@ void SimulationRuntime::dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t ge
     }
 }
 
-void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns,
+void SimulationRuntime::execute_algorithm_bundle(ObservationBundle bundle, TimeNs now_ns,
                                                  TimeNs release_time_ns)
 {
+    bundle.task_id = next_task_id_++;
+    if (bundle.session_generation == 0U) {
+        bundle.session_generation = session_.generation();
+    }
+    if (config_.observation_input_synthesizer) {
+        config_.observation_input_synthesizer(bundle, release_time_ns);
+    }
     AlgorithmTaskStats& kind_stats = task_stats_[task_kind_slot(bundle.task_kind)];
     ++kind_stats.released;
+    const std::uint64_t task_id = bundle.task_id;
+    const std::uint64_t task_generation = bundle.session_generation;
     if (target_timing_ != nullptr && config_.target_timing.has_value() &&
         config_.target_timing->mode == TargetTimingMode::kExecutionService) {
         TimeNs deadline_ns = 0;
@@ -1222,20 +1430,31 @@ void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle
         const TargetTimingSubmitResult scheduled =
             target_timing_->scheduler.submit_task(now_ns, bundle.task_kind, deadline_ns);
         if (scheduled.replaced_pending && scheduled.dropped_job_id != 0U) {
-            target_timing_->execution_requests.erase(scheduled.dropped_job_id);
-            AlgorithmTaskStats& dropped_stats =
-                task_stats_[task_kind_slot(scheduled.dropped_task_kind)];
-            ++dropped_stats.dropped;
-            if (scheduled.dropped_deadline_missed) {
-                ++dropped_stats.deadline_missed;
+            auto it = target_timing_->execution_requests.find(scheduled.dropped_job_id);
+            if (it != target_timing_->execution_requests.end()) {
+                TargetTimingState::ExecutionRequest const& dropped = it->second;
+                AlgorithmTaskStats& dropped_stats =
+                    task_stats_[task_kind_slot(dropped.bundle.task_kind)];
+                ++dropped_stats.dropped;
+                if (scheduled.dropped_deadline_missed) {
+                    ++dropped_stats.deadline_missed;
+                }
+                emit_task_event(now_ns, dropped.bundle.task_id, dropped.release_time_ns,
+                                dropped.bundle.session_generation, dropped.bundle.task_kind,
+                                AlgorithmTaskOutcome::kDropped);
+                target_timing_->execution_requests.erase(it);
+            } else {
+                ++task_stats_[task_kind_slot(scheduled.dropped_task_kind)].dropped;
             }
         }
         if (!scheduled.accepted) {
             ++kind_stats.dropped;
+            emit_task_event(now_ns, task_id, release_time_ns, task_generation, bundle.task_kind,
+                            AlgorithmTaskOutcome::kDropped);
             return;
         }
         TargetTimingState::ExecutionRequest request;
-        request.bundle = bundle;
+        request.bundle = std::move(bundle);
         request.epoch = algorithm_epoch_;
         request.release_time_ns = release_time_ns;
         request.deadline_ns = deadline_ns;
@@ -1248,15 +1467,21 @@ void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle
     if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
         worker_ != nullptr) {
         Worker::Job job;
-        job.observation = bundle;
+        job.observation = std::move(bundle);
         job.observation_time_ns = now_ns;
         job.release_time_ns = release_time_ns;
         job.generation = session_.generation();
         job.epoch = algorithm_epoch_;
-        AlgorithmTaskKind dropped_kind = AlgorithmTaskKind::kObservation;
-        if (worker_->submit(std::move(job), dropped_kind)) {
+        const Worker::SubmitOutcome outcome = worker_->submit(std::move(job));
+        if (!outcome.accepted) {
+            ++kind_stats.dropped;
+            emit_task_event(now_ns, task_id, release_time_ns, task_generation, outcome.dropped_kind,
+                            AlgorithmTaskOutcome::kDropped);
+        } else if (outcome.replaced) {
             ++dropped_algorithm_jobs_;
-            ++task_stats_[task_kind_slot(dropped_kind)].dropped;
+            ++task_stats_[task_kind_slot(outcome.dropped_kind)].dropped;
+            emit_task_event(now_ns, outcome.dropped_task_id, outcome.dropped_release_time_ns,
+                            task_generation, outcome.dropped_kind, AlgorithmTaskOutcome::kDropped);
         }
         return;
     }
@@ -1272,6 +1497,7 @@ void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle
         result = make_exception_result(bundle, "algorithm exception: unknown");
     }
     const auto finished = std::chrono::steady_clock::now();
+    ++kind_stats.computed;
     handle_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now_ns, false,
                             algorithm_epoch_, release_time_ns, now_ns);
 }
@@ -1287,7 +1513,8 @@ void SimulationRuntime::invoke_target_execution_task(std::uint64_t job_id, TimeN
     }
     TargetTimingState::ExecutionRequest request = std::move(request_it->second);
     target_timing_->execution_requests.erase(request_it);
-    ++task_stats_[task_kind_slot(request.bundle.task_kind)].started;
+    const std::size_t task_slot = task_kind_slot(request.bundle.task_kind);
+    ++task_stats_[task_slot].started;
 
     const auto started = std::chrono::steady_clock::now();
     AlgorithmResult result;
@@ -1300,6 +1527,7 @@ void SimulationRuntime::invoke_target_execution_task(std::uint64_t job_id, TimeN
         result = make_exception_result(request.bundle, "algorithm exception: unknown");
     }
     const auto finished = std::chrono::steady_clock::now();
+    ++task_stats_[task_slot].computed;
 
     TargetTimingState::RunningExecution running;
     running.bundle = std::move(request.bundle);
@@ -1340,18 +1568,24 @@ void SimulationRuntime::process_target_execution(TimeNs now_ns)
         if (stale) {
             ++stale_algorithm_results_;
         }
+        const DurationNs service_time =
+            config_.target_timing.has_value()
+                ? config_.target_timing->service_time_for(running.bundle.task_kind)
+                : 0;
         const bool realtime_miss =
             config_.target_timing.has_value() && config_.target_timing->realtime &&
-            running.wall_duration_ns >
-                static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
+            running.wall_duration_ns > static_cast<std::uint64_t>(service_time);
         const bool deadline_missed = event->deadline_missed || realtime_miss;
+        const bool late_dropped =
+            deadline_missed && config_.target_timing.has_value() &&
+            config_.target_timing->late_result_policy == TargetLateResultPolicy::kDrop;
         const TargetTimingCompletion completion{event->job_id,           event->target_start_ns,
                                                 event->target_finish_ns, event->task_kind,
                                                 running.release_time_ns, event->deadline_ns,
                                                 deadline_missed};
         apply_algorithm_result(running.bundle, std::move(running.result), running.wall_duration_ns,
-                               now_ns, stale, completion, deadline_missed, running.release_time_ns,
-                               event->target_start_ns);
+                               now_ns, stale || late_dropped, completion, deadline_missed,
+                               running.release_time_ns, event->target_start_ns);
     }
 }
 
@@ -1362,19 +1596,20 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
                                                 std::uint64_t epoch, TimeNs release_time_ns,
                                                 TimeNs start_time_ns)
 {
+    const bool epoch_stale = epoch != algorithm_epoch_;
+    if (epoch_stale) {
+        ++epoch_discarded_results_;
+    }
+    const bool effective_stale = stale || epoch_stale;
     if (target_timing_ == nullptr || !config_.target_timing.has_value() ||
         config_.target_timing->mode != TargetTimingMode::kResultLatency) {
         apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
-                               stale || (target_timing_ != nullptr && epoch != algorithm_epoch_),
-                               {}, false, release_time_ns, start_time_ns);
+                               effective_stale, {}, false, release_time_ns, start_time_ns);
         return;
     }
     // Stale/old-epoch results are isolated before they can occupy the target
     // service queue or replace a newer pending result (FRS-32).
-    if (stale || epoch != algorithm_epoch_) {
-        if (epoch != algorithm_epoch_) {
-            ++epoch_discarded_results_;
-        }
+    if (effective_stale) {
         apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
                                true, {}, false, release_time_ns, start_time_ns);
         return;
@@ -1382,8 +1617,17 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
     const TargetTimingSubmitResult scheduled =
         target_timing_->scheduler.submit(result_ready_time_ns, bundle.task_kind);
     if (scheduled.replaced_pending && scheduled.dropped_job_id != 0U) {
-        target_timing_->pending.erase(scheduled.dropped_job_id);
-        ++task_stats_[task_kind_slot(scheduled.dropped_task_kind)].dropped;
+        auto it = target_timing_->pending.find(scheduled.dropped_job_id);
+        if (it != target_timing_->pending.end()) {
+            TargetTimingState::PendingResult const& dropped = it->second;
+            ++task_stats_[task_kind_slot(dropped.bundle.task_kind)].result_dropped;
+            emit_task_event(result_ready_time_ns, dropped.bundle.task_id, dropped.release_time_ns,
+                            dropped.bundle.session_generation, dropped.bundle.task_kind,
+                            AlgorithmTaskOutcome::kResultDropped);
+            target_timing_->pending.erase(it);
+        } else {
+            ++task_stats_[task_kind_slot(scheduled.dropped_task_kind)].result_dropped;
+        }
     }
     TargetTimingState::PendingResult payload;
     payload.bundle = bundle;
@@ -1419,14 +1663,23 @@ void SimulationRuntime::drain_target_timing(TimeNs now_ns)
             ++epoch_discarded_results_;
             stale = true;
         }
+        if (stale) {
+            ++stale_algorithm_results_;
+        }
+        const DurationNs service_time =
+            config_.target_timing.has_value()
+                ? config_.target_timing->service_time_for(payload.bundle.task_kind)
+                : 0;
         const bool realtime_miss =
             config_.target_timing.has_value() && config_.target_timing->realtime &&
-            payload.wall_duration_ns >
-                static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
+            payload.wall_duration_ns > static_cast<std::uint64_t>(service_time);
         const bool deadline_missed = completion.deadline_missed || realtime_miss;
+        const bool late_dropped =
+            deadline_missed && config_.target_timing.has_value() &&
+            config_.target_timing->late_result_policy == TargetLateResultPolicy::kDrop;
         apply_algorithm_result(payload.bundle, std::move(payload.result), payload.wall_duration_ns,
-                               now_ns, stale, completion, deadline_missed, payload.release_time_ns,
-                               payload.start_time_ns);
+                               now_ns, stale || late_dropped, completion, deadline_missed,
+                               payload.release_time_ns, payload.start_time_ns);
     }
 }
 
@@ -1436,11 +1689,21 @@ void SimulationRuntime::apply_algorithm_result(
     bool target_deadline_missed, TimeNs release_time_ns, TimeNs start_time_ns)
 {
     AlgorithmTaskStats& kind_stats = task_stats_[task_kind_slot(bundle.task_kind)];
-    ++kind_stats.completed;
+    if (stale) {
+        ++kind_stats.result_dropped;
+    } else {
+        ++kind_stats.delivered;
+        ++kind_stats.completed;
+    }
     if (target_deadline_missed) {
         ++kind_stats.deadline_missed;
     }
+    emit_task_event(
+        application_time_ns, bundle.task_id, release_time_ns, bundle.session_generation,
+        bundle.task_kind,
+        stale ? AlgorithmTaskOutcome::kResultDropped : AlgorithmTaskOutcome::kDelivered);
     AlgorithmTimingRecord timing;
+    timing.task_id = bundle.task_id;
     timing.task_kind = bundle.task_kind;
     timing.release_time_ns = release_time_ns;
     timing.start_time_ns = start_time_ns;
@@ -1458,7 +1721,8 @@ void SimulationRuntime::apply_algorithm_result(
         timing.target_start_time_ns = target_timing->target_start_ns;
         timing.target_completion_time_ns = target_timing->target_finish_ns;
         if (config_.target_timing.has_value()) {
-            timing.target_service_time_ns = config_.target_timing->service_time_ns;
+            timing.target_service_time_ns =
+                config_.target_timing->service_time_for(bundle.task_kind);
         }
         timing.target_deadline_missed = target_deadline_missed;
     }

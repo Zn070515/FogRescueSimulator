@@ -59,9 +59,31 @@ fogrescue_add_test(test_runtime_control test_runtime_control.cpp core.runtime_co
 fogrescue_add_test(test_config_pack test_config_pack.cpp core.config_pack)
 target_compile_definitions(test_config_pack PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_frame_codec test_frame_codec.cpp core.frame_codec)
+add_executable(fogrescue_fake_ffmpeg fake_ffmpeg.cpp)
+if(MSVC)
+    target_compile_options(fogrescue_fake_ffmpeg PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_fake_ffmpeg PRIVATE -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+
 fogrescue_add_test(test_video_export test_video_export.cpp core.video_export)
-target_sources(test_video_export PRIVATE ${PROJECT_SOURCE_DIR}/poc/video_export/png_writer.cpp)
+target_sources(test_video_export PRIVATE
+    ${PROJECT_SOURCE_DIR}/poc/video_export/png_writer.cpp
+    ${PROJECT_SOURCE_DIR}/poc/video_export/h264_pipe.cpp
+)
 target_include_directories(test_video_export PRIVATE ${PROJECT_SOURCE_DIR}/poc/video_export)
+target_compile_definitions(test_video_export PRIVATE
+    FOGRE_FAKE_FFMPEG_PATH="$<TARGET_FILE:fogrescue_fake_ffmpeg>")
+add_dependencies(test_video_export fogrescue_fake_ffmpeg)
+
+fogrescue_add_test(test_video_export_cli test_video_export_cli.cpp core.video_export_cli)
+target_include_directories(test_video_export_cli PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+target_compile_definitions(test_video_export_cli PRIVATE
+    FOGRE_VIDEO_EXPORT_PATH="$<TARGET_FILE:fogrescue_video_export>"
+    FOGRE_FAKE_FFMPEG_PATH="$<TARGET_FILE:fogrescue_fake_ffmpeg>")
+add_dependencies(test_video_export_cli fogrescue_video_export fogrescue_fake_ffmpeg)
+set_tests_properties(core.video_export_cli PROPERTIES TIMEOUT 120
+    LABELS "core;integration;video")
 fogrescue_add_test(test_frame_store test_frame_store.cpp core.frame_store)
 target_compile_definitions(test_frame_store PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_workbench_frame_store test_workbench_frame_store.cpp

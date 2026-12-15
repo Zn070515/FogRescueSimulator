@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -23,11 +24,30 @@ class ResimulationError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+enum class ResimulationMode : std::uint8_t {
+    /// Counterfactual replay with all recorded observation inputs fixed:
+    /// recorded frames + recorded sensor/localization snapshots (FRS-39).
+    kFixedInput = 1,
+    /// Closed-loop branch: observations (visual via supplied generator plus
+    /// runtime-synthesized sensors/localization) are regenerated from the new
+    /// vehicle trajectory; recorded pixels are not replayed.
+    kClosedLoop = 2,
+};
+
 struct ResimulationOptions
 {
     std::filesystem::path experiment_path;
     /// 0 selects the latest (highest) session generation in the log.
     std::uint64_t generation = 0;
+    ResimulationMode mode = ResimulationMode::kFixedInput;
+};
+
+/// Recorded sensor/localization inputs delivered with an observation (FRS-39).
+struct ResimulationObservationInputs
+{
+    TimeNs time_ns = 0;
+    std::optional<SensorSuiteOutput> sensor_output;
+    std::optional<LocalizationSample> localization;
 };
 
 /// One recorded frame input to inject into the fresh deterministic runtime.
@@ -75,6 +95,14 @@ struct ResimulationPlan
     std::string frame_store_error;
 
     std::vector<ResimulationFrameInput> frames;
+    /// Fixed-input sensor/localization snapshots keyed by frame_id, plus the
+    /// chronological timeline used for non-frame periodic/sensor tasks.
+    std::map<std::uint64_t, ResimulationObservationInputs> observation_inputs;
+    std::vector<ResimulationObservationInputs> observation_input_timeline;
+    /// Capture times for closed-loop regeneration (derived from recorded
+    /// observation/frame-submit timestamps).
+    std::vector<TimeNs> closed_loop_capture_times_ns;
+    ResimulationMode mode = ResimulationMode::kFixedInput;
     /// Selected generation events in chronological (sim_time, sequence) order.
     std::vector<ExperimentEvent> original_events;
     /// Trailing pending frame submissions (accepted but never observed before
@@ -99,6 +127,7 @@ struct ResimulationResult
     bool ok = false;
     std::string error;
     bool matches_original = false;
+    ResimulationMode mode = ResimulationMode::kFixedInput;
     std::uint64_t original_generation = 0;
     std::uint64_t generated_generation = 0;
     std::size_t frames_submitted = 0;
@@ -127,14 +156,26 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 /// world state through them.
 using ResimulationStepObserver = std::function<void(TimeNs, WorldSnapshot const&)>;
 
+/// Closed-loop observation generator: called on the capture schedule with the
+/// new authoritative snapshot to synthesize a new visual observation. Core
+/// resimulation has no renderer; callers (e.g. renderer-enabled tools/tests)
+/// supply the generator explicitly.
+using ClosedLoopFrameProvider = std::function<std::optional<Frame>(
+    TimeNs now_ns, WorldSnapshot const& snapshot, std::uint64_t frame_id, std::uint64_t generation,
+    ObservationSource source)>;
+
 /// Re-executes the plan with the supplied algorithm (the caller decides which
 /// algorithm/config is used, enabling "same algorithm" reproduction or
 /// "replace algorithm on the same experiment" counterfactual branches) and
 /// compares normalized deterministic events against the original generation.
 /// Only deterministic synchronous runtime behavior is compared; wall-clock
-/// timing fields and realtime deadline misses are excluded.
+/// timing fields and realtime deadline misses are excluded. In closed-loop mode
+/// the supplied frame provider regenerates visual observations from the new
+/// world state and original-event comparison is reported as unavailable.
 auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                       std::string const& algorithm_id = {},
-                      ResimulationStepObserver const& observer = {}) -> ResimulationResult;
+                      ResimulationStepObserver const& observer = {},
+                      ClosedLoopFrameProvider const& closed_loop_provider = {})
+    -> ResimulationResult;
 
 }  // namespace fogrescue::core

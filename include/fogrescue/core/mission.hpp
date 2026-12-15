@@ -87,10 +87,14 @@ class MissionEngine
     void reset(TimeNs start_ns = 0);
 
     /// Evaluates all rules at the given simulation time and pose; collision rules
-    /// consume the objective collision events produced for this step.
+    /// consume the objective collision events produced for this step. When
+    /// `virtual_pose_valid` is false (e.g. Invalid Display localization policy),
+    /// zone rules freeze and reset their zone continuity/stay timers, while
+    /// timeout rules and collision rules (including physical collisions) still
+    /// advance (FRS-47).
     auto update(TimeNs now_ns, Pose2D const& pose,
-                std::vector<EntityCollisionEvent> const& collisions = {})
-        -> std::vector<MissionEvent>;
+                std::vector<EntityCollisionEvent> const& collisions = {},
+                bool virtual_pose_valid = true) -> std::vector<MissionEvent>;
 
     auto events() const noexcept -> std::vector<MissionEvent> const&;
     auto total_events() const noexcept -> std::uint64_t;

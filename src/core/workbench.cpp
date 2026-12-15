@@ -123,6 +123,63 @@ auto parse_embedded_json(std::string const& text) -> Json
     return Json::object();
 }
 
+auto sensor_output_to_json(SensorSuiteOutput const& output) -> Json
+{
+    Json sensors = Json::object();
+    if (output.imu.has_value()) {
+        const ImuSample& imu = *output.imu;
+        sensors["imu"] = Json{{"sample_time_ns", imu.sample_time_ns},
+                              {"delivery_time_ns", imu.delivery_time_ns},
+                              {"valid", imu.valid},
+                              {"accel_forward_mps2", imu.accel_forward_mps2},
+                              {"accel_left_mps2", imu.accel_left_mps2},
+                              {"accel_up_mps2", imu.accel_up_mps2},
+                              {"gyro_yaw_radps", imu.gyro_yaw_radps}};
+    } else {
+        sensors["imu"] = nullptr;
+    }
+    if (output.encoder.has_value()) {
+        const EncoderSample& encoder = *output.encoder;
+        sensors["encoder"] = Json{{"sample_time_ns", encoder.sample_time_ns},
+                                  {"delivery_time_ns", encoder.delivery_time_ns},
+                                  {"valid", encoder.valid},
+                                  {"left_distance_m", encoder.left_distance_m},
+                                  {"right_distance_m", encoder.right_distance_m},
+                                  {"left_speed_mps", encoder.left_speed_mps},
+                                  {"right_speed_mps", encoder.right_speed_mps},
+                                  {"left_ticks", encoder.left_ticks},
+                                  {"right_ticks", encoder.right_ticks}};
+    } else {
+        sensors["encoder"] = nullptr;
+    }
+    Json ranges = Json::array();
+    for (auto const& sample : output.range_sensors) {
+        Json detections = Json::array();
+        for (auto const& detection : sample.detections) {
+            detections.push_back(
+                Json{{"range_m", detection.range_m}, {"bearing_rad", detection.bearing_rad}});
+        }
+        ranges.push_back(Json{{"sensor_id", sample.sensor_id},
+                              {"kind", sample.kind == RangeSensorKind::kRadar ? "radar" : "tof"},
+                              {"sample_time_ns", sample.sample_time_ns},
+                              {"delivery_time_ns", sample.delivery_time_ns},
+                              {"valid", sample.valid},
+                              {"detections", std::move(detections)}});
+    }
+    sensors["range_sensors"] = std::move(ranges);
+    return sensors;
+}
+
+auto localization_sample_to_json(LocalizationSample const& sample) -> Json
+{
+    return Json{{"sample_time_ns", sample.sample_time_ns},
+                {"source_time_ns", sample.source_time_ns},
+                {"valid", sample.valid},
+                {"x_m", sample.x_m},
+                {"y_m", sample.y_m},
+                {"yaw_rad", sample.yaw_rad}};
+}
+
 auto entity_kind_name(EntityKind kind) -> char const*
 {
     switch (kind) {
@@ -313,13 +370,19 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     Json target_timing = Json::object();
     target_timing["configured"] = config.runtime.target_timing.has_value();
     if (config.runtime.target_timing.has_value()) {
-        target_timing["enabled"] = config.runtime.target_timing->enabled;
-        target_timing["service_time_ns"] = config.runtime.target_timing->service_time_ns;
-        target_timing["realtime"] = config.runtime.target_timing->realtime;
-        target_timing["mode"] =
-            config.runtime.target_timing->mode == TargetTimingMode::kResultLatency
-                ? "result_latency"
-                : "execution_service";
+        const TargetTimingConfig& timing = *config.runtime.target_timing;
+        target_timing["enabled"] = timing.enabled;
+        target_timing["service_time_ns"] = timing.service_time_ns;
+        target_timing["observation_service_time_ns"] = timing.observation_service_time_ns;
+        target_timing["decision_service_time_ns"] = timing.decision_service_time_ns;
+        target_timing["control_service_time_ns"] = timing.control_service_time_ns;
+        target_timing["emergency_service_time_ns"] = timing.emergency_service_time_ns;
+        target_timing["realtime"] = timing.realtime;
+        target_timing["mode"] = timing.mode == TargetTimingMode::kResultLatency
+                                    ? "result_latency"
+                                    : "execution_service";
+        target_timing["late_result_policy"] =
+            timing.late_result_policy == TargetLateResultPolicy::kDrop ? "drop" : "apply";
     }
     run["target_timing"] = std::move(target_timing);
 
@@ -423,7 +486,10 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         {"overflow", frame_store_overflow_name(config.frame_store.overflow)},
         {"compression", compression_name},
         {"max_inter_frames", config.frame_store.max_inter_frames},
-        {"frame_stride", config.frame_store.frame_stride}};
+        {"frame_stride", config.frame_store.frame_stride},
+        {"async_writes", config.frame_store.async_writes},
+        {"queue_capacity", config.frame_store.queue_capacity},
+        {"max_queued_bytes", config.frame_store.max_queued_bytes}};
     metadata["recording"] = std::move(recording);
     metadata["determinism"] =
         "fixed-seed synchronous simulation is deterministic in simulation time; "
@@ -495,6 +561,9 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         store_config.overflow = config_.frame_store.overflow;
         store_config.compression = config_.frame_store.compression;
         store_config.max_inter_frames = config_.frame_store.max_inter_frames;
+        store_config.async_writes = config_.frame_store.async_writes;
+        store_config.queue_capacity = config_.frame_store.queue_capacity;
+        store_config.max_queued_bytes = config_.frame_store.max_queued_bytes;
         frame_store_ = std::make_unique<ExperimentFrameStore>(store_config);
     }
     runtime_.set_event_callbacks(RuntimeEventCallbacks{
@@ -507,10 +576,12 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         [this](std::string const& message) { record_error_event(runtime_.now_ns(), message); },
         [this](MissionEvent const& event) { record_mission_event(event.time_ns, event); },
         [this](EntityCollisionEvent const& event) { record_collision_event(event.time_ns, event); },
+        [this](AlgorithmTaskEvent const& event) { record_task_event(event.time_ns, event); },
     });
     Json payload = Json::object();
     payload["generation"] = runtime_.generation();
     payload["start_ns"] = runtime_.now_ns();
+    recorder_.set_generation_manifest(runtime_.generation(), recorder_.metadata_json());
     recorder_.record(runtime_.now_ns(), "session_start", payload.dump(), runtime_.generation());
     if (runtime_.error_count() > 0U) {
         record_error_event(runtime_.now_ns(), runtime_.last_error());
@@ -591,6 +662,7 @@ void WorkbenchController::reset(TimeNs start_ns)
     payload["old_generation"] = old_generation;
     payload["new_generation"] = runtime_.generation();
     payload["start_ns"] = start_ns;
+    recorder_.set_generation_manifest(runtime_.generation(), recorder_.metadata_json());
     recorder_.record(start_ns, "session_reset", payload.dump(), runtime_.generation());
 }
 
@@ -746,6 +818,18 @@ auto WorkbenchController::recorder() const noexcept -> ExperimentRecorder const&
     return recorder_;
 }
 
+void WorkbenchController::update_metadata(WorkbenchMetadata metadata)
+{
+    config_.metadata = std::move(metadata);
+    const std::string json = build_metadata_json(config_);
+    recorder_.update_metadata(json, runtime_.generation());
+}
+
+auto WorkbenchController::metadata() const noexcept -> WorkbenchMetadata const&
+{
+    return config_.metadata;
+}
+
 auto WorkbenchController::export_json(int indent) const -> std::string
 {
     return recorder_.export_json(indent);
@@ -802,6 +886,32 @@ void WorkbenchController::record_mission_event(TimeNs event_time_ns, MissionEven
     recorder_.record(event_time_ns, "mission_event", payload.dump(), runtime_.generation());
 }
 
+void WorkbenchController::record_task_event(TimeNs event_time_ns, AlgorithmTaskEvent const& event)
+{
+    const char* outcome = "unknown";
+    switch (event.outcome) {
+        case AlgorithmTaskOutcome::kDropped:
+            outcome = "dropped";
+            break;
+        case AlgorithmTaskOutcome::kCancelled:
+            outcome = "cancelled";
+            break;
+        case AlgorithmTaskOutcome::kResultDropped:
+            outcome = "result_dropped";
+            break;
+        case AlgorithmTaskOutcome::kDelivered:
+            outcome = "delivered";
+            break;
+    }
+    Json payload = Json::object();
+    payload["task_id"] = event.task_id;
+    payload["task_kind"] = task_kind_name(event.task_kind);
+    payload["outcome"] = outcome;
+    payload["release_time_ns"] = event.release_time_ns;
+    payload["generation"] = event.generation;
+    recorder_.record(event_time_ns, "task_event", payload.dump(), runtime_.generation());
+}
+
 void WorkbenchController::record_collision_event(TimeNs event_time_ns,
                                                  EntityCollisionEvent const& event)
 {
@@ -841,6 +951,33 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
     payload["channels"] = observation.frame.channels();
     payload["stride"] = observation.frame.stride();
     payload["byte_size"] = observation.frame.byte_size();
+    if (config_.runtime.observation_input_synthesizer) {
+        ObservationBundle preview;
+        preview.session_generation = observation.session_generation;
+        preview.task_kind = AlgorithmTaskKind::kObservation;
+        preview.frame = observation.frame;
+        config_.runtime.observation_input_synthesizer(preview, observation.actual_delivery_time_ns);
+        SensorSuiteOutput synthesized;
+        synthesized.imu = preview.imu;
+        synthesized.encoder = preview.encoder;
+        synthesized.range_sensors = preview.range_sensors;
+        if (synthesized.imu.has_value() || synthesized.encoder.has_value() ||
+            !synthesized.range_sensors.empty()) {
+            payload["sensor_inputs"] = sensor_output_to_json(synthesized);
+        }
+        if (preview.localization.has_value()) {
+            payload["localization_input"] = localization_sample_to_json(*preview.localization);
+        }
+    } else {
+        if (const SensorSuiteOutput* sensor_output = runtime_.latest_sensor_output();
+            sensor_output != nullptr) {
+            payload["sensor_inputs"] = sensor_output_to_json(*sensor_output);
+        }
+        if (const LocalizationSample* localization = runtime_.latest_localization();
+            localization != nullptr) {
+            payload["localization_input"] = localization_sample_to_json(*localization);
+        }
+    }
 
     bool recorded_pixels = false;
     std::size_t recorded_pixel_bytes = 0;
@@ -853,10 +990,13 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
             due ? frame_store_->store(observation.frame)
                 : FrameStoreStoreResult{FrameStoreStoreStatus::kDisabled, {}};
         if (stored.status == FrameStoreStoreStatus::kStored) {
-            payload["frame_store"] = {{"file", stored.ref.file},
-                                      {"record_index", stored.ref.record_index},
-                                      {"payload_bytes", stored.ref.payload_bytes},
-                                      {"crc32", stored.ref.crc32}};
+            Json ref = {{"file", stored.ref.file},
+                        {"record_index", stored.ref.record_index},
+                        {"payload_bytes", stored.ref.payload_bytes}};
+            if (stored.ref.crc32 != 0U) {
+                ref["crc32"] = stored.ref.crc32;
+            }
+            payload["frame_store"] = std::move(ref);
             payload["frame_pixels_recorded"] = true;
         } else if (!due) {
             payload["frame_pixels_recorded"] = false;
@@ -864,6 +1004,10 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
         } else if (stored.status == FrameStoreStoreStatus::kDroppedBudget) {
             payload["frame_pixels_recorded"] = false;
             payload["frame_pixels_omitted_reason"] = "frame_store_budget";
+            frame_pixels_truncated_ = true;
+        } else if (stored.status == FrameStoreStoreStatus::kDroppedQueue) {
+            payload["frame_pixels_recorded"] = false;
+            payload["frame_pixels_omitted_reason"] = "frame_store_queue";
             frame_pixels_truncated_ = true;
         } else {
             payload["frame_pixels_recorded"] = false;
@@ -931,6 +1075,7 @@ void WorkbenchController::record_debug_output(TimeNs event_time_ns, DebugOutput 
 void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRecord const& timing)
 {
     Json payload = Json::object();
+    payload["task_id"] = timing.task_id;
     payload["frame_id"] = timing.frame_id;
     payload["session_generation"] = timing.generation;
     payload["observation_time_ns"] = timing.observation_time_ns;

@@ -85,6 +85,9 @@ enum class AlgorithmTaskKind : std::uint8_t {
 struct ObservationBundle
 {
     std::uint64_t session_generation = 0;
+    /// Runtime-assigned unique task identifier for cross-log task lifecycle
+    /// tracing (FRS-46); 0 for hand-built test bundles outside the runtime.
+    std::uint64_t task_id = 0;
     AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
     std::optional<Frame> frame;
     /// Optional sensor observations (synthetic/degraded per sensor config).

@@ -63,6 +63,7 @@
 - [`adr/042-frsq-inter-frame-compression.md`](adr/042-frsq-inter-frame-compression.md) — 参考 H.264/H.265 的 FRSQ 帧间预测（I/P 帧、块跳过、整数运动补偿、残差）与 FGFS v3（实测总压缩 71–208x）
 - [`adr/043-experiment-video-export.md`](adr/043-experiment-video-export.md) — 实验录制视频导出（离线单文件 HTML 浏览器播放器、外部 ffmpeg H.264 MP4、poster 与验证脚本）
 - [`adr/044-system-correctness-sprint.md`](adr/044-system-correctness-sprint.md) — 系统正确性冲刺（按任务类型目标时序调度、任务生命周期统计与 TimingRecord、双域实体行为、定位缺失/失效策略）
+- [`adr/045-audit-fixes-sprint.md`](adr/045-audit-fixes-sprint.md) — 全面审核问题修复（FRS-39–FRS-52：异步队列/目标时序/任务生命周期、任务规则有效性、异步帧存储与安全替换、代际 Manifest 与固定/闭环重仿真、视频导出时间轴/压缩/FFmpeg 生命周期、模糊测试边界）
 
 ## 验证报告
 
@@ -122,6 +123,7 @@
 - [`reports/2026-12-15-frsq-inter-frame-compression.md`](reports/2026-12-15-frsq-inter-frame-compression.md) — FRSQ 帧间预测（I/P 帧）与 FGFS v3 验证报告
 - [`reports/2026-12-15-experiment-video-export.md`](reports/2026-12-15-experiment-video-export.md) — 实验录制视频导出（HTML 浏览器预览 + H.264 MP4）验证报告
 - [`reports/2026-12-15-system-correctness-sprint.md`](reports/2026-12-15-system-correctness-sprint.md) — 系统正确性冲刺（FRS-35/36/37/38）验证报告
+- [`reports/2026-12-15-audit-fixes-sprint.md`](reports/2026-12-15-audit-fixes-sprint.md) — 全面审核问题修复冲刺（FRS-39–FRS-52）验证报告
 
 ## 其他文档
 

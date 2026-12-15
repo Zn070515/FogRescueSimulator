@@ -55,6 +55,8 @@ struct AlgorithmResult
 /// Recorded algorithm execution timing (PC wall time vs simulation time).
 struct AlgorithmTimingRecord
 {
+    /// Unique runtime task identifier (FRS-46); shared by lifecycle events/logs.
+    std::uint64_t task_id = 0;
     std::uint64_t frame_id = 0;
     std::uint64_t generation = 0;
     TimeNs observation_time_ns = 0;
@@ -74,14 +76,46 @@ struct AlgorithmTimingRecord
     bool target_deadline_missed = false;
 };
 
-/// Per-task-kind scheduling/execution counters (FRS-36).
+/// Per-task-kind scheduling/execution counters (FRS-36/FRS-46).
+/// Lifecycle separation:
+/// - released: task request created
+/// - started: algorithm invocation began
+/// - computed: algorithm invocation finished (including discarded results)
+/// - delivered: result delivered/applied to the world
+/// - completed: backward-compatible alias of delivered
+/// - dropped: queued before execution (slot replacement / emergency queue full)
+/// - cancelled: queued work cancelled on epoch handoff
+/// - result_dropped: computed result discarded without delivery
+/// - deadline_missed: target deadline or realtime budget missed
 struct AlgorithmTaskStats
 {
     std::uint64_t released = 0;
     std::uint64_t started = 0;
+    std::uint64_t computed = 0;
+    std::uint64_t delivered = 0;
     std::uint64_t completed = 0;
     std::uint64_t dropped = 0;
+    std::uint64_t cancelled = 0;
+    std::uint64_t result_dropped = 0;
     std::uint64_t deadline_missed = 0;
+};
+
+/// Terminal/observable task lifecycle outcome emitted by the runtime.
+enum class AlgorithmTaskOutcome : std::uint8_t {
+    kDropped = 1,
+    kCancelled = 2,
+    kResultDropped = 3,
+    kDelivered = 4,
+};
+
+struct AlgorithmTaskEvent
+{
+    TimeNs time_ns = 0;
+    TimeNs release_time_ns = 0;
+    std::uint64_t task_id = 0;
+    std::uint64_t generation = 0;
+    AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
+    AlgorithmTaskOutcome outcome = AlgorithmTaskOutcome::kDelivered;
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
@@ -134,6 +168,7 @@ struct RuntimeEventCallbacks
     std::function<void(std::string const&)> on_error;
     std::function<void(MissionEvent const&)> on_mission_event;
     std::function<void(EntityCollisionEvent const&)> on_collision;
+    std::function<void(AlgorithmTaskEvent const&)> on_task_event;
 };
 
 enum class ControlHandoffBehavior : std::uint8_t {
@@ -215,6 +250,11 @@ struct RuntimeConfig
     VirtualTaskPoseSource virtual_task_pose_source = VirtualTaskPoseSource::kVirtualGroundTruth;
     /// Optional independent multi-rate decision/control scheduling.
     std::optional<MultiRateScheduleConfig> multirate;
+    /// Optional fixed-input observation synthesizer (FRS-39): after the runtime
+    /// builds an ObservationBundle, this hook may replace sensor/localization
+    /// fields with recorded snapshots instead of values synthesized from the
+    /// moving vehicle state. Used by fixed-input resimulation only.
+    std::function<void(ObservationBundle&, TimeNs release_time_ns)> observation_input_synthesizer;
     RuntimeHistoryConfig history{};
 };
 
@@ -225,9 +265,10 @@ struct RuntimeConfig
 /// Execution modes:
 /// - kDeterministicSynchronous (default): the algorithm runs inside step_physics()
 ///   for reproducible experiments; blocking algorithm work pauses simulation.
-/// - kAsynchronousWorker: the algorithm runs on a background worker thread; a
-///   latest-wins single-slot pending queue drops superseded observations, results
-///   are applied when polled by step_physics(), stale-generation results are
+/// - kAsynchronousWorker: the algorithm runs on a background worker thread;
+///   queued work uses the same per-task-kind policies as the target execution
+///   service (Observation/Decision/Control separate latest-wins slots and a
+///   bounded sticky Emergency FIFO), stale-generation/epoch results are
 ///   discarded, and wall-clock duration is recorded separately from sim time.
 class SimulationRuntime
 {
@@ -310,12 +351,14 @@ class SimulationRuntime
     /// Number of algorithm steps triggered by sensor samples without a frame.
     auto sensor_triggered_algorithm_steps() const noexcept -> std::uint64_t;
     /// Multi-rate task dispatch (released/triggered) counters; see
-    /// algorithm_task_stats() for started/completed/dropped/deadline_missed.
+    /// algorithm_task_stats() for precise lifecycle counters.
     auto decision_task_steps() const noexcept -> std::uint64_t;
     auto control_task_steps() const noexcept -> std::uint64_t;
     auto emergency_task_steps() const noexcept -> std::uint64_t;
-    /// Precise per-task-kind scheduling/execution counters (FRS-36).
+    /// Precise per-task-kind scheduling/execution counters (FRS-36/FRS-46).
     auto algorithm_task_stats(AlgorithmTaskKind kind) const noexcept -> AlgorithmTaskStats;
+    /// Monotonic count of emitted task lifecycle events.
+    auto task_event_count() const noexcept -> std::uint64_t;
     /// Request one emergency task dispatch on the next physics step.
     void request_emergency_task() noexcept;
 
@@ -343,8 +386,10 @@ class SimulationRuntime
     void submit_command(AlgorithmCommandIntent const& intent, TimeNs issued_time_ns);
     void record_error(std::string message);
     void sync_algorithm_epoch(TimeNs now_ns);
-    void execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns,
-                                  TimeNs release_time_ns);
+    void emit_task_event(TimeNs time_ns, std::uint64_t task_id, TimeNs release_time_ns,
+                         std::uint64_t generation, AlgorithmTaskKind task_kind,
+                         AlgorithmTaskOutcome outcome);
+    void execute_algorithm_bundle(ObservationBundle bundle, TimeNs now_ns, TimeNs release_time_ns);
     auto make_sensor_bundle(std::uint64_t generation, AlgorithmTaskKind kind) const
         -> ObservationBundle;
     void dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t generation);
@@ -401,6 +446,8 @@ class SimulationRuntime
     std::uint64_t total_algorithm_timings_ = 0;
     std::uint64_t total_errors_ = 0;
     std::uint64_t history_dropped_count_ = 0;
+    std::uint64_t total_task_events_ = 0;
+    std::uint64_t next_task_id_ = 1;
     std::string last_error_;
     std::uint64_t submitted_command_count_ = 0;
     std::uint64_t next_command_sequence_ = 1;

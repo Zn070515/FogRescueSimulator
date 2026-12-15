@@ -56,6 +56,10 @@ struct WorkbenchFrameStoreConfig
     FrameStoreCompression compression = FrameStoreCompression::kAutoFrsqInter;
     std::uint32_t max_inter_frames = 30U;
     std::uint32_t frame_stride = 1;
+    /// Snapshot + bounded background writer/compression queue (FRS-42).
+    bool async_writes = true;
+    std::size_t queue_capacity = 64U;
+    std::uint64_t max_queued_bytes = 256ULL * 1024ULL * 1024ULL;
 };
 
 struct WorkbenchConfig
@@ -182,6 +186,10 @@ class WorkbenchController
 
     auto recorder() noexcept -> ExperimentRecorder&;
     auto recorder() const noexcept -> ExperimentRecorder const&;
+    /// Rebuilds and publishes the active manifest (algorithm/model/assets) and
+    /// records it against the current generation (FRS-40/FRS-41).
+    void update_metadata(WorkbenchMetadata metadata);
+    auto metadata() const noexcept -> WorkbenchMetadata const&;
     auto export_json(int indent = 2) const -> std::string;
     auto export_csv() const -> std::string;
     void save_experiment_json(std::filesystem::path const& path, int indent = 2) const;
@@ -195,6 +203,7 @@ class WorkbenchController
     void record_error_event(TimeNs event_time_ns, std::string const& message);
     void record_mission_event(TimeNs event_time_ns, MissionEvent const& event);
     void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
+    void record_task_event(TimeNs event_time_ns, AlgorithmTaskEvent const& event);
 
     WorkbenchConfig config_;
     // Sidecar store and recorder are declared before runtime so runtime (whose

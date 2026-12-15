@@ -57,6 +57,14 @@ struct FrameStoreConfig
     /// Maximum consecutive inter-frame records before forcing an intra keyframe
     /// (0 disables inter prediction even in kAutoFrsqInter mode).
     std::uint32_t max_inter_frames = 30U;
+    /// When true, store() only snapshots the immutable Frame (shared pixel
+    /// buffer) into a bounded queue; compression, disk writes and compaction
+    /// run on a background writer thread (FRS-42). Call flush()/close() (or
+    /// save_experiment_json()) to drain before reading the sidecar.
+    bool async_writes = false;
+    /// Bounded async queue limits (frames and raw pixel bytes queued).
+    std::size_t queue_capacity = 64U;
+    std::uint64_t max_queued_bytes = 256ULL * 1024ULL * 1024ULL;
 };
 
 enum class FrameStoreStoreStatus : std::uint8_t {
@@ -64,6 +72,7 @@ enum class FrameStoreStoreStatus : std::uint8_t {
     kDisabled = 2,
     kDroppedBudget = 3,
     kDroppedIo = 4,
+    kDroppedQueue = 5,
 };
 
 /// Reference recorded into an observation event payload. Lookup in the sidecar
@@ -89,6 +98,8 @@ struct FrameStoreStats
     std::uint64_t frames_stored = 0;
     std::uint64_t frames_dropped_budget = 0;
     std::uint64_t frames_dropped_io = 0;
+    /// Async bounded-queue full drops (FRS-42).
+    std::uint64_t frames_dropped_queue = 0;
     std::uint64_t frames_evicted = 0;
     /// Frames stored with FRSQ intra or inter codec (cumulative).
     std::uint64_t frames_compressed = 0;
@@ -130,6 +141,9 @@ struct FrameStoreRecordInfo
     std::uint32_t stored_crc32 = 0;
 };
 
+/// In asynchronous write mode the returned reference reserves a record_index
+/// immediately; crc32 is computed by the background writer and reported as 0
+/// until the record is flushed. Readers still verify stored/raw CRCs on load.
 /// Standard IEEE CRC-32 used to detect sidecar record corruption.
 auto frame_store_crc32(std::span<const std::uint8_t> bytes) noexcept -> std::uint32_t;
 
@@ -155,7 +169,7 @@ class ExperimentFrameStore
     auto store(Frame const& frame) -> FrameStoreStoreResult;
     auto flush() -> bool;
     void close() noexcept;
-    auto stats() const noexcept -> FrameStoreStats const&;
+    auto stats() const noexcept -> FrameStoreStats;
 
    private:
     struct Impl;

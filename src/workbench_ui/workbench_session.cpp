@@ -61,6 +61,49 @@ auto steering_kind_name(core::SteeringKind kind) -> char const*
     return "unknown";
 }
 
+auto append_file_asset(std::vector<core::WorkbenchAssetFingerprint>& assets,
+                       std::string const& role, std::filesystem::path const& path) -> void
+{
+    if (path.empty() || !std::filesystem::exists(path)) {
+        return;
+    }
+    std::error_code size_error;
+    const std::uint64_t size = std::filesystem::file_size(path, size_error);
+    const auto sha = core::sha256_file_hex(path);
+    if (size_error || !sha.has_value()) {
+        return;
+    }
+    core::WorkbenchAssetFingerprint asset;
+    asset.role = role;
+    asset.file = path.filename().string();
+    asset.size_bytes = size;
+    asset.sha256 = *sha;
+    assets.push_back(std::move(asset));
+}
+
+void remove_algorithm_assets(std::vector<core::WorkbenchAssetFingerprint>& assets)
+{
+    assets.erase(std::remove_if(assets.begin(), assets.end(),
+                                [](core::WorkbenchAssetFingerprint const& asset) {
+                                    return asset.role == "algorithm_plugin" ||
+                                           asset.role == "model_profile" || asset.role == "model" ||
+                                           asset.role == "model_runtime";
+                                }),
+                 assets.end());
+}
+
+auto demo_algorithm_config_json(algorithms::DemoVisionConfig const& algorithm) -> std::string
+{
+    return Json{{"demo_vision",
+                 {{"cruise_speed_mps", algorithm.cruise_speed_mps},
+                  {"slowed_speed_mps", algorithm.slowed_speed_mps},
+                  {"steering_gain_rad", algorithm.steering_gain_rad},
+                  {"red_area_threshold", algorithm.red_area_threshold},
+                  {"min_road_brightness", algorithm.min_road_brightness},
+                  {"stop_when_road_lost", algorithm.stop_when_road_lost}}}}
+        .dump();
+}
+
 void validate_config(WorkbenchSessionConfig const& config)
 {
     if (!config.scene) {
@@ -126,7 +169,10 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
       demo_algorithm_(std::make_shared<algorithms::DemoVisionAlgorithm>(config_.algorithm)),
       algorithm_slot_(
           std::make_shared<core::AlgorithmSlot>(demo_algorithm_, "DemoVisionAlgorithm")),
-      active_algorithm_id_("DemoVisionAlgorithm")
+      active_algorithm_id_("DemoVisionAlgorithm"),
+      active_plugin_path_(config_.active_plugin_path),
+      active_model_config_(config_.active_model),
+      current_algorithm_kind_(config_.active_algorithm)
 {
     validate_config(config_);
     validate_scene_assets();
@@ -304,61 +350,47 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
     workbench_config.metadata.renderer_config_json = renderer_meta.dump();
-    workbench_config.metadata.algorithm_config_json = Json{
-        {"demo_vision",
-         {{"cruise_speed_mps", config_.algorithm.cruise_speed_mps},
-          {"slowed_speed_mps", config_.algorithm.slowed_speed_mps},
-          {"steering_gain_rad", config_.algorithm.steering_gain_rad},
-          {"red_area_threshold", config_.algorithm.red_area_threshold},
-          {"min_road_brightness", config_.algorithm.min_road_brightness},
-          {"stop_when_road_lost",
-           config_.algorithm.stop_when_road_lost}}}}.dump();
+    workbench_config.metadata.algorithm_config_json =
+        current_algorithm_kind_ == ActiveAlgorithmKind::kDemo
+            ? demo_algorithm_config_json(config_.algorithm)
+            : std::string("{}");
     workbench_config.metadata.algorithm_version = "workbench-session";
-    if (config_.active_algorithm == ActiveAlgorithmKind::kDemo) {
+    if (current_algorithm_kind_ == ActiveAlgorithmKind::kDemo) {
         workbench_config.metadata.algorithm_id = "DemoVisionAlgorithm";
-    } else if (config_.active_algorithm == ActiveAlgorithmKind::kPlugin) {
+    } else if (current_algorithm_kind_ == ActiveAlgorithmKind::kPlugin) {
         workbench_config.metadata.algorithm_id = "DynamicAlgorithm";
     } else {
         workbench_config.metadata.algorithm_id = "ConfiguredModelAlgorithm";
     }
     workbench_config.metadata.model_id = "none";
-    if (config_.active_algorithm == ActiveAlgorithmKind::kModel &&
-        config_.active_model.has_value()) {
+    active_model_id_ = "none";
+    if (current_algorithm_kind_ == ActiveAlgorithmKind::kModel &&
+        active_model_config_.has_value()) {
         try {
             const core::ModelProfile profile =
-                core::load_model_profile_from_file(config_.active_model->profile_path.string());
-            workbench_config.metadata.model_id = profile.id;
+                core::load_model_profile_from_file(active_model_config_->profile_path.string());
+            active_model_id_ = profile.id;
         } catch (std::exception const&) {
-            workbench_config.metadata.model_id =
-                config_.active_model->profile_path.filename().string();
+            active_model_id_ = active_model_config_->profile_path.filename().string();
         }
+        workbench_config.metadata.model_id = active_model_id_;
     }
-    auto add_asset = [&](std::string role, std::filesystem::path const& path) {
-        if (path.empty() || !std::filesystem::exists(path)) {
-            return;
-        }
-        std::error_code size_error;
-        const std::uint64_t size = std::filesystem::file_size(path, size_error);
-        const auto sha = core::sha256_file_hex(path);
-        if (size_error || !sha.has_value()) {
-            return;
-        }
-        core::WorkbenchAssetFingerprint asset;
-        asset.role = std::move(role);
-        asset.file = path.filename().string();
-        asset.size_bytes = size;
-        asset.sha256 = *sha;
-        workbench_config.metadata.assets.push_back(std::move(asset));
-    };
-    add_asset("scene", config_.scene_path);
-    add_asset("algorithm_plugin", config_.active_plugin_path);
-    if (config_.active_model.has_value()) {
-        add_asset("model_profile", config_.active_model->profile_path);
-        add_asset("model", config_.active_model->model_path);
-        add_asset("model_runtime", config_.active_model->runtime_library_path);
+    append_file_asset(workbench_config.metadata.assets, "scene", config_.scene_path);
+    if (current_algorithm_kind_ == ActiveAlgorithmKind::kPlugin) {
+        append_file_asset(workbench_config.metadata.assets, "algorithm_plugin",
+                          active_plugin_path_);
+    }
+    if (current_algorithm_kind_ == ActiveAlgorithmKind::kModel &&
+        active_model_config_.has_value()) {
+        append_file_asset(workbench_config.metadata.assets, "model_profile",
+                          active_model_config_->profile_path);
+        append_file_asset(workbench_config.metadata.assets, "model",
+                          active_model_config_->model_path);
+        append_file_asset(workbench_config.metadata.assets, "model_runtime",
+                          active_model_config_->runtime_library_path);
     }
     for (auto const& [label, path] : config_.qr_assets) {
-        add_asset("qr_asset:" + label, path);
+        append_file_asset(workbench_config.metadata.assets, "qr_asset:" + label, path);
     }
     controller_ = std::make_unique<core::WorkbenchController>(workbench_config, *algorithm_slot_);
 
@@ -489,6 +521,36 @@ void WorkbenchSession::record_active_algorithm_event(std::string const& kind, st
                                    runtime().generation());
 }
 
+void WorkbenchSession::refresh_active_algorithm_metadata()
+{
+    if (controller_ == nullptr) {
+        return;
+    }
+    core::WorkbenchMetadata meta = controller_->metadata();
+    remove_algorithm_assets(meta.assets);
+    if (current_algorithm_kind_ == ActiveAlgorithmKind::kDemo) {
+        meta.algorithm_id = "DemoVisionAlgorithm";
+        meta.model_id = "none";
+        meta.algorithm_config_json = demo_algorithm_config_json(demo_algorithm_->config());
+    } else if (current_algorithm_kind_ == ActiveAlgorithmKind::kPlugin) {
+        meta.algorithm_id = "DynamicAlgorithm";
+        meta.model_id = "none";
+        meta.algorithm_config_json = "{}";
+        append_file_asset(meta.assets, "algorithm_plugin", active_plugin_path_);
+    } else {
+        meta.algorithm_id = "ConfiguredModelAlgorithm";
+        meta.model_id = active_model_id_;
+        meta.algorithm_config_json = "{}";
+        if (active_model_config_.has_value()) {
+            append_file_asset(meta.assets, "model_profile", active_model_config_->profile_path);
+            append_file_asset(meta.assets, "model", active_model_config_->model_path);
+            append_file_asset(meta.assets, "model_runtime",
+                              active_model_config_->runtime_library_path);
+        }
+    }
+    controller_->update_metadata(std::move(meta));
+}
+
 auto WorkbenchSession::set_active_demo_algorithm() -> std::string
 {
     try {
@@ -500,6 +562,11 @@ auto WorkbenchSession::set_active_demo_algorithm() -> std::string
         demo_algorithm_ = std::move(candidate);
         active_algorithm_id_ = "DemoVisionAlgorithm";
         active_algorithm_error_.clear();
+        current_algorithm_kind_ = ActiveAlgorithmKind::kDemo;
+        active_plugin_path_.clear();
+        active_model_config_.reset();
+        active_model_id_ = "none";
+        refresh_active_algorithm_metadata();
         record_active_algorithm_event("switched", active_algorithm_id_);
         return {};
     } catch (std::exception const& error) {
@@ -520,6 +587,11 @@ auto WorkbenchSession::set_active_plugin(std::filesystem::path const& plugin_pat
         }
         active_algorithm_id_ = id;
         active_algorithm_error_.clear();
+        current_algorithm_kind_ = ActiveAlgorithmKind::kPlugin;
+        active_plugin_path_ = plugin_path;
+        active_model_config_.reset();
+        active_model_id_ = "none";
+        refresh_active_algorithm_metadata();
         record_active_algorithm_event("switched", active_algorithm_id_);
         return {};
     } catch (std::exception const& error) {
@@ -550,6 +622,11 @@ auto WorkbenchSession::set_active_model(ActiveModelAlgorithmConfig const& model_
         }
         active_algorithm_id_ = id;
         active_algorithm_error_.clear();
+        current_algorithm_kind_ = ActiveAlgorithmKind::kModel;
+        active_plugin_path_.clear();
+        active_model_config_ = model_config;
+        active_model_id_ = profile.id;
+        refresh_active_algorithm_metadata();
         record_active_algorithm_event("switched", active_algorithm_id_);
         return {};
     } catch (std::exception const& error) {
@@ -674,6 +751,7 @@ auto WorkbenchSession::apply_algorithm_parameter(std::string const& name, double
         applied_parameter_names_.end()) {
         applied_parameter_names_.push_back(name);
     }
+    refresh_active_algorithm_metadata();
     return {};
 }
 
@@ -804,7 +882,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
         config_.algorithm_mode == core::AlgorithmExecutionMode::kAsynchronousWorker
             ? "asynchronous_worker"
             : "deterministic_synchronous";
-    root["model_id"] = "none";
+    root["model_id"] = active_model_id_;
     root["display"] = {
         {"layout", config_.display_dual_view.enabled ? "dual_experimental" : "single"},
         {"dual_view_enabled", config_.display_dual_view.enabled},
@@ -839,6 +917,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
         {"frames_stored", frame_store.frames_stored},
         {"frames_dropped_budget", frame_store.frames_dropped_budget},
         {"frames_dropped_io", frame_store.frames_dropped_io},
+        {"frames_dropped_queue", frame_store.frames_dropped_queue},
         {"frames_evicted", frame_store.frames_evicted},
         {"frames_compressed", frame_store.frames_compressed},
         {"frames_inter", frame_store.frames_inter},
@@ -922,8 +1001,12 @@ auto WorkbenchSession::export_state_json() const -> std::string
     auto task_stats_json = [](core::AlgorithmTaskStats const& stats) {
         return Json{{"released", stats.released},
                     {"started", stats.started},
+                    {"computed", stats.computed},
+                    {"delivered", stats.delivered},
                     {"completed", stats.completed},
                     {"dropped", stats.dropped},
+                    {"cancelled", stats.cancelled},
+                    {"result_dropped", stats.result_dropped},
                     {"deadline_missed", stats.deadline_missed}};
     };
     telemetry_json["task_stats"] = {{"observation", task_stats_json(t.observation_task_stats)},

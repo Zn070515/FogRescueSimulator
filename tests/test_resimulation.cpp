@@ -479,6 +479,131 @@ int main()
         FOGRE_CHECK(!report.at("first_mismatches").empty());
     }
 
+    // FRS-39: fixed-input replay injects the recorded sensor snapshots instead
+    // of values synthesized from the diverging new trajectory.
+    {
+        FOGRE_CHECK(!plan.observation_inputs.empty());
+        struct SensorCaptureAlgorithm : IAlgorithm
+        {
+            struct Record
+            {
+                std::uint64_t frame_id = 0;
+                std::optional<fogrescue::core::ImuSample> imu;
+                std::optional<fogrescue::core::EncoderSample> encoder;
+                std::vector<fogrescue::core::RangeSensorSample> ranges;
+            };
+            std::vector<Record> records;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+            {
+                if (observation.frame) {
+                    Record record;
+                    record.frame_id = observation.frame->frame_id();
+                    record.imu = observation.imu;
+                    record.encoder = observation.encoder;
+                    record.ranges = observation.range_sensors;
+                    records.push_back(std::move(record));
+                }
+                AlgorithmResult result;
+                AlgorithmCommandIntent intent;
+                intent.speed_mps = 0.85;
+                intent.steering_kind = SteeringKind::kFrontWheelRad;
+                intent.steering_value = 0.55;
+                result.command = intent;
+                return result;
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+        };
+        SensorCaptureAlgorithm capture_algorithm;
+        const ResimulationResult capture_result =
+            run_resimulation(plan, capture_algorithm, "SensorCaptureAlgorithm");
+        FOGRE_CHECK(capture_result.ok);
+        FOGRE_CHECK(!capture_algorithm.records.empty());
+        std::size_t matched_records = 0U;
+        for (const auto& record : capture_algorithm.records) {
+            const auto it = plan.observation_inputs.find(record.frame_id);
+            if (it == plan.observation_inputs.end() || !it->second.sensor_output.has_value()) {
+                continue;
+            }
+            const auto& expected = *it->second.sensor_output;
+            if (expected.imu.has_value()) {
+                FOGRE_CHECK(record.imu.has_value());
+                if (record.imu.has_value()) {
+                    FOGRE_CHECK(record.imu->sample_time_ns == expected.imu->sample_time_ns);
+                    FOGRE_CHECK(record.imu->valid == expected.imu->valid);
+                    FOGRE_CHECK_NEAR(record.imu->accel_forward_mps2,
+                                     expected.imu->accel_forward_mps2, 1e-12);
+                    FOGRE_CHECK_NEAR(record.imu->gyro_yaw_radps, expected.imu->gyro_yaw_radps,
+                                     1e-12);
+                }
+            }
+            if (expected.encoder.has_value()) {
+                FOGRE_CHECK(record.encoder.has_value());
+                if (record.encoder.has_value()) {
+                    FOGRE_CHECK(record.encoder->sample_time_ns == expected.encoder->sample_time_ns);
+                    FOGRE_CHECK(record.encoder->left_ticks == expected.encoder->left_ticks);
+                    FOGRE_CHECK_NEAR(record.encoder->left_distance_m,
+                                     expected.encoder->left_distance_m, 1e-12);
+                }
+            }
+            FOGRE_CHECK(record.ranges.size() == expected.range_sensors.size());
+            if (!expected.range_sensors.empty() && !record.ranges.empty()) {
+                FOGRE_CHECK(record.ranges[0].sample_time_ns ==
+                            expected.range_sensors[0].sample_time_ns);
+            }
+            ++matched_records;
+        }
+        FOGRE_CHECK(matched_records >= 1U);
+    }
+
+    // FRS-39: closed-loop mode regenerates visual observations from the new
+    // trajectory through an explicit provider instead of replaying old pixels.
+    {
+        ResimulationOptions closed_options;
+        closed_options.experiment_path = log_path;
+        closed_options.mode = fogrescue::core::ResimulationMode::kClosedLoop;
+        const ResimulationPlan closed_plan = load_resimulation_plan(closed_options);
+        FOGRE_CHECK(closed_plan.mode == fogrescue::core::ResimulationMode::kClosedLoop);
+        FOGRE_CHECK(closed_plan.frames.empty());
+        FOGRE_CHECK(!closed_plan.closed_loop_capture_times_ns.empty());
+        ConstantSteerAlgorithm algorithm;
+        algorithm.speed_mps = 0.7;
+        algorithm.steering_rad = 0.15;
+        const ResimulationResult missing_provider =
+            run_resimulation(closed_plan, algorithm, "ConstantSteerAlgorithm");
+        FOGRE_CHECK(!missing_provider.ok);
+        FOGRE_CHECK(!missing_provider.error.empty());
+        std::size_t provider_calls = 0U;
+        const ResimulationResult closed_result = run_resimulation(
+            closed_plan, algorithm, "ConstantSteerAlgorithm", {},
+            [&](TimeNs now_ns, WorldSnapshot const& snapshot, std::uint64_t frame_id,
+                std::uint64_t generation, ObservationSource source) -> std::optional<Frame> {
+                ++provider_calls;
+                FOGRE_CHECK(snapshot != nullptr);
+                FOGRE_CHECK(generation >= 1U);
+                std::vector<std::uint8_t> pixels(8U * 6U, 0x55U);
+                const auto vehicle_x = snapshot->physical.vehicle_pose.x_m;
+                pixels[0] = static_cast<std::uint8_t>(
+                    (static_cast<int>(vehicle_x * 100.0) + static_cast<int>(now_ns / 1'000'000)) &
+                    0xFF);
+                return Frame(1U, frame_id, generation, now_ns, now_ns, source, 8, 6,
+                             PixelFormat::kGray8, std::move(pixels));
+            });
+        FOGRE_CHECK(closed_result.ok);
+        FOGRE_CHECK(closed_result.mode == fogrescue::core::ResimulationMode::kClosedLoop);
+        FOGRE_CHECK(provider_calls >= 1U);
+        FOGRE_CHECK(closed_result.frames_submitted == provider_calls);
+        FOGRE_CHECK(closed_result.generated_event_count > 0U);
+        FOGRE_CHECK(!closed_result.matches_original);
+        const Json closed_report = Json::parse(closed_result.comparison_json);
+        FOGRE_CHECK(closed_report.at("mode") == "closed_loop");
+        FOGRE_CHECK(closed_report.at("status") == "ok");
+    }
+
     // Unsupported/incomplete experiment inputs are rejected explicitly.
     {
         const Json base_log = Json::parse(read_text(log_path));
@@ -606,6 +731,11 @@ int main()
         FOGRE_CHECK(controller.submit_frame(first) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(advance_to(controller, 10'000'000));
         controller.reset(1'000'000);
+        {
+            fogrescue::core::WorkbenchMetadata gen2_metadata = controller.metadata();
+            gen2_metadata.algorithm_id = "Gen2Algorithm";
+            controller.update_metadata(std::move(gen2_metadata));
+        }
         const Frame second = make_frame(2, controller.runtime().generation(), 1'000'000, 1'000'000);
         FOGRE_CHECK(controller.submit_frame(second) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(advance_to(controller, 21'000'000));
@@ -615,6 +745,7 @@ int main()
         gen_options.experiment_path = gen_log;
         const ResimulationPlan gen_plan = load_resimulation_plan(gen_options);
         FOGRE_CHECK(gen_plan.original_generation == 2U);
+        FOGRE_CHECK(gen_plan.workbench_config.metadata.algorithm_id == "Gen2Algorithm");
         FOGRE_CHECK(gen_plan.start_time_ns == 1'000'000);
         FOGRE_CHECK(gen_plan.frames.size() == 1U);
         if (!gen_plan.frames.empty()) {

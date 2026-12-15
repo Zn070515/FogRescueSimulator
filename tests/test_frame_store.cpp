@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "check.hpp"
+#include "fogrescue/core/file_replace.hpp"
 #include "fogrescue/core/frame_store.hpp"
 
 using fogrescue::core::ExperimentFrameStore;
@@ -791,6 +792,128 @@ int main()
                                            frames[index].data(),
                                            frames[index].data() + frames[index].byte_size()));
             }
+        }
+    }
+
+    // FRS-42: asynchronous bounded writer drains snapshots in order, preserves
+    // inter-frame chains and exposes queued-acceptance/rejection counters.
+    {
+        const auto async_path = temp_dir / "async.frames.bin";
+        std::vector<Frame> frames;
+        for (int i = 0; i < 4; ++i) {
+            frames.push_back(make_inter_frame(500U + static_cast<std::uint64_t>(i), 7U, i));
+        }
+        FrameStoreConfig config;
+        config.path = async_path;
+        config.max_bytes = 1024U * 1024U;
+        config.compression = FrameStoreCompression::kAutoFrsqInter;
+        config.max_inter_frames = 2U;
+        config.async_writes = true;
+        ExperimentFrameStore store(config);
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const auto result = store.store(frames[i]);
+            FOGRE_CHECK(result.status == FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(result.ref.record_index == i);
+            FOGRE_CHECK(result.ref.payload_bytes == frames[i].byte_size());
+            FOGRE_CHECK(result.ref.crc32 == 0U);  // computed asynchronously
+        }
+        FOGRE_CHECK(store.stats().frames_stored == frames.size());
+        FOGRE_CHECK(store.flush());
+        FOGRE_CHECK(store.flush());
+        const auto stats = store.stats();
+        FOGRE_CHECK(stats.frames_stored == frames.size());
+        FOGRE_CHECK(stats.frames_compressed == frames.size());
+        FOGRE_CHECK(stats.frames_inter > 0U);
+        FOGRE_CHECK(stats.active_records == frames.size());
+        FOGRE_CHECK(stats.stored_payload_bytes_written < stats.payload_bytes_written);
+        store.close();
+        FrameStoreReader reader(async_path);
+        FOGRE_CHECK(reader.record_count() == frames.size());
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const auto* info = reader.find_record(i);
+            FOGRE_CHECK(info != nullptr);
+            if (info != nullptr) {
+                const auto payload = reader.read_payload(*info);
+                FOGRE_CHECK(payload ==
+                            std::vector<std::uint8_t>(frames[i].data(),
+                                                      frames[i].data() + frames[i].byte_size()));
+            }
+        }
+    }
+    {
+        // drop_new precheck rejects the second frame immediately without writing it.
+        const auto budget_path = temp_dir / "async_drop_new.frames.bin";
+        const Frame frame = make_frame(600, 8, 4, 3, PixelFormat::kRgb8, 9);
+        const std::uint64_t one_record = 112U + frame.byte_size();
+        FrameStoreConfig config;
+        config.path = budget_path;
+        config.max_bytes = 16U + one_record;
+        config.overflow = FrameStoreOverflow::kDropNew;
+        config.compression = FrameStoreCompression::kRawOnly;
+        config.async_writes = true;
+        ExperimentFrameStore store(config);
+        FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kDroppedBudget);
+        FOGRE_CHECK(store.stats().frames_dropped_budget == 1U);
+        FOGRE_CHECK(store.flush());
+        const auto stats = store.stats();
+        FOGRE_CHECK(stats.frames_stored == 1U);
+        FOGRE_CHECK(stats.frames_dropped_budget == 1U);
+        store.close();
+        FrameStoreReader reader(budget_path);
+        FOGRE_CHECK(reader.record_count() == 1U);
+    }
+    {
+        // Destructor drains queued snapshots even without explicit flush/close.
+        const auto drain_path = temp_dir / "async_destructor_drain.frames.bin";
+        const Frame frame = make_frame(700, 9, 4, 3, PixelFormat::kRgb8, 11);
+        FrameStoreConfig config;
+        config.path = drain_path;
+        config.max_bytes = 4096U;
+        config.compression = FrameStoreCompression::kRawOnly;
+        config.async_writes = true;
+        config.queue_capacity = 4U;
+        {
+            ExperimentFrameStore store(config);
+            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+        }
+        FrameStoreReader reader(drain_path);
+        FOGRE_CHECK(reader.record_count() == 2U);
+        if (const auto* info = reader.find_record(0); info != nullptr) {
+            FOGRE_CHECK(reader.read_payload(*info) ==
+                        std::vector<std::uint8_t>(frame.data(), frame.data() + frame.byte_size()));
+        }
+    }
+
+    // FRS-43: safe file replacement never deletes the original before a valid
+    // replacement is ready and leaves the original intact on failure.
+    {
+        const auto target = temp_dir / "replace_target.bin";
+        const auto temp_new = temp_dir / "replace_new.tmp";
+        {
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            out << "ORIGINAL";
+        }
+        {
+            std::ofstream out(temp_new, std::ios::binary | std::ios::trunc);
+            out << "REPLACEMENT";
+        }
+        std::error_code error;
+        FOGRE_CHECK(fogrescue::core::replace_file_safely(temp_new, target, error));
+        {
+            std::ifstream in(target, std::ios::binary);
+            std::string content((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+            FOGRE_CHECK(content == "REPLACEMENT");
+        }
+        const auto missing_temp = temp_dir / "replace_missing.tmp";
+        FOGRE_CHECK(!fogrescue::core::replace_file_safely(missing_temp, target, error));
+        {
+            std::ifstream in(target, std::ios::binary);
+            std::string content((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+            FOGRE_CHECK(content == "REPLACEMENT");
         }
     }
 

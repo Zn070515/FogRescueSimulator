@@ -264,5 +264,250 @@ int main()
         FOGRE_CHECK(runtime.effective_commands().size() == 1);
     }
 
+    // FRS-44: ordinary async worker isolates Observation/Decision/Control slots
+    // and keeps Emergency queued even while a normal task occupies the worker.
+    {
+        struct MultiKindGateAlgorithm : IAlgorithm
+        {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered = false;
+            bool released = false;
+            bool held_once = false;
+            std::vector<std::pair<fogrescue::core::AlgorithmTaskKind, std::uint64_t>> calls;
+
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+            {
+                const std::uint64_t frame_id =
+                    observation.frame ? observation.frame->frame_id() : 0U;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    calls.emplace_back(observation.task_kind, frame_id);
+                    cv.notify_all();
+                    if (!held_once) {
+                        held_once = true;
+                        entered = true;
+                        cv.notify_all();
+                        cv.wait(lock, [this] { return released; });
+                    }
+                }
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(fogrescue::core::AlgorithmTaskKind) const noexcept
+                -> bool override
+            {
+                return true;
+            }
+            void release()
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                released = true;
+                cv.notify_all();
+            }
+            bool wait_entered()
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                return cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered; });
+            }
+            bool wait_calls(std::size_t target)
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                return cv.wait_for(lock, std::chrono::seconds(2),
+                                   [&] { return calls.size() >= target; });
+            }
+        };
+        RuntimeConfig config = async_config(scene);
+        config.session.physics_step_ns = 100'000;  // 0.1ms steps keep t=20ms far away
+        config.observation.base_delay_ns = 0;
+        config.observation.max_jitter_ns = 0;
+        config.command.base_delay_ns = 0;
+        config.command.max_jitter_ns = 0;
+        fogrescue::core::MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 10'000'000;
+        schedule.control_enabled = true;
+        schedule.control_period_ns = 10'000'000;
+        config.multirate = schedule;
+        MultiKindGateAlgorithm algorithm;
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(1, 1, 0)) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // frame 1 starts & blocks
+        FOGRE_CHECK(algorithm.wait_entered());
+        FOGRE_CHECK(runtime.submit_frame(make_frame(2, 1, runtime.now_ns())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // frame 2 pending observation
+        while (runtime.now_ns() < 10'000'000) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        // At t=10ms both decision and control were released while worker busy.
+        runtime.request_emergency_task();
+        FOGRE_CHECK(runtime.submit_frame(make_frame(3, 1, runtime.now_ns())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // frame 3 replaces frame 2; emergency queued
+        // Emergency is queued without overwriting or being overwritten by normal slots.
+        FOGRE_CHECK(runtime.dropped_algorithm_jobs() == 1);
+        algorithm.release();
+        FOGRE_CHECK(algorithm.wait_calls(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        FOGRE_CHECK(runtime.step_physics());
+        std::vector<std::uint64_t> observation_frames;
+        int decision_calls = 0;
+        int control_calls = 0;
+        int emergency_calls = 0;
+        {
+            std::lock_guard<std::mutex> lock(algorithm.mutex);
+            for (const auto& [kind, frame_id] : algorithm.calls) {
+                if (kind == fogrescue::core::AlgorithmTaskKind::kObservation) {
+                    observation_frames.push_back(frame_id);
+                } else if (kind == fogrescue::core::AlgorithmTaskKind::kDecision) {
+                    ++decision_calls;
+                } else if (kind == fogrescue::core::AlgorithmTaskKind::kControl) {
+                    ++control_calls;
+                } else if (kind == fogrescue::core::AlgorithmTaskKind::kEmergency) {
+                    ++emergency_calls;
+                }
+            }
+        }
+        FOGRE_CHECK(observation_frames.size() == 2U);
+        if (observation_frames.size() == 2U) {
+            FOGRE_CHECK(observation_frames[0] == 1U);
+            FOGRE_CHECK(observation_frames[1] == 3U);
+        }
+        FOGRE_CHECK(decision_calls == 1);
+        FOGRE_CHECK(control_calls == 1);
+        FOGRE_CHECK(emergency_calls == 1);
+        const auto observation_stats =
+            runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(observation_stats.released == 3U);
+        FOGRE_CHECK(observation_stats.started == 2U);
+        FOGRE_CHECK(observation_stats.computed == 2U);
+        FOGRE_CHECK(observation_stats.delivered == 2U);
+        FOGRE_CHECK(observation_stats.dropped == 1U);
+        const auto decision_stats =
+            runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kDecision);
+        const auto control_stats =
+            runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kControl);
+        const auto emergency_stats =
+            runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kEmergency);
+        FOGRE_CHECK(decision_stats.dropped == 0U);
+        FOGRE_CHECK(decision_stats.delivered == 1U);
+        FOGRE_CHECK(control_stats.dropped == 0U);
+        FOGRE_CHECK(control_stats.delivered == 1U);
+        FOGRE_CHECK(emergency_stats.released == 1U);
+        FOGRE_CHECK(emergency_stats.started == 1U);
+        FOGRE_CHECK(emergency_stats.delivered == 1U);
+        FOGRE_CHECK(emergency_stats.dropped == 0U);
+    }
+
+    // FRS-46: epoch handoff records explicit cancellation/result-drop events and
+    // keeps unique task IDs traceable through lifecycle callbacks.
+    {
+        struct EpochGateAlgorithm : IAlgorithm
+        {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered = false;
+            bool released = false;
+            int started = 0;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const&, TimeNs) -> AlgorithmResult override
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ++started;
+                cv.notify_all();
+                if (started == 1) {
+                    entered = true;
+                    cv.notify_all();
+                    cv.wait(lock, [this] { return released; });
+                }
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            void release()
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                released = true;
+                cv.notify_all();
+            }
+            bool wait_entered()
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                return cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered; });
+            }
+            bool wait_started(int target)
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                return cv.wait_for(lock, std::chrono::seconds(2),
+                                   [&] { return started >= target; });
+            }
+        };
+        std::uint64_t epoch = 0;
+        RuntimeConfig config = async_config(scene);
+        config.observation.base_delay_ns = 0;
+        config.observation.max_jitter_ns = 0;
+        config.algorithm_epoch_provider = [&] { return epoch; };
+        EpochGateAlgorithm algorithm;
+        SimulationRuntime runtime(config, algorithm);
+        std::vector<fogrescue::core::AlgorithmTaskEvent> task_events;
+        fogrescue::core::RuntimeEventCallbacks callbacks;
+        callbacks.on_task_event = [&](fogrescue::core::AlgorithmTaskEvent const& event) {
+            task_events.push_back(event);
+        };
+        runtime.set_event_callbacks(std::move(callbacks));
+        FOGRE_CHECK(runtime.submit_frame(make_frame(1, 1, 0)) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());
+        FOGRE_CHECK(algorithm.wait_entered());
+        FOGRE_CHECK(runtime.submit_frame(make_frame(2, 1, runtime.now_ns())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // frame 2 pending in worker queue
+        epoch = 1;
+        FOGRE_CHECK(runtime.step_physics());  // epoch handoff cancels pending work
+        algorithm.release();
+        FOGRE_CHECK(algorithm.wait_started(1));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kObservation)
+                       .result_dropped == 0U &&
+               std::chrono::steady_clock::now() < deadline) {
+            FOGRE_CHECK(runtime.step_physics());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto stats =
+            runtime.algorithm_task_stats(fogrescue::core::AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(stats.released == 2U);
+        FOGRE_CHECK(stats.cancelled >= 1U);
+        FOGRE_CHECK(stats.computed >= 1U);
+        FOGRE_CHECK(stats.result_dropped >= 1U);
+        FOGRE_CHECK(stats.delivered == 0U);
+        bool saw_cancelled = false;
+        bool saw_result_dropped = false;
+        std::uint64_t cancelled_id = 0U;
+        std::uint64_t dropped_id = 0U;
+        for (const auto& event : task_events) {
+            FOGRE_CHECK(event.task_id != 0U);
+            if (event.outcome == fogrescue::core::AlgorithmTaskOutcome::kCancelled) {
+                saw_cancelled = true;
+                cancelled_id = event.task_id;
+            } else if (event.outcome == fogrescue::core::AlgorithmTaskOutcome::kResultDropped) {
+                saw_result_dropped = true;
+                dropped_id = event.task_id;
+            }
+        }
+        FOGRE_CHECK(saw_cancelled);
+        FOGRE_CHECK(saw_result_dropped);
+        FOGRE_CHECK(cancelled_id != 0U && dropped_id != 0U && cancelled_id != dropped_id);
+        FOGRE_CHECK(runtime.task_event_count() == task_events.size());
+    }
+
     return fogrescue::test::summary("test_runtime_async");
 }

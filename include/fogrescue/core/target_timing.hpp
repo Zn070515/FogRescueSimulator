@@ -26,18 +26,49 @@ enum class TargetTimingMode : std::uint8_t {
     kExecutionService = 2,
 };
 
+enum class TargetLateResultPolicy : std::uint8_t {
+    /// Deliver a result even after its deadline/target budget was missed (legacy).
+    kApply = 1,
+    /// Drop results whose deadline or target budget was missed.
+    kDrop = 2,
+};
+
 struct TargetTimingConfig
 {
     bool enabled = false;
-    /// Simulated target processing time for one algorithm result/task (must be
-    /// > 0 when enabled).
+    /// Default simulated target processing time (must be > 0 when enabled).
     DurationNs service_time_ns = 0;
-    /// When true, a wall-clock execution longer than service_time_ns is
-    /// recorded as a deadline miss. Never causes early delivery.
+    /// Optional per-task-kind service-time overrides (FRS-45). 0 inherits
+    /// service_time_ns; positive values must be > 0. Engineering assumptions,
+    /// not measured LoongArch performance data.
+    DurationNs observation_service_time_ns = 0;
+    DurationNs decision_service_time_ns = 0;
+    DurationNs control_service_time_ns = 0;
+    DurationNs emergency_service_time_ns = 0;
+    /// When true, a wall-clock execution longer than the task's effective
+    /// service time is recorded as a deadline miss. Never causes early delivery.
     bool realtime = false;
     /// Execution-service emulation is the default (FRS-25); result-latency emulation
     /// remains available as an explicit experimental mode.
     TargetTimingMode mode = TargetTimingMode::kExecutionService;
+    /// Whether a late/deadline-missed result is applied or dropped (FRS-45).
+    TargetLateResultPolicy late_result_policy = TargetLateResultPolicy::kApply;
+    /// Effective service time for a task kind (per-kind override or default).
+    auto service_time_for(AlgorithmTaskKind kind) const noexcept -> DurationNs
+    {
+        switch (kind) {
+            case AlgorithmTaskKind::kObservation:
+                return observation_service_time_ns > 0 ? observation_service_time_ns
+                                                       : service_time_ns;
+            case AlgorithmTaskKind::kDecision:
+                return decision_service_time_ns > 0 ? decision_service_time_ns : service_time_ns;
+            case AlgorithmTaskKind::kControl:
+                return control_service_time_ns > 0 ? control_service_time_ns : service_time_ns;
+            case AlgorithmTaskKind::kEmergency:
+                return emergency_service_time_ns > 0 ? emergency_service_time_ns : service_time_ns;
+        }
+        return service_time_ns;
+    }
 };
 
 struct TargetTimingSubmitResult

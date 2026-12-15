@@ -18,6 +18,28 @@
 
 namespace {
 
+// Fuzz dimensions cover both the 1..65 range and block-edge values around the
+// 16x16 inter-frame coding grid (FRS-51).
+auto fuzz_dimension(std::uint8_t byte) noexcept -> int
+{
+    switch (byte % 16U) {
+        case 0U:
+            return 15;
+        case 1U:
+            return 16;
+        case 2U:
+            return 17;
+        case 3U:
+            return 31;
+        case 4U:
+            return 32;
+        case 5U:
+            return 33;
+        default:
+            return 1 + static_cast<int>(byte % 65U);
+    }
+}
+
 void exercise_input(std::uint8_t const* data, std::size_t size)
 {
     if (data == nullptr || size == 0U) {
@@ -63,8 +85,8 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
                     format_code == 0U   ? fogrescue::core::PixelFormat::kRgb8
                     : format_code == 1U ? fogrescue::core::PixelFormat::kBgr8
                                         : fogrescue::core::PixelFormat::kGray8;
-                const int width = 1 + static_cast<int>(data[2] % 16U);
-                const int height = 1 + static_cast<int>(data[3] % 16U);
+                const int width = fuzz_dimension(data[2]);
+                const int height = fuzz_dimension(data[3]);
                 const std::size_t channels =
                     format == fogrescue::core::PixelFormat::kGray8 ? 1U : 3U;
                 const std::size_t raw_bytes =
@@ -93,8 +115,8 @@ void exercise_input(std::uint8_t const* data, std::size_t size)
                     format_code == 0U   ? fogrescue::core::PixelFormat::kRgb8
                     : format_code == 1U ? fogrescue::core::PixelFormat::kBgr8
                                         : fogrescue::core::PixelFormat::kGray8;
-                const int width = 1 + static_cast<int>(data[2] % 16U);
-                const int height = 1 + static_cast<int>(data[3] % 16U);
+                const int width = fuzz_dimension(data[2]);
+                const int height = fuzz_dimension(data[3]);
                 const std::size_t channels =
                     format == fogrescue::core::PixelFormat::kGray8 ? 1U : 3U;
                 const std::size_t raw_bytes =
@@ -196,6 +218,29 @@ int main()
             std::vector<std::uint8_t> bytes{6U, 2U, 1U, 0U};
             bytes.insert(bytes.end(), 6U, 0x44U);
             bytes.push_back(0x84U);
+            return bytes;
+        }(),
+        [] {
+            // mode 6 multi-block boundary dimensions (17x16 RGB reference + skip).
+            constexpr int width = 17;
+            constexpr int height = 16;
+            std::vector<std::uint8_t> bytes{6U, 0U, 2U, 1U};
+            const std::size_t raw = static_cast<std::size_t>(width * height * 3);
+            for (std::size_t i = 0; i < raw; ++i) {
+                bytes.push_back(static_cast<std::uint8_t>((i * 7U) & 0xFFU));
+            }
+            bytes.insert(bytes.end(), raw, 0U);
+            return bytes;
+        }(),
+        [] {
+            // mode 5 33x32 RGB intra reference (irregular block boundary coverage).
+            constexpr int width = 33;
+            constexpr int height = 32;
+            std::vector<std::uint8_t> bytes{5U, 0U, 5U, 4U};
+            const std::size_t raw = static_cast<std::size_t>(width * height * 3);
+            for (std::size_t i = 0; i < raw; ++i) {
+                bytes.push_back(static_cast<std::uint8_t>((i * 3U + (i >> 7U)) & 0xFFU));
+            }
             return bytes;
         }(),
     };

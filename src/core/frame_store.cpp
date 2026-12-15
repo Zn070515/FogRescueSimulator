@@ -2,13 +2,18 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <system_error>
+#include <thread>
 #include <utility>
+
+#include "fogrescue/core/file_replace.hpp"
 
 namespace fogrescue::core {
 namespace {
@@ -154,6 +159,13 @@ struct ExperimentFrameStore::Impl
         bool independent = true;
     };
 
+    struct QueuedJob
+    {
+        Frame frame;
+        std::uint64_t record_index = 0;
+        std::uint64_t estimated_bytes = 0;
+    };
+
     FrameStoreConfig config;
     std::fstream file;
     bool opened = false;
@@ -167,6 +179,24 @@ struct ExperimentFrameStore::Impl
     std::optional<Frame> reference_frame;
     std::uint32_t inter_chain_length = 0U;
 
+    // Async orchestration and published stats snapshot (FRS-42).
+    mutable std::recursive_mutex mutex_;
+    std::condition_variable_any cv_;
+    std::condition_variable_any idle_cv_;
+    std::deque<QueuedJob> queue_;
+    std::thread worker_;
+    bool closing_ = false;
+    bool working_ = false;
+    std::uint64_t queued_payload_bytes_ = 0;
+    std::uint64_t reserved_budget_bytes_ = 0;
+    std::uint64_t accepted_in_flight_ = 0;
+    std::uint64_t main_dropped_budget_ = 0;
+    std::uint64_t main_dropped_io_ = 0;
+    std::uint64_t main_dropped_queue_ = 0;
+    bool main_failed_ = false;
+    std::string main_error_;
+    FrameStoreStats published_stats_{};
+
     explicit Impl(FrameStoreConfig input) : config(std::move(input))
     {
         stats.enabled = !config.path.empty();
@@ -174,6 +204,7 @@ struct ExperimentFrameStore::Impl
         stats.file = config.path.filename().string();
         file_name = stats.file;
         if (!stats.enabled) {
+            publish_locked();
             return;
         }
         if (config.max_bytes < kMinimumBudgetBytes) {
@@ -185,11 +216,15 @@ struct ExperimentFrameStore::Impl
             config.compression != FrameStoreCompression::kAutoFrsqInter) {
             throw std::invalid_argument("unsupported frame store compression mode");
         }
+        if (config.queue_capacity == 0U) {
+            throw std::invalid_argument("frame store queue_capacity must be positive");
+        }
         if (config.path.has_parent_path()) {
             std::error_code dir_error;
             std::filesystem::create_directories(config.path.parent_path(), dir_error);
             if (dir_error) {
                 mark_failed("failed to create frame store directory: " + dir_error.message());
+                publish_locked();
                 return;
             }
         }
@@ -197,6 +232,7 @@ struct ExperimentFrameStore::Impl
         if (!file.is_open()) {
             mark_failed("failed to open frame store file for writing: " +
                         config.path.filename().string());
+            publish_locked();
             return;
         }
         opened = true;
@@ -208,26 +244,243 @@ struct ExperimentFrameStore::Impl
             mark_failed("failed to write frame store header");
             file.close();
             opened = false;
+            publish_locked();
             return;
         }
         current_bytes = kFileHeaderSize;
         stats.current_bytes = current_bytes;
+        publish_locked();
+        if (config.async_writes && !failed) {
+            worker_ = std::thread([this] { writer_loop(); });
+        }
     }
 
     ~Impl()
     {
-        if (opened) {
-            file.flush();
-            file.close();
-        }
+        close_all();
     }
 
     void mark_failed(std::string message)
     {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
         failed = true;
         error = std::move(message);
         stats.healthy = false;
         stats.error = error;
+    }
+
+    void publish_locked()
+    {
+        published_stats_ = stats;
+        published_stats_.frames_stored += accepted_in_flight_;
+        published_stats_.frames_dropped_budget += main_dropped_budget_;
+        published_stats_.frames_dropped_io += main_dropped_io_;
+        published_stats_.frames_dropped_queue += main_dropped_queue_;
+        published_stats_.healthy = !failed && !main_failed_;
+        published_stats_.error = !error.empty() ? error : main_error_;
+        published_stats_.current_bytes = current_bytes;
+        published_stats_.active_records = static_cast<std::uint64_t>(active.size());
+    }
+
+    void writer_loop()
+    {
+        while (true) {
+            std::optional<QueuedJob> job;
+            {
+                std::unique_lock<std::recursive_mutex> lock(mutex_);
+                cv_.wait(lock, [this] { return closing_ || !queue_.empty(); });
+                if (queue_.empty()) {
+                    if (closing_) {
+                        return;
+                    }
+                    continue;
+                }
+                job.emplace(std::move(queue_.front()));
+                queue_.pop_front();
+                queued_payload_bytes_ -= static_cast<std::uint64_t>(job->frame.byte_size());
+                working_ = true;
+            }
+
+            const FrameStoreStoreResult result = store_live(job->frame, job->record_index);
+
+            {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                reserved_budget_bytes_ = reserved_budget_bytes_ >= job->estimated_bytes
+                                             ? reserved_budget_bytes_ - job->estimated_bytes
+                                             : 0U;
+                if (accepted_in_flight_ > 0U) {
+                    --accepted_in_flight_;
+                }
+                (void)result;
+                working_ = false;
+                publish_locked();
+                idle_cv_.notify_all();
+            }
+        }
+    }
+
+    auto validate_frame_basic(Frame const& frame, std::uint64_t& payload_bytes,
+                              bool& packed_layout) const -> bool
+    {
+        payload_bytes = static_cast<std::uint64_t>(frame.byte_size());
+        if (frame.width() <= 0 || frame.height() <= 0 || payload_bytes == 0U ||
+            frame.data() == nullptr ||
+            !valid_pixel_layout(frame.pixel_format(),
+                                static_cast<std::uint32_t>(frame.channels())) ||
+            frame.stride() < static_cast<std::size_t>(frame.width()) * frame.channels() ||
+            payload_bytes != static_cast<std::uint64_t>(frame.stride()) *
+                                 static_cast<std::uint64_t>(frame.height())) {
+            return false;
+        }
+        packed_layout =
+            frame.stride() == static_cast<std::size_t>(frame.width()) * frame.channels();
+        return true;
+    }
+
+    auto store_public(Frame const& frame) -> FrameStoreStoreResult
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (!config.async_writes) {
+            if (!stats.enabled) {
+                return FrameStoreStoreResult{FrameStoreStoreStatus::kDisabled, {}};
+            }
+            const std::uint64_t index = next_record_index;
+            const FrameStoreStoreResult result = store_live(frame, index);
+            if (result.status == FrameStoreStoreStatus::kStored) {
+                next_record_index = index + 1U;
+            }
+            publish_locked();
+            return result;
+        }
+        if (!stats.enabled) {
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDisabled, {}};
+        }
+        if (closing_ || failed || main_failed_) {
+            ++main_dropped_io_;
+            ++published_stats_.frames_dropped_io;
+            published_stats_.healthy = false;
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
+        }
+        std::uint64_t raw_bytes = 0U;
+        bool packed_layout = false;
+        if (!validate_frame_basic(frame, raw_bytes, packed_layout)) {
+            main_failed_ = true;
+            main_error_ = "invalid frame passed to frame store";
+            ++main_dropped_io_;
+            ++published_stats_.frames_dropped_io;
+            published_stats_.healthy = false;
+            published_stats_.error = main_error_;
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
+        }
+        if (queue_.size() >= config.queue_capacity ||
+            (raw_bytes > config.max_queued_bytes ||
+             queued_payload_bytes_ > config.max_queued_bytes - raw_bytes)) {
+            ++main_dropped_queue_;
+            ++published_stats_.frames_dropped_queue;
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedQueue, {}};
+        }
+        const bool exact_size_known =
+            config.compression == FrameStoreCompression::kRawOnly || !packed_layout;
+        const std::uint64_t estimated_bytes =
+            kRecordHeaderSize + raw_bytes;  // exact raw, worst-case compressed
+        const std::uint64_t committed = published_stats_.current_bytes;
+        const std::uint64_t used = committed > config.max_bytes ? config.max_bytes + 1U
+                                   : reserved_budget_bytes_ > config.max_bytes - committed
+                                       ? config.max_bytes + 1U
+                                       : committed + reserved_budget_bytes_;
+        bool reject_budget = false;
+        if (config.overflow == FrameStoreOverflow::kDropNew) {
+            if (estimated_bytes > config.max_bytes || used > config.max_bytes ||
+                estimated_bytes > config.max_bytes - used) {
+                reject_budget = true;
+            }
+        } else if (exact_size_known) {
+            if (estimated_bytes > config.max_bytes ||
+                estimated_bytes > config.max_bytes - kFileHeaderSize) {
+                reject_budget = true;
+            }
+        } else if (kRecordHeaderSize + 1U > config.max_bytes - kFileHeaderSize) {
+            reject_budget = true;
+        }
+        if (reject_budget) {
+            ++main_dropped_budget_;
+            ++published_stats_.frames_dropped_budget;
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
+        }
+        const std::uint64_t record_index = next_record_index++;
+        queue_.push_back(QueuedJob{frame, record_index, estimated_bytes});
+        queued_payload_bytes_ += raw_bytes;
+        reserved_budget_bytes_ += estimated_bytes;
+        ++accepted_in_flight_;
+        ++published_stats_.frames_stored;
+        cv_.notify_one();
+        FrameStoreRecordRef ref;
+        ref.file = file_name;
+        ref.record_index = record_index;
+        ref.payload_bytes = raw_bytes;
+        ref.crc32 = 0U;  // computed by background writer; see frame_store.hpp
+        return FrameStoreStoreResult{FrameStoreStoreStatus::kStored, std::move(ref)};
+    }
+
+    auto flush_public() -> bool
+    {
+        if (!config.async_writes) {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            if (!stats.enabled || failed || !opened) {
+                publish_locked();
+                return !failed;
+            }
+            file.flush();
+            if (!file) {
+                mark_failed("failed flushing frame store");
+                publish_locked();
+                return false;
+            }
+            publish_locked();
+            return true;
+        }
+        std::unique_lock<std::recursive_mutex> lock(mutex_);
+        if (!stats.enabled) {
+            return !failed && !main_failed_;
+        }
+        idle_cv_.wait(lock, [this] { return queue_.empty() && !working_; });
+        return !failed && !main_failed_;
+    }
+
+    void close_public() noexcept
+    {
+        if (config.async_writes) {
+            {
+                std::unique_lock<std::recursive_mutex> lock(mutex_);
+                if (worker_.joinable()) {
+                    idle_cv_.wait(lock, [this] { return queue_.empty() && !working_; });
+                }
+                closing_ = true;
+                cv_.notify_all();
+            }
+            if (worker_.joinable()) {
+                worker_.join();
+            }
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            if (opened) {
+                file.flush();
+                file.close();
+                opened = false;
+            }
+            publish_locked();
+            return;
+        }
+        if (opened) {
+            file.flush();
+            file.close();
+            opened = false;
+        }
+        publish_locked();
+    }
+
+    void close_all() noexcept
+    {
+        close_public();
     }
 
     auto open_append() -> bool
@@ -321,16 +574,9 @@ struct ExperimentFrameStore::Impl
             return false;
         }
         std::error_code rename_error;
-        std::filesystem::rename(temp_path, config.path, rename_error);
-        if (rename_error) {
-            std::error_code remove_error;
-            std::filesystem::remove(config.path, remove_error);
-            if (!remove_error) {
-                rename_error.clear();
-                std::filesystem::rename(temp_path, config.path, rename_error);
-            }
-        }
-        if (rename_error) {
+        if (!replace_file_safely(temp_path, config.path, rename_error)) {
+            std::error_code ignored;
+            std::filesystem::remove(temp_path, ignored);
             mark_failed("failed to replace frame store file during compaction: " +
                         rename_error.message());
             return false;
@@ -342,12 +588,11 @@ struct ExperimentFrameStore::Impl
         return true;
     }
 
-    auto append_record(Frame const& frame, std::uint64_t raw_bytes, std::uint64_t stored_bytes,
-                       FrameCodec codec, std::uint32_t raw_crc32,
+    auto append_record(Frame const& frame, std::uint64_t record_index, std::uint64_t raw_bytes,
+                       std::uint64_t stored_bytes, FrameCodec codec, std::uint32_t raw_crc32,
                        std::span<const std::uint8_t> stored_payload, std::uint32_t stored_crc32)
         -> FrameStoreStoreResult
     {
-        const std::uint64_t record_index = next_record_index;
         const std::array<std::uint8_t, kRecordHeaderSize> header =
             make_record_header(frame, record_index, raw_crc32, codec, stored_crc32, stored_bytes);
         file.write(reinterpret_cast<char const*>(header.data()),
@@ -364,7 +609,6 @@ struct ExperimentFrameStore::Impl
         const bool independent = codec != FrameCodec::kFrsqInter;
         active.push_back(ActiveRecord{record_index, current_bytes, total_bytes, independent});
         current_bytes += total_bytes;
-        ++next_record_index;
         stats.frames_stored++;
         if (codec != FrameCodec::kRaw) {
             stats.frames_compressed++;
@@ -394,7 +638,7 @@ struct ExperimentFrameStore::Impl
         return FrameStoreStoreResult{FrameStoreStoreStatus::kStored, std::move(ref)};
     }
 
-    auto store(Frame const& frame) -> FrameStoreStoreResult
+    auto store_live(Frame const& frame, std::uint64_t record_index) -> FrameStoreStoreResult
     {
         stats.healthy = !failed;
         stats.error = error;
@@ -559,8 +803,8 @@ struct ExperimentFrameStore::Impl
         stored_bytes = static_cast<std::uint64_t>(payload.size());
         const std::uint32_t stored_crc32 =
             codec == FrameCodec::kRaw ? raw_crc32 : frame_store_crc32(payload);
-        return append_record(frame, payload_bytes, stored_bytes, codec, raw_crc32, payload,
-                             stored_crc32);
+        return append_record(frame, record_index, payload_bytes, stored_bytes, codec, raw_crc32,
+                             payload, stored_crc32);
     }
 };
 
@@ -578,12 +822,13 @@ auto ExperimentFrameStore::config() const noexcept -> FrameStoreConfig const&
 
 auto ExperimentFrameStore::enabled() const noexcept -> bool
 {
-    return impl_->stats.enabled;
+    return !impl_->config.path.empty();
 }
 
 auto ExperimentFrameStore::healthy() const noexcept -> bool
 {
-    return !impl_->failed;
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex_);
+    return !impl_->failed && !impl_->main_failed_;
 }
 
 auto ExperimentFrameStore::file_name() const -> std::string
@@ -593,38 +838,23 @@ auto ExperimentFrameStore::file_name() const -> std::string
 
 auto ExperimentFrameStore::store(Frame const& frame) -> FrameStoreStoreResult
 {
-    return impl_->store(frame);
+    return impl_->store_public(frame);
 }
 
 auto ExperimentFrameStore::flush() -> bool
 {
-    if (!impl_->stats.enabled || impl_->failed || !impl_->opened) {
-        return !impl_->failed;
-    }
-    impl_->file.flush();
-    if (!impl_->file) {
-        impl_->mark_failed("failed flushing frame store");
-        return false;
-    }
-    return true;
+    return impl_->flush_public();
 }
 
 void ExperimentFrameStore::close() noexcept
 {
-    if (impl_->opened) {
-        impl_->file.flush();
-        impl_->file.close();
-        impl_->opened = false;
-    }
+    impl_->close_public();
 }
 
-auto ExperimentFrameStore::stats() const noexcept -> FrameStoreStats const&
+auto ExperimentFrameStore::stats() const noexcept -> FrameStoreStats
 {
-    impl_->stats.healthy = !impl_->failed;
-    impl_->stats.error = impl_->error;
-    impl_->stats.current_bytes = impl_->current_bytes;
-    impl_->stats.active_records = impl_->active.size();
-    return impl_->stats;
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex_);
+    return impl_->published_stats_;
 }
 
 struct FrameStoreReader::Impl

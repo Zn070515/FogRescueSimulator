@@ -750,6 +750,44 @@ void test_world_mission_integration(SceneDefinition const& scene)
     FOGRE_CHECK(controller.telemetry().mission_events_recorded == 0);
 }
 
+void test_generation_manifests(SceneDefinition const& scene)
+{
+    WorkbenchConfig config = base_config(scene);
+    ScriptedAlgorithm algorithm;
+    WorkbenchController controller(std::move(config), algorithm);
+    {
+        const auto loaded = load_experiment_log_from_json(controller.export_json());
+        FOGRE_CHECK(loaded.generation_manifests.size() == 1U);
+        const auto it = loaded.generation_manifests.find(1U);
+        FOGRE_CHECK(it != loaded.generation_manifests.end());
+        if (it != loaded.generation_manifests.end()) {
+            FOGRE_CHECK(Json::parse(it->second).at("algorithm_id") == "scripted_algorithm");
+        }
+    }
+    controller.reset(0);
+    fogrescue::core::WorkbenchMetadata metadata = controller.metadata();
+    metadata.algorithm_id = "second_algorithm";
+    metadata.model_id = "test-model";
+    controller.update_metadata(std::move(metadata));
+    const auto loaded = load_experiment_log_from_json(controller.export_json());
+    FOGRE_CHECK(loaded.generation_manifests.size() == 2U);
+    const auto first = loaded.generation_manifests.find(1U);
+    const auto second = loaded.generation_manifests.find(2U);
+    FOGRE_CHECK(first != loaded.generation_manifests.end());
+    FOGRE_CHECK(second != loaded.generation_manifests.end());
+    if (first != loaded.generation_manifests.end()) {
+        FOGRE_CHECK(Json::parse(first->second).at("algorithm_id") == "scripted_algorithm");
+    }
+    if (second != loaded.generation_manifests.end()) {
+        const Json second_meta = Json::parse(second->second);
+        FOGRE_CHECK(second_meta.at("algorithm_id") == "second_algorithm");
+        FOGRE_CHECK(second_meta.at("model_id") == "test-model");
+    }
+    const Json latest = Json::parse(loaded.metadata_json);
+    FOGRE_CHECK(latest.at("algorithm_id") == "second_algorithm");
+    FOGRE_CHECK(latest.at("model_id") == "test-model");
+}
+
 }  // namespace
 
 int main()
@@ -761,5 +799,6 @@ int main()
     test_bounded_runtime_history(scene);
     test_observation_byte_budget(scene);
     test_world_mission_integration(scene);
+    test_generation_manifests(scene);
     return fogrescue::test::summary("test_workbench");
 }

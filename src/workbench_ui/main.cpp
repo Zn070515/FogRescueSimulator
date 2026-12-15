@@ -161,6 +161,11 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     bool collisions_enabled = false;
     std::filesystem::path mission_path;
     double target_service_ms = 0.0;
+    double target_observation_service_ms = 0.0;
+    double target_decision_service_ms = 0.0;
+    double target_control_service_ms = 0.0;
+    double target_emergency_service_ms = 0.0;
+    std::string target_late_policy = "apply";
     bool target_realtime = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
     std::vector<fogrescue::core::EntityPathSpec> entity_paths;
@@ -377,7 +382,9 @@ CliOptions parse_args(int argc, char** argv)
             "[--vehicle-model=stub|kinematic_test] [--wheelbase-m=F] "
             "[--max-front-wheel-rad=F] [--max-speed-mps=F] [--servo-to-wheel-rad=F] "
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
-            "[--target-realtime] "
+            "[--target-observation-service-ms=<ms>] [--target-decision-service-ms=<ms>] "
+            "[--target-control-service-ms=<ms>] [--target-emergency-service-ms=<ms>] "
+            "[--target-late-policy=apply|drop] [--target-realtime] "
             "[--entity-velocity=<id>=<vx>,<vy>] "
             "[--entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>[,...]] "
             "[--entity-behaviors=<json>]");
@@ -664,6 +671,36 @@ CliOptions parse_args(int argc, char** argv)
             if (options.target_service_ms < 0.0) {
                 throw std::invalid_argument("--target-service-ms must be non-negative");
             }
+        } else if (arg.rfind("--target-observation-service-ms=", 0) == 0) {
+            options.target_observation_service_ms =
+                parse_double(arg.substr(32U), "target observation service time");
+            if (options.target_observation_service_ms < 0.0) {
+                throw std::invalid_argument("--target-observation-service-ms must be non-negative");
+            }
+        } else if (arg.rfind("--target-decision-service-ms=", 0) == 0) {
+            options.target_decision_service_ms =
+                parse_double(arg.substr(29U), "target decision service time");
+            if (options.target_decision_service_ms < 0.0) {
+                throw std::invalid_argument("--target-decision-service-ms must be non-negative");
+            }
+        } else if (arg.rfind("--target-control-service-ms=", 0) == 0) {
+            options.target_control_service_ms =
+                parse_double(arg.substr(28U), "target control service time");
+            if (options.target_control_service_ms < 0.0) {
+                throw std::invalid_argument("--target-control-service-ms must be non-negative");
+            }
+        } else if (arg.rfind("--target-emergency-service-ms=", 0) == 0) {
+            options.target_emergency_service_ms =
+                parse_double(arg.substr(30U), "target emergency service time");
+            if (options.target_emergency_service_ms < 0.0) {
+                throw std::invalid_argument("--target-emergency-service-ms must be non-negative");
+            }
+        } else if (arg.rfind("--target-late-policy=", 0) == 0) {
+            const std::string value = arg.substr(21U);
+            if (value != "apply" && value != "drop") {
+                throw std::invalid_argument("--target-late-policy must be apply or drop");
+            }
+            options.target_late_policy = value;
         } else if (arg.rfind("--range-fog=", 0) == 0) {
             options.range_fog_extinction = parse_double(arg.substr(12U), "range fog extinction");
             if (options.range_fog_extinction < 0.0) {
@@ -754,6 +791,11 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.target_realtime && options.target_service_ms <= 0.0) {
         throw std::invalid_argument("--target-realtime requires --target-service-ms>0");
+    }
+    if ((options.target_observation_service_ms > 0.0 || options.target_decision_service_ms > 0.0 ||
+         options.target_control_service_ms > 0.0 || options.target_emergency_service_ms > 0.0) &&
+        options.target_service_ms <= 0.0) {
+        throw std::invalid_argument("--target-*-service-ms requires --target-service-ms>0");
     }
     if (options.range_fog_extinction > 0.0 && !options.sensors_enabled) {
         throw std::invalid_argument("--range-fog requires --sensors=on");
@@ -3352,6 +3394,17 @@ auto build_session_config(CliOptions const& options,
             throw std::invalid_argument("--target-service-ms too small");
         }
         target_timing.realtime = options.target_realtime;
+        target_timing.observation_service_time_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.target_observation_service_ms * 1.0e6));
+        target_timing.decision_service_time_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.target_decision_service_ms * 1.0e6));
+        target_timing.control_service_time_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.target_control_service_ms * 1.0e6));
+        target_timing.emergency_service_time_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.target_emergency_service_ms * 1.0e6));
+        target_timing.late_result_policy = options.target_late_policy == "drop"
+                                               ? fogrescue::core::TargetLateResultPolicy::kDrop
+                                               : fogrescue::core::TargetLateResultPolicy::kApply;
         config.target_timing = target_timing;
     }
     if (options.collisions_enabled) {

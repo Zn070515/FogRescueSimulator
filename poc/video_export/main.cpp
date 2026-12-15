@@ -3,6 +3,7 @@
 //        [--fps=<F>] [--stride=<N>] [--ffmpeg=<path>] [--no-mp4]
 //        [--html-max-frames=<N>] [--title=<text>] [--crf=<0..51>]
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "fogrescue/core/experiment_log.hpp"
+#include "fogrescue/core/file_replace.hpp"
 #include "fogrescue/core/frame_store.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "h264_pipe.hpp"
@@ -45,14 +48,17 @@ struct Options
     bool no_mp4 = false;
     std::filesystem::path ffmpeg;
     std::string title;
+    std::optional<std::uint64_t> generation;
+    std::size_t ffmpeg_timeout_ms = 30'000U;
 };
 
 void print_usage()
 {
     std::fprintf(stderr,
                  "usage: fogrescue_video_export <experiment.json|frames.bin> --out-dir=<dir>\n"
-                 "       [--fps=<F>] [--stride=<N>] [--ffmpeg=<path>] [--no-mp4]\n"
-                 "       [--html-max-frames=<N>] [--title=<text>] [--crf=<0..51>]\n");
+                 "       [--generation=<N>] [--fps=<F>] [--stride=<N>] [--ffmpeg=<path>]\n"
+                 "       [--ffmpeg-timeout-ms=<N>] [--no-mp4] [--html-max-frames=<N>]\n"
+                 "       [--title=<text>] [--crf=<0..51>]\n");
 }
 
 auto parse_positive_size(std::string const& value, char const* name) -> std::size_t
@@ -99,10 +105,15 @@ auto parse_options(int argc, char** argv) -> Options
             }
         } else if (arg.rfind("--stride=", 0) == 0) {
             options.stride = parse_positive_size(arg.substr(9U), "--stride");
+        } else if (arg.rfind("--generation=", 0) == 0) {
+            options.generation =
+                static_cast<std::uint64_t>(parse_positive_size(arg.substr(13U), "--generation"));
         } else if (arg.rfind("--html-max-frames=", 0) == 0) {
             options.html_max_frames = parse_positive_size(arg.substr(18U), "--html-max-frames");
         } else if (arg.rfind("--ffmpeg=", 0) == 0) {
             options.ffmpeg = arg.substr(9U);
+        } else if (arg.rfind("--ffmpeg-timeout-ms=", 0) == 0) {
+            options.ffmpeg_timeout_ms = parse_positive_size(arg.substr(20U), "--ffmpeg-timeout-ms");
         } else if (arg.rfind("--title=", 0) == 0) {
             options.title = arg.substr(8U);
         } else if (arg.rfind("--crf=", 0) == 0) {
@@ -144,9 +155,33 @@ struct ResolvedInput
 {
     std::filesystem::path sidecar_path;
     std::string title;
+    bool from_experiment_log = false;
+    std::optional<std::uint64_t> generation;
+    struct ReferencedRecord
+    {
+        std::uint64_t record_index = 0;
+        std::optional<std::uint64_t> frame_id;
+    };
+    std::vector<ReferencedRecord> referenced_records;
 };
 
-auto resolve_input(std::filesystem::path const& input) -> ResolvedInput
+auto json_u64_or(Json const& object, char const* key, std::uint64_t fallback) -> std::uint64_t
+{
+    if (!object.is_object()) {
+        return fallback;
+    }
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer() || it->is_number_float()) {
+        return fallback;
+    }
+    if (it->is_number_unsigned()) {
+        return it->get<std::uint64_t>();
+    }
+    const auto value = it->get<std::int64_t>();
+    return value >= 0 ? static_cast<std::uint64_t>(value) : fallback;
+}
+
+auto resolve_input(std::filesystem::path const& input, Options const& options) -> ResolvedInput
 {
     std::ifstream probe(input, std::ios::binary);
     if (!probe.is_open()) {
@@ -158,59 +193,79 @@ auto resolve_input(std::filesystem::path const& input) -> ResolvedInput
         ResolvedInput resolved;
         resolved.sidecar_path = input;
         resolved.title = input.stem().string();
+        resolved.from_experiment_log = false;
+        resolved.generation = options.generation;
         return resolved;
     }
     probe.close();
-    std::ifstream json_in(input, std::ios::binary);
-    Json manifest;
+
+    fogrescue::core::ExperimentLog log;
     try {
-        json_in >> manifest;
+        log = fogrescue::core::load_experiment_log_from_file(input);
     } catch (std::exception const& error) {
         throw std::runtime_error("input is neither FGFS sidecar nor valid experiment JSON: " +
                                  std::string(error.what()));
     }
-    if (!manifest.is_object()) {
-        throw std::runtime_error("experiment JSON root must be an object");
-    }
-    std::string file;
-    if (manifest.contains("metadata") && manifest.at("metadata").is_object()) {
-        const Json& metadata = manifest.at("metadata");
-        if (metadata.contains("recording") && metadata.at("recording").is_object() &&
-            metadata.at("recording").contains("frame_store") &&
-            metadata.at("recording").at("frame_store").is_object()) {
-            const Json& fs = metadata.at("recording").at("frame_store");
-            if (fs.value("enabled", false) && fs.contains("file") && fs.at("file").is_string()) {
-                file = fs.at("file").get<std::string>();
-            }
+    std::vector<std::uint64_t> generations;
+    for (auto const& event : log.events) {
+        if (std::find(generations.begin(), generations.end(), event.session_generation) ==
+            generations.end()) {
+            generations.push_back(event.session_generation);
         }
     }
-    if (file.empty() && manifest.contains("events") && manifest.at("events").is_array()) {
-        for (const auto& event : manifest.at("events")) {
-            if (!event.is_object() || event.value("kind", "") != "observation") {
+    if (generations.empty()) {
+        throw std::runtime_error("experiment log contains no events");
+    }
+    std::sort(generations.begin(), generations.end());
+    const std::uint64_t target_generation =
+        options.generation.has_value() ? *options.generation : generations.back();
+    if (std::find(generations.begin(), generations.end(), target_generation) == generations.end()) {
+        throw std::runtime_error("requested generation " + std::to_string(target_generation) +
+                                 " is not present in the experiment log");
+    }
+    std::string manifest_text = log.metadata_json;
+    if (const auto it = log.generation_manifests.find(target_generation);
+        it != log.generation_manifests.end()) {
+        manifest_text = it->second;
+    }
+    Json metadata;
+    try {
+        metadata = Json::parse(manifest_text);
+    } catch (std::exception const& error) {
+        throw std::runtime_error("experiment manifest is invalid JSON: " +
+                                 std::string(error.what()));
+    }
+    std::string file;
+    if (metadata.is_object() && metadata.contains("recording") &&
+        metadata.at("recording").is_object() && metadata.at("recording").contains("frame_store") &&
+        metadata.at("recording").at("frame_store").is_object()) {
+        const Json& fs = metadata.at("recording").at("frame_store");
+        if (fs.value("enabled", false) && fs.contains("file") && fs.at("file").is_string()) {
+            file = fs.at("file").get<std::string>();
+        }
+    }
+    auto maybe_payload = [](fogrescue::core::ExperimentEvent const& event) -> Json {
+        try {
+            Json payload = Json::parse(event.payload_json);
+            return payload.is_object() ? payload : Json::object();
+        } catch (std::exception const&) {
+            return Json::object();
+        }
+    };
+    if (file.empty()) {
+        for (const auto& event : log.events) {
+            if (event.kind != "observation") {
                 continue;
             }
-            Json payload = Json::object();
-            if (event.contains("payload")) {
-                if (event.at("payload").is_object()) {
-                    payload = event.at("payload");
-                } else if (event.at("payload").is_string()) {
-                    try {
-                        payload = Json::parse(event.at("payload").get<std::string>());
-                    } catch (std::exception const&) {
-                        continue;
-                    }
-                }
+            const Json payload = maybe_payload(event);
+            if (!payload.contains("frame_store") || !payload.at("frame_store").is_object()) {
+                continue;
             }
-            if (payload.is_object() && payload.contains("frame_store") &&
-                payload.at("frame_store").is_object()) {
-                const Json& ref = payload.at("frame_store");
-                if (ref.contains("file") && ref.at("file").is_string()) {
-                    const std::string candidate = ref.at("file").get<std::string>();
-                    if (!candidate.empty()) {
-                        file = candidate;
-                        break;
-                    }
-                }
+            const Json& ref = payload.at("frame_store");
+            if (ref.contains("file") && ref.at("file").is_string() &&
+                !ref.at("file").get<std::string>().empty()) {
+                file = ref.at("file").get<std::string>();
+                break;
             }
         }
     }
@@ -223,12 +278,12 @@ auto resolve_input(std::filesystem::path const& input) -> ResolvedInput
     }
     ResolvedInput resolved;
     resolved.sidecar_path = input.parent_path() / file;
+    resolved.from_experiment_log = true;
+    resolved.generation = target_generation;
     if (!std::filesystem::is_regular_file(resolved.sidecar_path)) {
-        throw std::runtime_error("frame sidecar sidecar not found: " +
-                                 resolved.sidecar_path.string());
+        throw std::runtime_error("frame sidecar not found: " + resolved.sidecar_path.string());
     }
-    if (manifest.contains("metadata") && manifest.at("metadata").is_object()) {
-        const Json& metadata = manifest.at("metadata");
+    if (metadata.is_object()) {
         if (metadata.contains("scenario_id") && metadata.at("scenario_id").is_string() &&
             !metadata.at("scenario_id").get<std::string>().empty()) {
             resolved.title = metadata.at("scenario_id").get<std::string>();
@@ -239,6 +294,41 @@ auto resolve_input(std::filesystem::path const& input) -> ResolvedInput
     }
     if (resolved.title.empty()) {
         resolved.title = input.stem().string();
+    }
+    // Experiment-log export uses the log's exact recorded frame references for
+    // the selected generation (FRS-48), in chronological event order.
+    std::vector<fogrescue::core::ExperimentEvent const*> selected_events;
+    for (const auto& event : log.events) {
+        if (event.session_generation == target_generation && event.kind == "observation") {
+            selected_events.push_back(&event);
+        }
+    }
+    std::stable_sort(selected_events.begin(), selected_events.end(),
+                     [](auto const* left, auto const* right) {
+                         if (left->sim_time_ns != right->sim_time_ns) {
+                             return left->sim_time_ns < right->sim_time_ns;
+                         }
+                         return left->sequence < right->sequence;
+                     });
+    for (auto const* event : selected_events) {
+        const Json payload = maybe_payload(*event);
+        if (!payload.contains("frame_store") || !payload.at("frame_store").is_object()) {
+            continue;
+        }
+        const Json& ref = payload.at("frame_store");
+        const std::uint64_t record_index = json_u64_or(ref, "record_index", UINT64_MAX);
+        if (record_index == UINT64_MAX) {
+            throw std::runtime_error("observation frame_store.record_index is invalid in log");
+        }
+        ResolvedInput::ReferencedRecord entry;
+        entry.record_index = record_index;
+        if (payload.contains("frame_id") && payload.at("frame_id").is_number_integer()) {
+            entry.frame_id = json_u64_or(payload, "frame_id", 0);
+        }
+        resolved.referenced_records.push_back(entry);
+    }
+    if (resolved.referenced_records.empty()) {
+        throw std::runtime_error("selected generation has no recorded frame_store references");
     }
     return resolved;
 }
@@ -480,23 +570,95 @@ void write_file_bytes(std::filesystem::path const& path, std::span<const std::ui
     }
 }
 
+struct TempPathGuard
+{
+    std::filesystem::path path;
+    bool committed = false;
+
+    ~TempPathGuard()
+    {
+        if (!committed && !path.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+    }
+};
+
+auto temp_output_path(std::filesystem::path const& final_path) -> std::filesystem::path
+{
+    std::filesystem::path temp = final_path;
+    temp += ".tmp";
+    return temp;
+}
+
+void finalize_temp_file(std::filesystem::path const& temp_path,
+                        std::filesystem::path const& final_path, char const* what)
+{
+    std::error_code error;
+    if (!fogrescue::core::replace_file_safely(temp_path, final_path, error)) {
+        throw std::runtime_error(std::string("failed to finalize ") + what + ": " +
+                                 error.message());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     try {
         Options const options = parse_options(argc, argv);
-        const ResolvedInput input = resolve_input(options.input);
+        const ResolvedInput input = resolve_input(options.input, options);
         FrameStoreReader reader(input.sidecar_path);
         const auto& records = reader.records();
         if (records.empty()) {
             throw std::runtime_error("frame sidecar contains no records");
         }
         std::vector<FrameStoreRecordInfo const*> selected;
-        for (std::size_t i = 0; i < records.size(); i += options.stride) {
-            selected.push_back(&records[i]);
+        if (input.from_experiment_log) {
+            selected.reserve(input.referenced_records.size());
+            for (const auto& ref : input.referenced_records) {
+                const FrameStoreRecordInfo* info = reader.find_record(ref.record_index);
+                if (info == nullptr) {
+                    throw std::runtime_error(
+                        "frame store record " + std::to_string(ref.record_index) +
+                        " referenced by the selected experiment generation is missing "
+                        "(evicted or unavailable)");
+                }
+                if (input.generation.has_value() && info->session_generation != *input.generation) {
+                    throw std::runtime_error("frame store record " +
+                                             std::to_string(ref.record_index) +
+                                             " generation mismatch: record belongs to generation " +
+                                             std::to_string(info->session_generation) +
+                                             ", expected " + std::to_string(*input.generation));
+                }
+                if (ref.frame_id.has_value() && info->frame_id != *ref.frame_id) {
+                    throw std::runtime_error("frame store record " +
+                                             std::to_string(ref.record_index) +
+                                             " frame_id mismatch with experiment log reference");
+                }
+                selected.push_back(info);
+            }
+        } else {
+            for (const auto& record : records) {
+                if (input.generation.has_value() &&
+                    record.session_generation != *input.generation) {
+                    continue;
+                }
+                selected.push_back(&record);
+            }
+        }
+        if (options.stride > 1U && !selected.empty()) {
+            std::vector<FrameStoreRecordInfo const*> strided;
+            for (std::size_t i = 0; i < selected.size(); i += options.stride) {
+                strided.push_back(selected[i]);
+            }
+            selected = std::move(strided);
         }
         if (selected.empty()) {
+            if (input.generation.has_value()) {
+                throw std::runtime_error("no frames selected for generation " +
+                                         std::to_string(*input.generation));
+            }
             throw std::runtime_error("no frames selected for export");
         }
         if (!all_equal_dimensions(selected)) {
@@ -520,14 +682,28 @@ int main(int argc, char** argv)
         const auto mp4_path = options.out_dir / "video.mp4";
         const auto poster_path = options.out_dir / "poster.png";
         const auto summary_path = options.out_dir / "video_export.json";
-        const auto temp_mp4_path = options.out_dir / "video.mp4.tmp";
+        const auto temp_mp4_path = temp_output_path(mp4_path);
+        const auto temp_html_path = temp_output_path(html_path);
+        const auto temp_poster_path = temp_output_path(poster_path);
+        const auto temp_summary_path = temp_output_path(summary_path);
         std::error_code ignored;
         std::filesystem::remove(temp_mp4_path, ignored);
+        TempPathGuard mp4_guard{temp_mp4_path};
+        TempPathGuard html_guard{temp_html_path};
+        TempPathGuard poster_guard{temp_poster_path};
+        TempPathGuard summary_guard{temp_summary_path};
 
         const std::string title = options.title.empty() ? input.title : options.title;
         const std::string escaped_title = html_escape(title);
         const bool sampled_html = html_positions.size() < selected.size();
         const std::string fps_text = format_fps(fps);
+        const double timeline_duration_ms =
+            selected.size() > 1U &&
+                    selected.back()->capture_time_ns > selected.front()->capture_time_ns
+                ? static_cast<double>(selected.back()->capture_time_ns -
+                                      selected.front()->capture_time_ns) /
+                      1.0e6
+                : 0.0;
 
         // Resolve ffmpeg before opening pipes.
         std::vector<std::string> warnings;
@@ -551,20 +727,19 @@ int main(int argc, char** argv)
         }
         std::optional<fogrescue::video_export::H264Pipe> pipe;
         bool mp4_write_ok = false;
-        bool mp4_started = false;
         if (mp4_enabled) {
-            pipe.emplace(fogrescue::video_export::H264Pipe::start(ffmpeg, mp4_width, mp4_height,
-                                                                  fps, options.crf, temp_mp4_path));
-            mp4_started = true;
+            pipe.emplace(fogrescue::video_export::H264Pipe::start(
+                ffmpeg, mp4_width, mp4_height, fps, options.crf, temp_mp4_path,
+                std::chrono::milliseconds(options.ffmpeg_timeout_ms)));
             mp4_write_ok = true;
         }
 
-        std::ofstream html(html_path, std::ios::binary | std::ios::trunc);
+        std::ofstream html(temp_html_path, std::ios::binary | std::ios::trunc);
         if (!html.is_open()) {
             if (pipe.has_value()) {
                 (void)pipe->finish();
             }
-            throw std::runtime_error("failed to open output HTML: " + html_path.string());
+            throw std::runtime_error("failed to open output HTML: " + temp_html_path.string());
         }
         html
             << "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
@@ -589,8 +764,14 @@ int main(int argc, char** argv)
                "</style>\n</head>\n<body>\n<main>\n<h1>"
             << escaped_title << "</h1>\n<div id=\"meta\">FogRescueSimulator 实验回放 · " << width
             << "×" << height << " · " << fps_text << " fps · " << selected.size() << " 帧";
+        if (input.from_experiment_log && input.generation.has_value()) {
+            html << " · generation " << *input.generation;
+        } else if (input.generation.has_value()) {
+            html << " · generation " << *input.generation;
+        }
+        html << " · 原时间轴 " << format_number(timeline_duration_ms / 1000.0) << " s";
         if (sampled_html) {
-            html << " · HTML 预览抽样 " << html_positions.size() << " 帧";
+            html << " · HTML 预览抽样 " << html_positions.size() << " 帧（按原始时间间隔播放）";
         }
         if (mp4_enabled) {
             html << " · <a href=\"video.mp4\">下载/打开 video.mp4</a>";
@@ -600,6 +781,12 @@ int main(int argc, char** argv)
                 "<button id=\"play\" type=\"button\">▶ 播放</button>\n"
                 "<button id=\"prev\" type=\"button\">◀ 上一帧</button>\n"
                 "<button id=\"next\" type=\"button\">下一帧 ▶</button>\n"
+                "<label>速度 <select id=\"speed\">"
+                "<option value=\"0.25\">0.25×</option>"
+                "<option value=\"0.5\">0.5×</option>"
+                "<option value=\"1\" selected>1×</option>"
+                "<option value=\"2\">2×</option>"
+                "</select></label>\n"
                 "<input id=\"seek\" type=\"range\" min=\"0\" max=\""
              << (html_positions.size() > 0U ? html_positions.size() - 1U : 0U)
              << "\" value=\"0\" step=\"1\">\n"
@@ -623,7 +810,7 @@ int main(int argc, char** argv)
                 const std::vector<std::uint8_t> png =
                     fogrescue::video_export::encode_rgb8_png(width, height, rgb);
                 if (!poster_written) {
-                    write_file_bytes(poster_path, png);
+                    write_file_bytes(temp_poster_path, png);
                     poster_written = true;
                 }
                 if (!first_html_frame) {
@@ -632,8 +819,9 @@ int main(int argc, char** argv)
                 first_html_frame = false;
                 html << "\"data:image/png;base64," << fogrescue::video_export::base64_encode(png)
                      << "\"";
-                html_times_ms.push_back(
-                    static_cast<double>(record.capture_time_ns - first_capture_ns) / 1.0e6);
+                const double offset_ms =
+                    static_cast<double>(record.capture_time_ns - first_capture_ns) / 1.0e6;
+                html_times_ms.push_back(std::max(0.0, offset_ms));
                 ++html_cursor;
             }
         }
@@ -651,27 +839,47 @@ int main(int argc, char** argv)
                 "\nconst statusEl=document.getElementById('status');"
                 "\nconst playEl=document.getElementById('play');"
                 "\nconst loopEl=document.getElementById('loop');"
-                "\nlet idx=0,playing=false,lastTs=0,accum=0;"
+                "\nconst speedEl=document.getElementById('speed');"
+                "\nconst startMs=times.length?times[0]:0;"
+                "\nconst endMs=times.length?times[times.length-1]:0;"
+                "\nlet idx=0,playing=false,lastTs=0,playheadMs=startMs,speed=1;"
+                "\nfunction frameAt(ms){"
+                "let lo=0,hi=times.length-1;"
+                "while(lo<hi){const mid=Math.ceil((lo+hi)/2);"
+                "if(times[mid]<=ms){lo=mid;}else{hi=mid-1;}}"
+                "return lo;}"
                 "\nfunction render(){"
                 "frameEl.src=frames[idx];"
                 "seekEl.value=String(idx);"
                 "statusEl.textContent=(idx+1)+' / '+frames.length+'  ·  "
-                "t='+times[idx].toFixed(1)+' ms';}"
+                "t='+times[idx].toFixed(1)+' ms / '+endMs.toFixed(1)+' ms'"
+                "+((endMs>startMs)?'  ·  '+speed+'×':'');}"
                 "\nfunction "
-                "setIdx(next){idx=((next%frames.length)+frames.length)%frames.length;render();}"
+                "setIdx(next){idx=((next%frames.length)+frames.length)%frames.length;"
+                "playheadMs=times[idx];render();}"
                 "\nfunction "
-                "toggle(){playing=!playing;lastTs=0;accum=0;playEl.textContent=playing?'⏸ 暂停':'▶ "
-                "播放';"
+                "toggle(){playing=!playing;lastTs=0;"
+                "if(playing&&endMs>startMs&&playheadMs>=endMs){playheadMs=startMs;idx=0;render();}"
+                "playEl.textContent=playing?'⏸ 暂停':'▶ 播放';"
                 "if(playing){requestAnimationFrame(tick);}}"
                 "\nfunction tick(ts){"
                 "if(!playing){return;}"
                 "if(!lastTs){lastTs=ts;}"
-                "accum+=ts-lastTs;lastTs=ts;"
-                "const interval=1000/fps;"
-                "while(accum>=interval){accum-=interval;"
-                "if(idx+1>=frames.length){if(loopEl.checked){setIdx(0);}else{setIdx(idx);playing="
-                "false;playEl.textContent='▶ 播放';break;}}else{setIdx(idx+1);}}"
+                "const dt=Math.max(0,ts-lastTs);lastTs=ts;"
+                "if(endMs<=startMs){playing=false;playEl.textContent='▶ 播放';return;}"
+                "playheadMs+=dt*speed;"
+                "if(playheadMs>=endMs){"
+                "if(loopEl.checked){"
+                "const span=Math.max(1,endMs-startMs);"
+                "playheadMs=startMs+((playheadMs-startMs)%span);"
+                "}else{"
+                "playheadMs=endMs;idx=frames.length-1;render();"
+                "playing=false;playEl.textContent='▶ 播放';return;}}"
+                "const nextIdx=frameAt(playheadMs);"
+                "if(nextIdx!==idx){idx=nextIdx;render();}"
                 "if(playing){requestAnimationFrame(tick);}}"
+                "\nspeedEl.addEventListener('change',()=>{speed=Number(speedEl.value)||1;render();}"
+                ");"
                 "\nplayEl.addEventListener('click',toggle);"
                 "\ndocument.getElementById('prev').addEventListener('click',()=>{if(playing)toggle("
                 ");setIdx(idx-1);});"
@@ -691,39 +899,43 @@ int main(int argc, char** argv)
             if (pipe.has_value()) {
                 (void)pipe->finish();
             }
-            throw std::runtime_error("failed to write output HTML: " + html_path.string());
+            throw std::runtime_error("failed to write output HTML: " + temp_html_path.string());
         }
 
         bool mp4_written = false;
         std::string mp4_error;
         if (pipe.has_value()) {
-            const int status = pipe->finish();
+            const int status = pipe->finish(std::chrono::milliseconds(options.ffmpeg_timeout_ms));
             pipe.reset();
             const bool exit_ok = status == 0;
             if (!mp4_write_ok || !exit_ok) {
                 mp4_error =
                     "ffmpeg failed while encoding MP4 (exit=" + std::to_string(status) + ")";
             } else {
-                std::error_code rename_error;
-                std::filesystem::rename(temp_mp4_path, mp4_path, rename_error);
-                if (rename_error) {
-                    mp4_error = "failed to finalize video.mp4: " + rename_error.message();
+                std::error_code size_error;
+                const auto size = std::filesystem::file_size(temp_mp4_path, size_error);
+                if (size_error || size == 0U) {
+                    mp4_error = "ffmpeg produced an empty video.mp4";
                 } else {
-                    std::error_code size_error;
-                    const auto size = std::filesystem::file_size(mp4_path, size_error);
-                    if (size_error || size == 0U) {
-                        mp4_error = "ffmpeg produced an empty video.mp4";
+                    std::error_code rename_error;
+                    if (!fogrescue::core::replace_file_safely(temp_mp4_path, mp4_path,
+                                                              rename_error)) {
+                        mp4_error = "failed to finalize video.mp4: " + rename_error.message();
                     } else {
                         mp4_written = true;
+                        mp4_guard.committed = true;
                     }
                 }
             }
             if (!mp4_written) {
                 std::filesystem::remove(temp_mp4_path, ignored);
-                if (mp4_started) {
-                    std::filesystem::remove(mp4_path, ignored);
-                }
             }
+        }
+        finalize_temp_file(temp_html_path, html_path, "preview.html");
+        html_guard.committed = true;
+        if (poster_written) {
+            finalize_temp_file(temp_poster_path, poster_path, "poster.png");
+            poster_guard.committed = true;
         }
 
         std::uint64_t html_bytes = 0U;
@@ -742,12 +954,15 @@ int main(int argc, char** argv)
             {"schema_version", 1},
             {"source_file", options.input.filename().string()},
             {"sidecar_file", input.sidecar_path.filename().string()},
+            {"selection_source", input.from_experiment_log ? "experiment_log" : "sidecar"},
+            {"generation", input.generation.has_value() ? Json(*input.generation) : Json(nullptr)},
             {"title", title},
             {"frame_count", selected.size()},
             {"stride", options.stride},
             {"width", width},
             {"height", height},
             {"fps", fps},
+            {"timeline_duration_ms", timeline_duration_ms},
             {"html_file", "preview.html"},
             {"html_frames", html_positions.size()},
             {"html_bytes", html_bytes},
@@ -765,12 +980,18 @@ int main(int argc, char** argv)
         }
         {
             const std::string summary_text = summary.dump(2) + "\n";
-            std::ofstream out(summary_path, std::ios::binary | std::ios::trunc);
+            std::ofstream out(temp_summary_path, std::ios::binary | std::ios::trunc);
             out.write(summary_text.data(), static_cast<std::streamsize>(summary_text.size()));
             if (!out) {
                 throw std::runtime_error("failed to write video_export.json");
             }
+            out.close();
+            if (!out) {
+                throw std::runtime_error("failed to write video_export.json");
+            }
         }
+        finalize_temp_file(temp_summary_path, summary_path, "video_export.json");
+        summary_guard.committed = true;
 
         std::printf("exported frames=%zu fps=%s size=%dx%d\n", selected.size(), fps_text.c_str(),
                     width, height);

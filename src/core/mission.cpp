@@ -353,8 +353,8 @@ void MissionEngine::reset(TimeNs start_ns)
 }
 
 auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
-                           std::vector<EntityCollisionEvent> const& collisions)
-    -> std::vector<MissionEvent>
+                           std::vector<EntityCollisionEvent> const& collisions,
+                           bool virtual_pose_valid) -> std::vector<MissionEvent>
 {
     std::vector<MissionEvent> new_events;
     auto emit = [&](CompiledRule& rule) {
@@ -383,6 +383,13 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
                 if (!rule.zone.has_value()) {
                     break;
                 }
+                if (!virtual_pose_valid) {
+                    // Virtual observation unavailable: break zone continuity so
+                    // recovery starts from a fresh evaluation instead of
+                    // inventing enter/exit transitions during the gap.
+                    state.prev_inside = false;
+                    break;
+                }
                 const MissionZoneGeometry& zone = *rule.zone;
                 const bool inside = inside_zone(zone, pose);
                 if (rule.rule.type == MissionRuleType::kEnterZone) {
@@ -397,6 +404,13 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
             }
             case MissionRuleType::kStayInZone: {
                 if (!rule.zone.has_value()) {
+                    break;
+                }
+                if (!virtual_pose_valid) {
+                    // Do not count an unobserved localization gap toward
+                    // continuous zone-stay duration.
+                    state.inside = false;
+                    state.inside_since.reset();
                     break;
                 }
                 const MissionZoneGeometry& zone = *rule.zone;

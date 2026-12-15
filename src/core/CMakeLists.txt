@@ -9,6 +9,7 @@ add_library(fogrescue_core STATIC
     entity_dynamics.cpp
     event_scheduler.cpp
     experiment_log.cpp
+    file_replace.cpp
     fog.cpp
     frame_codec.cpp
     frame_store.cpp

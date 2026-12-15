@@ -173,12 +173,45 @@ auto ExperimentRecorder::config() const noexcept -> ExperimentRecorderConfig con
     return config_;
 }
 
+void ExperimentRecorder::update_metadata(std::string metadata_json, std::uint64_t generation)
+{
+    const Json metadata = parse_json_value(metadata_json, "$.metadata");
+    require_object(metadata, "$.metadata");
+    metadata_json_ = metadata.dump();
+    if (generation != 0U) {
+        generation_manifests_[generation] = metadata_json_;
+    }
+}
+
+void ExperimentRecorder::set_generation_manifest(std::uint64_t generation,
+                                                 std::string metadata_json)
+{
+    if (generation == 0U) {
+        throw ExperimentLogError("generation manifest requires a non-zero generation");
+    }
+    const Json metadata = parse_json_value(metadata_json, "$.metadata");
+    require_object(metadata, "$.metadata");
+    generation_manifests_[generation] = metadata.dump();
+}
+
+auto ExperimentRecorder::generation_manifests() const noexcept
+    -> std::map<std::uint64_t, std::string> const&
+{
+    return generation_manifests_;
+}
+
 auto ExperimentRecorder::export_json(int indent) const -> std::string
 {
     Json root = Json::object();
     root["schema_version"] = 1;
     root["metadata"] = parse_json_value(metadata_json_, "$.metadata");
     root["dropped_events"] = dropped_events_;
+    Json manifests = Json::array();
+    for (auto const& [generation, manifest_json] : generation_manifests_) {
+        manifests.push_back(Json{{"generation", generation},
+                                 {"metadata", parse_json_value(manifest_json, "$.metadata")}});
+    }
+    root["generation_manifests"] = std::move(manifests);
     Json events = Json::array();
     for (auto const& event : events_) {
         Json item = Json::object();
@@ -244,8 +277,9 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
 {
     const std::string root_path = "$";
     const Json root = parse_json_value(json_text, root_path);
-    require_allowed_keys(root, {"schema_version", "metadata", "dropped_events", "events"},
-                         root_path);
+    require_allowed_keys(
+        root, {"schema_version", "metadata", "dropped_events", "events", "generation_manifests"},
+        root_path);
 
     const std::uint64_t schema_version =
         require_uint64(require_field(root, "schema_version", root_path), "$.schema_version");
@@ -266,6 +300,29 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
     log.schema_version = 1;
     log.metadata_json = metadata.dump();
     log.dropped_events = dropped_events;
+    const auto manifests_it = root.find("generation_manifests");
+    if (manifests_it != root.end()) {
+        const std::string manifests_path = "$.generation_manifests";
+        if (!manifests_it->is_array()) {
+            throw error_at(manifests_path, "expected array");
+        }
+        for (std::size_t i = 0; i < manifests_it->size(); ++i) {
+            const std::string path = manifests_path + "[" + std::to_string(i) + "]";
+            const Json& item = require_object((*manifests_it)[i], path);
+            require_allowed_keys(item, {"generation", "metadata"}, path);
+            const std::uint64_t generation =
+                require_uint64(require_field(item, "generation", path), path + ".generation");
+            const Json& manifest =
+                require_object(require_field(item, "metadata", path), path + ".metadata");
+            if (generation == 0U) {
+                throw error_at(path + ".generation", "must be positive");
+            }
+            if (log.generation_manifests.contains(generation)) {
+                throw error_at(path + ".generation", "duplicate generation manifest");
+            }
+            log.generation_manifests.emplace(generation, manifest.dump());
+        }
+    }
     log.events.reserve(events_value.size());
     std::uint64_t previous_sequence = 0U;
     for (std::size_t i = 0; i < events_value.size(); ++i) {
@@ -373,7 +430,12 @@ auto ExperimentReplay::for_generation(std::uint64_t generation) const -> Experim
     ExperimentLog filtered;
     filtered.schema_version = log_.schema_version;
     filtered.metadata_json = log_.metadata_json;
+    if (const auto it = log_.generation_manifests.find(generation);
+        it != log_.generation_manifests.end()) {
+        filtered.metadata_json = it->second;
+    }
     filtered.dropped_events = log_.dropped_events;
+    filtered.generation_manifests = log_.generation_manifests;
     for (auto const& event : log_.events) {
         if (event.session_generation == generation) {
             filtered.events.push_back(event);

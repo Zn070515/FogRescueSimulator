@@ -249,6 +249,16 @@ int main()
         FOGRE_CHECK(runtime.algorithm_timings().empty());
         FOGRE_CHECK(runtime.effective_commands().empty());
         FOGRE_CHECK(runtime.target_timing_dropped_jobs() == 1U);
+        {
+            const auto stats = runtime.algorithm_task_stats(AlgorithmTaskKind::kObservation);
+            FOGRE_CHECK(stats.released == 3U);
+            FOGRE_CHECK(stats.started == 3U);
+            FOGRE_CHECK(stats.computed == 3U);
+            FOGRE_CHECK(stats.delivered == 0U);
+            FOGRE_CHECK(stats.completed == 0U);
+            FOGRE_CHECK(stats.dropped == 0U);
+            FOGRE_CHECK(stats.result_dropped == 1U);
+        }
         FOGRE_CHECK(runtime.step_physics());  // 20ms
         FOGRE_CHECK(runtime.step_physics());  // 30ms
         FOGRE_CHECK(runtime.effective_commands().empty());
@@ -281,6 +291,21 @@ int main()
         }
         if (runtime.effective_commands().size() == 2U) {
             FOGRE_CHECK_NEAR(runtime.effective_commands()[1].original_speed_mps, 0.3, 1e-12);
+        }
+        {
+            const auto stats = runtime.algorithm_task_stats(AlgorithmTaskKind::kObservation);
+            FOGRE_CHECK(stats.computed == 3U);
+            FOGRE_CHECK(stats.delivered == 2U);
+            FOGRE_CHECK(stats.completed == 2U);
+            FOGRE_CHECK(stats.dropped == 0U);
+            FOGRE_CHECK(stats.result_dropped == 1U);
+            if (runtime.algorithm_timings().size() == 2U) {
+                const auto& first = runtime.algorithm_timings()[0];
+                const auto& second = runtime.algorithm_timings()[1];
+                FOGRE_CHECK(first.task_id != 0U);
+                FOGRE_CHECK(second.task_id != 0U);
+                FOGRE_CHECK(first.task_id != second.task_id);
+            }
         }
 
         // Reset drops pending results and restores scheduler/counters.
@@ -721,6 +746,146 @@ int main()
             FOGRE_CHECK(stats.completed == 0U);
             FOGRE_CHECK(stats.dropped == 0U);
             FOGRE_CHECK(stats.deadline_missed == 0U);
+        }
+    }
+
+    // FRS-45: per-task-kind service times and late-result drop policy.
+    {
+        TargetTimingConfig config;
+        config.enabled = true;
+        config.service_time_ns = 20;
+        config.observation_service_time_ns = 10;
+        config.decision_service_time_ns = 30;
+        config.control_service_time_ns = 5;
+        config.emergency_service_time_ns = 15;
+        config.mode = TargetTimingMode::kExecutionService;
+        TargetTimingScheduler scheduler(config);
+        const auto emergency = scheduler.submit_task(0, AlgorithmTaskKind::kEmergency);
+        FOGRE_CHECK(emergency.started_immediately);
+        FOGRE_CHECK(emergency.target_finish_ns == 15);
+        const auto decision = scheduler.submit_task(1, AlgorithmTaskKind::kDecision, 100);
+        const auto control = scheduler.submit_task(2, AlgorithmTaskKind::kControl, 50);
+        const auto observation = scheduler.submit_task(3, AlgorithmTaskKind::kObservation);
+        FOGRE_CHECK(decision.target_start_ns == 15 && decision.target_finish_ns == 45);
+        FOGRE_CHECK(control.target_start_ns == 15 && control.target_finish_ns == 20);
+        FOGRE_CHECK(observation.target_start_ns == 15 && observation.target_finish_ns == 25);
+        auto event = scheduler.process_next(15);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kCompletion);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kEmergency);
+            FOGRE_CHECK(event->target_finish_ns == 15);
+        }
+        event = scheduler.process_next(15);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kServiceStart);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kObservation);
+            FOGRE_CHECK(event->target_start_ns == 15);
+            FOGRE_CHECK(event->target_finish_ns == 25);
+        }
+        event = scheduler.process_next(25);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kCompletion);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kObservation);
+        }
+        event = scheduler.process_next(25);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kServiceStart);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kControl);
+            FOGRE_CHECK(event->target_start_ns == 25);
+            FOGRE_CHECK(event->target_finish_ns == 30);
+        }
+        event = scheduler.process_next(30);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kCompletion);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kControl);
+        }
+        event = scheduler.process_next(30);
+        FOGRE_CHECK(event.has_value() && event->kind == TargetTimingEventKind::kServiceStart);
+        if (event.has_value()) {
+            FOGRE_CHECK(event->task_kind == AlgorithmTaskKind::kDecision);
+            FOGRE_CHECK(event->target_start_ns == 30);
+            FOGRE_CHECK(event->target_finish_ns == 60);
+        }
+        FOGRE_CHECK(config.service_time_for(AlgorithmTaskKind::kEmergency) == 15);
+        FOGRE_CHECK(config.service_time_for(AlgorithmTaskKind::kObservation) == 10);
+    }
+
+    // FRS-45 late-result drop policy + runtime per-kind service time.
+    {
+        struct DecisionAlgorithm : IAlgorithm
+        {
+            int calls = 0;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const&, TimeNs) -> AlgorithmResult override
+            {
+                ++calls;
+                AlgorithmResult result;
+                fogrescue::core::AlgorithmCommandIntent command;
+                command.speed_mps = 0.5;
+                result.command = command;
+                return result;
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool override
+            {
+                return kind == AlgorithmTaskKind::kDecision;
+            }
+        };
+        auto scene = make_scene();
+        RuntimeConfig config = base_runtime_config(scene);
+        config.session.physics_step_ns = 5'000'000;
+        TargetTimingConfig target;
+        target.enabled = true;
+        target.service_time_ns = 5'000'000;
+        target.decision_service_time_ns = 25'000'000;
+        target.mode = TargetTimingMode::kExecutionService;
+        target.late_result_policy = fogrescue::core::TargetLateResultPolicy::kDrop;
+        config.target_timing = target;
+        fogrescue::core::MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 20'000'000;
+        config.multirate = schedule;
+        DecisionAlgorithm algorithm;
+        std::vector<fogrescue::core::AlgorithmTaskEvent> task_events;
+        SimulationRuntime runtime(config, algorithm);
+        fogrescue::core::RuntimeEventCallbacks callbacks;
+        callbacks.on_task_event = [&](fogrescue::core::AlgorithmTaskEvent const& event) {
+            task_events.push_back(event);
+        };
+        runtime.set_event_callbacks(std::move(callbacks));
+        for (int step = 0; step < 20; ++step) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(algorithm.calls >= 2);
+        const auto stats = runtime.algorithm_task_stats(AlgorithmTaskKind::kDecision);
+        FOGRE_CHECK(stats.released >= 2U);
+        FOGRE_CHECK(stats.computed >= 2U);
+        FOGRE_CHECK(stats.delivered == 0U);
+        FOGRE_CHECK(stats.completed == 0U);
+        FOGRE_CHECK(stats.result_dropped > 0U);
+        FOGRE_CHECK(stats.deadline_missed > 0U);
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        bool saw_result_dropped_event = false;
+        for (const auto& event : task_events) {
+            FOGRE_CHECK(event.task_id != 0U);
+            if (event.task_kind == AlgorithmTaskKind::kDecision &&
+                event.outcome == fogrescue::core::AlgorithmTaskOutcome::kResultDropped) {
+                saw_result_dropped_event = true;
+            }
+        }
+        FOGRE_CHECK(saw_result_dropped_event);
+        FOGRE_CHECK(runtime.task_event_count() == task_events.size());
+        for (const auto& timing : runtime.algorithm_timings()) {
+            FOGRE_CHECK(timing.task_kind == AlgorithmTaskKind::kDecision);
+            FOGRE_CHECK(!timing.applied);
+            FOGRE_CHECK(timing.target_deadline_missed);
+            FOGRE_CHECK(timing.target_service_time_ns.has_value() &&
+                        *timing.target_service_time_ns == 25'000'000);
         }
     }
 

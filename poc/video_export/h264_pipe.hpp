@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -22,13 +23,19 @@ class H264Pipe
     auto operator=(H264Pipe&& other) noexcept -> H264Pipe&;
 
     /// Start ffmpeg; throws std::runtime_error when the process cannot start.
+    /// Writes are queued to a background writer thread; `write_timeout` bounds
+    /// how long write() waits for queue space if the child stops consuming.
     static auto start(std::filesystem::path const& ffmpeg, int padded_width, int padded_height,
-                      double fps, int crf, std::filesystem::path const& output) -> H264Pipe;
+                      double fps, int crf, std::filesystem::path const& output,
+                      std::chrono::milliseconds write_timeout = std::chrono::seconds(30))
+        -> H264Pipe;
 
     auto write(std::span<const std::uint8_t> bytes) -> bool;
 
-    /// Flush/close stdin, wait for ffmpeg and return its exit code (0 = success).
-    auto finish() -> int;
+    /// Flush/close stdin, wait for ffmpeg (bounded by timeout; a hung child is
+    /// terminated and reported as exit code 124) and return its exit code
+    /// (0 = success).
+    auto finish(std::chrono::milliseconds timeout = std::chrono::seconds(30)) -> int;
 
    private:
     struct Impl;

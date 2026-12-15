@@ -568,5 +568,42 @@ int main()
         FOGRE_CHECK(legacy_runtime.control_task_steps() == 0U);
     }
 
+    // FRS-47: Invalid Display no longer suppresses all mission updates; timeout
+    // rules still fire while virtual zone observations are unavailable.
+    {
+        CaptureAlgorithm algorithm;
+        RuntimeConfig config;
+        config.session.scene = make_scene();
+        config.session.physics_step_ns = 5'000'000;
+        config.virtual_task_pose_source =
+            fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose;
+        config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInvalidDisplay;
+        fogrescue::core::LocalizationConfig localization;
+        localization.enabled = true;
+        localization.period_ns = 20'000'000;
+        localization.latency_ns = 0;
+        localization.dropout_probability = 1.0;
+        config.localization = localization;
+        fogrescue::core::MissionDefinition mission;
+        mission.schema_version = 1;
+        mission.id = "invalid_display_timeout";
+        mission.status = "experimental";
+        fogrescue::core::MissionRule timeout;
+        timeout.id = "timeout";
+        timeout.type = fogrescue::core::MissionRuleType::kTimeout;
+        timeout.duration_ns = 100'000'000;
+        mission.rules.push_back(timeout);
+        config.mission = mission;
+        SimulationRuntime runtime(config, algorithm);
+        for (int i = 0; i < 25; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.mission_events_recorded() >= 1U);
+        FOGRE_CHECK(runtime.mission_engine() != nullptr);
+        if (runtime.mission_engine() != nullptr) {
+            FOGRE_CHECK(runtime.mission_engine()->total_events() >= 1U);
+        }
+    }
+
     return fogrescue::test::summary("test_runtime_control");
 }
