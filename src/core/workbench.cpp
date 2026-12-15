@@ -888,7 +888,7 @@ void WorkbenchController::record_mission_event(TimeNs event_time_ns, MissionEven
 
 void WorkbenchController::record_task_event(TimeNs event_time_ns, AlgorithmTaskEvent const& event)
 {
-    const char* outcome = "unknown";
+    const char* outcome = nullptr;
     switch (event.outcome) {
         case AlgorithmTaskOutcome::kDropped:
             outcome = "dropped";
@@ -901,6 +901,9 @@ void WorkbenchController::record_task_event(TimeNs event_time_ns, AlgorithmTaskE
             break;
         case AlgorithmTaskOutcome::kDelivered:
             outcome = "delivered";
+            break;
+        default:
+            outcome = "unknown";
             break;
     }
     Json payload = Json::object();

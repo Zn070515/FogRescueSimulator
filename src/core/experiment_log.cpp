@@ -312,7 +312,7 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
             require_allowed_keys(item, {"generation", "metadata"}, path);
             const std::uint64_t generation =
                 require_uint64(require_field(item, "generation", path), path + ".generation");
-            const Json& manifest =
+            const Json manifest =
                 require_object(require_field(item, "metadata", path), path + ".metadata");
             if (generation == 0U) {
                 throw error_at(path + ".generation", "must be positive");

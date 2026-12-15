@@ -262,15 +262,21 @@ struct SimulationRuntime::Worker
         }
         std::size_t best_index = 3U;
         for (std::size_t i = 0; i < 3U; ++i) {
-            if (!pending_normal_[i].has_value() || normal_credits_[i] == 0U) {
+            std::optional<Job> const& slot = pending_normal_[i];
+            if (!slot.has_value() || normal_credits_[i] == 0U) {
                 continue;
             }
-            const Job& candidate = pending_normal_[i].value();
             if (best_index == 3U) {
                 best_index = i;
                 continue;
             }
-            const Job& best = pending_normal_[best_index].value();
+            std::optional<Job> const& best_slot = pending_normal_[best_index];
+            if (!best_slot.has_value()) {
+                best_index = i;
+                continue;
+            }
+            const Job& candidate = *slot;
+            const Job& best = *best_slot;
             const TimeNs candidate_deadline =
                 candidate.deadline_ns != 0 ? candidate.deadline_ns : candidate.release_time_ns;
             const TimeNs best_deadline =
@@ -300,8 +306,12 @@ struct SimulationRuntime::Worker
         if (best_index == 3U) {
             return std::nullopt;
         }
-        Job job = std::move(pending_normal_[best_index].value());
-        pending_normal_[best_index].reset();
+        std::optional<Job>& chosen = pending_normal_[best_index];
+        if (!chosen.has_value()) {
+            return std::nullopt;
+        }
+        Job job = std::move(*chosen);
+        chosen.reset();
         --normal_credits_[best_index];
         return job;
     }
