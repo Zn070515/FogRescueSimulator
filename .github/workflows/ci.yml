@@ -26,6 +26,15 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Set up MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
@@ -48,6 +57,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -70,6 +87,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -92,6 +117,15 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Set up MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
@@ -119,6 +153,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -136,9 +178,6 @@ jobs:
             --min-lines 80 \
             --min-functions 85 \
             --min-file-lines 70 \
-            --exclude src/core/onnx_model.cpp \
-            --exclude src/core/litert_model.cpp \
-            --exclude src/algorithms/onnx_model_algorithm.cpp \
             --exclude src/algorithms/tflite_model_algorithm.cpp \
             --exclude src/workbench_ui/model_workspace.cpp
 
@@ -213,6 +252,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -237,6 +284,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -261,6 +316,14 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install model inference runtimes
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps onnxruntime==1.32.0 ai-edge-litert==2.4.1
+          python tools/poc/emit_model_runtime_env.py >> "$GITHUB_ENV"
       - name: Install build tools
         run: |
           sudo apt-get update

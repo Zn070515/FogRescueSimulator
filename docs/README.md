@@ -50,6 +50,7 @@
 - [`adr/029-world-observation-fidelity-sprint3.md`](adr/029-world-observation-fidelity-sprint3.md) — World & Observation Fidelity Sprint III（定位入画面、传感器缓存/积分、多速率与 C ABI v2、几何一致性、物理雾解耦、控制权 epoch）
 - [`adr/030-gui-usability-and-log-fixes.md`](adr/030-gui-usability-and-log-fixes.md) — GUI 实测问题修复（事件日志环形缓冲、遥测布局与碰撞语义、Use Demo 回切、ABI v1/v2 标签、无帧 DebugOutput 代际、道路丢失停车）
 - [`adr/031-experiment-manifest-v2-and-replay-workspace.md`](adr/031-experiment-manifest-v2-and-replay-workspace.md) — 实验 Manifest v2（完整可复现配置元数据）与离线回放工作区（generation/时间/事件/播放/录制帧解码）
+- [`adr/032-local-ci-model-runtime-environment.md`](adr/032-local-ci-model-runtime-environment.md) — 本地/CI 模型运行库环境自动接入（pip 安装 ONNX Runtime/LiteRT、环境发射脚本、CI 注入与 cross 隔离）
 
 ## 验证报告
 
@@ -94,6 +95,7 @@
 - [`reports/2026-12-15-sprint3-world-observation-fidelity.md`](reports/2026-12-15-sprint3-world-observation-fidelity.md) — World & Observation Fidelity Sprint III（虚实定位显示链路、多速率传感器/ABI v2、几何与雾语义、控制权隔离）验证报告
 - [`reports/2026-12-15-gui-usability-and-log-fixes.md`](reports/2026-12-15-gui-usability-and-log-fixes.md) — GUI 实测问题修复验证报告（事件日志环形缓冲/Reset、遥测面板、Use Demo、ABI v1/v2、DebugOutput 代际、演示道路丢失停车）
 - [`reports/2026-12-15-experiment-replay-and-manifest.md`](reports/2026-12-15-experiment-replay-and-manifest.md) — Experiment Manifest v2 与 Replay Workspace（离线回放页、generation/时间/事件/播放、录制帧解码）验证报告
+- [`reports/2026-12-15-local-ci-model-runtime-environment.md`](reports/2026-12-15-local-ci-model-runtime-environment.md) — 本地 CI 环境补全（WSL/Windows 运行库、工具链安装、全预设无跳过与 LoongArch/QEMU 验证）报告
 
 ## 基线与配置
 

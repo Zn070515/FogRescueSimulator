@@ -41,6 +41,11 @@ if ($Clean) {
 }
 $testCommand = if ($Preset -eq "linux-gcc-tsan") {
     "setarch -R ctest --preset $Preset"
+} elseif ($Preset -eq "linux-loongarch64-cross") {
+    # Cross tests run under QEMU LoongArch64 and cannot load host x86_64 model
+    # runtime libraries from the local environment; keep those tests skipped.
+    "env -u FOGRE_ORT_LIBRARY -u FOGRE_LITERT_LIBRARY -u FOGRE_TFLITE_MODEL " +
+        "-u FOGRE_TFLITE_CUSTOM_OP_MODEL ctest --preset $Preset"
 } else {
     "ctest --preset $Preset"
 }
