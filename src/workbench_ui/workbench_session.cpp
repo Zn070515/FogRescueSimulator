@@ -150,6 +150,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.algorithm_mode = config_.algorithm_mode;
     workbench_config.runtime.entity_dynamics = config_.entity_dynamics;
     workbench_config.runtime.sensors = config_.sensors;
+    workbench_config.runtime.localization = config_.localization;
     workbench_config.log.max_events = 2048;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
@@ -806,6 +807,19 @@ auto WorkbenchSession::export_state_json() const -> std::string
         }
         sensors["range_sensors"] = std::move(ranges);
         root["sensors"] = std::move(sensors);
+    }
+    root["localization_calibrated"] = false;
+    if (const auto* localization = runtime().latest_localization(); localization != nullptr) {
+        Json entry = Json::object();
+        entry["valid"] = localization->valid;
+        entry["sample_time_ns"] = localization->sample_time_ns;
+        entry["source_time_ns"] = localization->source_time_ns;
+        entry["x_m"] = localization->x_m;
+        entry["y_m"] = localization->y_m;
+        entry["yaw_rad"] = localization->yaw_rad;
+        root["localization"] = std::move(entry);
+    } else {
+        root["localization"] = nullptr;
     }
     return root.dump(2);
 }

@@ -82,6 +82,7 @@ struct WorkbenchSessionConfig
     /// Optional scripted dynamic entity motion and experimental sensor suite.
     std::optional<core::EntityDynamicsConfig> entity_dynamics;
     std::optional<core::SensorSuiteConfig> sensors;
+    std::optional<core::LocalizationConfig> localization;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

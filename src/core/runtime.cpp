@@ -218,6 +218,12 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         vehicle_->on_reset(pose);
         session_.set_vehicle_pose(pose);
     }
+    if (config_.localization.has_value()) {
+        localization_pipeline_ =
+            std::make_unique<LocalizationPipeline>(*config_.localization, session_.rng());
+        localization_pipeline_->reset(session_.now_ns(),
+                                      session_.current_snapshot()->physical.vehicle_pose);
+    }
 
     try {
         const AlgorithmStatus status = algorithm_->on_init();
@@ -314,6 +320,11 @@ auto SimulationRuntime::latest_sensor_output() const noexcept -> SensorSuiteOutp
     return has_sensor_output_ ? &latest_sensor_output_ : nullptr;
 }
 
+auto SimulationRuntime::latest_localization() const noexcept -> LocalizationSample const*
+{
+    return has_localization_ ? &latest_localization_ : nullptr;
+}
+
 auto SimulationRuntime::is_healthy() const noexcept -> bool
 {
     return !init_failed_;
@@ -380,6 +391,16 @@ auto SimulationRuntime::step_physics() -> bool
         latest_sensor_output_ = sensor_suite_->update(session_.current_snapshot());
         has_sensor_output_ = true;
     }
+    if (localization_pipeline_ != nullptr) {
+        const WorldSnapshot snapshot = session_.current_snapshot();
+        const TimeNs sample_time = snapshot->simulation_time_ns;
+        localization_pipeline_->observe(sample_time, snapshot->physical.vehicle_pose);
+        auto localization_sample = localization_pipeline_->update(sample_time);
+        if (localization_sample.has_value()) {
+            latest_localization_ = *localization_sample;
+            has_localization_ = true;
+        }
+    }
     if (callbacks_.on_mission_event) {
         for (auto const& event : new_mission_events) {
             callbacks_.on_mission_event(event);
@@ -425,6 +446,9 @@ auto SimulationRuntime::step_physics() -> bool
             bundle.imu = latest_sensor_output_.imu;
             bundle.encoder = latest_sensor_output_.encoder;
             bundle.range_sensors = latest_sensor_output_.range_sensors;
+        }
+        if (has_localization_) {
+            bundle.localization = latest_localization_;
         }
 
         if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
@@ -521,6 +545,7 @@ void SimulationRuntime::reset(TimeNs start_ns)
     // stream references remain alive during teardown.
     observation_pipeline_.reset();
     command_channel_.reset();
+    localization_pipeline_.reset();
     session_.reset(start_ns);
     rebuild_io();
     active_vehicle_command_.reset();
@@ -540,10 +565,18 @@ void SimulationRuntime::reset(TimeNs start_ns)
     }
     latest_sensor_output_ = SensorSuiteOutput{};
     has_sensor_output_ = false;
+    latest_localization_ = LocalizationSample{};
+    has_localization_ = false;
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
         vehicle_->on_reset(pose);
         session_.set_vehicle_pose(pose);
+    }
+    if (config_.localization.has_value()) {
+        localization_pipeline_ =
+            std::make_unique<LocalizationPipeline>(*config_.localization, session_.rng());
+        localization_pipeline_->reset(session_.now_ns(),
+                                      session_.current_snapshot()->physical.vehicle_pose);
     }
     delivered_observations_.clear();
     observation_history_bytes_ = 0;

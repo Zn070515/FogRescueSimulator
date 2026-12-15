@@ -26,7 +26,8 @@
 | 核心默认 CTest | PASS | `pwsh -NoProfile -File tools/build.ps1`：33/33 tests passed |
 | C++ lint / clang-format | PASS | `uv run python tools/lint_cpp.py`：127 files，1 reviewed aggressive construct，格式化 PASS |
 | 文档门禁 / 基线 / 审阅规则 | PASS | `check_docs.py`（80 markdown files，15 required files）；`verify_baseline.py`（15 files，0 failed）；`check_review_rules.py`（13 rules PASS） |
-| WSL Linux Sanitizer / Coverage | NOT RUN | 本轮改动仅在可选 GUI 工作区代码与测试脚本，未重新运行 WSL 构建 |
+| WSL Linux Sanitizer | PASS | `build-wsl.ps1 -Preset linux-gcc-sanitize`：33 项中 29 passed、4 skipped（Linux 无模型运行库），无 sanitizer 报告 |
+| WSL Coverage 构建与门禁 | PASS | `build-wsl.ps1 -Preset linux-gcc-coverage` 后 `check_coverage.py`：lines 3742/4156 (90.04%)、functions 429/459 (93.46%)，门禁 PASS |
 | GitHub Actions 远端运行 | NOT RUN | 未触发远端 Actions |
 
 ## 3. 复现命令（仓库根目录）

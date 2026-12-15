@@ -10,6 +10,7 @@
 
 #include "fogrescue/core/command_channel.hpp"
 #include "fogrescue/core/entity_dynamics.hpp"
+#include "fogrescue/core/localization.hpp"
 #include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/observation_pipeline.hpp"
@@ -119,6 +120,9 @@ struct RuntimeConfig
     std::optional<EntityDynamicsConfig> entity_dynamics;
     /// Optional experimental sensor simulation attached to ObservationBundle.
     std::optional<SensorSuiteConfig> sensors;
+    /// Optional independent off-board localization chain attached to
+    /// ObservationBundle; measurement state never writes back to WorldState.
+    std::optional<LocalizationConfig> localization;
     RuntimeHistoryConfig history{};
 };
 
@@ -158,6 +162,10 @@ class SimulationRuntime
     /// Latest synthetic sensor samples produced for the current step (nullptr
     /// when no sensor suite is configured).
     auto latest_sensor_output() const noexcept -> SensorSuiteOutput const*;
+
+    /// Latest off-board localization measurement (nullptr before first sample or
+    /// when localization is not configured/reset).
+    auto latest_localization() const noexcept -> LocalizationSample const*;
 
     auto is_healthy() const noexcept -> bool;
     auto error_count() const noexcept -> std::size_t;
@@ -231,6 +239,9 @@ class SimulationRuntime
     std::unique_ptr<SensorSuite> sensor_suite_;
     SensorSuiteOutput latest_sensor_output_;
     bool has_sensor_output_ = false;
+    std::unique_ptr<LocalizationPipeline> localization_pipeline_;
+    LocalizationSample latest_localization_;
+    bool has_localization_ = false;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;

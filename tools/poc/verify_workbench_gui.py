@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--expect-algorithm-mode", choices=["sync", "async"], default=None)
     parser.add_argument("--expect-debug-text", action="append", default=[])
     parser.add_argument("--expect-sensors", action="store_true")
+    parser.add_argument("--expect-localization", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -127,6 +128,21 @@ def main() -> int:
         entity_states = state.get("entity_states") or {}
         check(len(entity_states.get("virtual", [])) >= 1,
               "runtime virtual entity states present in snapshot")
+
+    if args.expect_localization:
+        loc = state.get("localization") or {}
+        check(isinstance(loc, dict) and bool(loc), "localization state object present")
+        check(loc.get("valid") is True, "localization sample is valid")
+        check(state.get("localization_calibrated") is False,
+              "localization is explicitly marked uncalibrated")
+        import math
+        check(all(math.isfinite(float(loc.get(key, "nan"))) for key in ("x_m", "y_m", "yaw_rad")),
+              "localization pose values are finite")
+        sim_time = int(state.get("sim_time_ns", -1))
+        sample_time = int(loc.get("sample_time_ns", -1))
+        source_time = int(loc.get("source_time_ns", -1))
+        check(0 <= source_time <= sample_time <= sim_time,
+              "localization source_time <= sample_time <= sim_time (causal)")
 
     command = state.get("latest_command") or {}
     check(bool(command), "latest_command exists")

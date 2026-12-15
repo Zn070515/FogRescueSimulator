@@ -121,6 +121,7 @@ struct CliOptions
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
+    bool localization_enabled = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
 };
 
@@ -298,7 +299,7 @@ CliOptions parse_args(int argc, char** argv)
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
-            "[--algorithm-mode=sync|async] [--sensors=on|off] "
+            "[--algorithm-mode=sync|async] [--sensors=on|off] [--localization=on|off] "
             "[--entity-velocity=<id>=<vx>,<vy>]");
     }
     CliOptions options;
@@ -379,6 +380,15 @@ CliOptions parse_args(int argc, char** argv)
                 options.sensors_enabled = false;
             } else {
                 throw std::invalid_argument("--sensors must be on or off");
+            }
+        } else if (arg.rfind("--localization=", 0) == 0) {
+            const std::string value = arg.substr(15U);
+            if (value == "on") {
+                options.localization_enabled = true;
+            } else if (value == "off") {
+                options.localization_enabled = false;
+            } else {
+                throw std::invalid_argument("--localization must be on or off");
             }
         } else if (arg.rfind("--entity-velocity=", 0) == 0) {
             const std::string value = arg.substr(18U);
@@ -1070,6 +1080,15 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
         line(fmt("sensors imu=%d enc=%d range_samples=%zu dets=%zu",
                  sensors->imu.has_value() ? 1 : 0, sensors->encoder.has_value() ? 1 : 0,
                  sensors->range_sensors.size(), detections),
+             kColorAccent);
+    }
+    if (const auto* localization = session.runtime().latest_localization();
+        localization != nullptr) {
+        const double age_ms =
+            static_cast<double>(telemetry.sim_time_ns - localization->source_time_ns) / 1.0e6;
+        line(fmt("localization valid=%d x=%.3f y=%.3f yaw=%.3f age=%.1f ms",
+                 localization->valid ? 1 : 0, localization->x_m, localization->y_m,
+                 localization->yaw_rad, age_ms),
              kColorAccent);
     }
     EndScissorMode();
@@ -2322,6 +2341,19 @@ auto build_session_config(CliOptions const& options,
             dynamics.motions.push_back(std::move(spec));
         }
         config.entity_dynamics = std::move(dynamics);
+    }
+    if (options.localization_enabled) {
+        fogrescue::core::LocalizationConfig localization;
+        localization.enabled = true;
+        localization.period_ns = 20'000'000;
+        localization.latency_ns = 40'000'000;
+        localization.position_noise_sigma_m = 0.01;
+        localization.yaw_noise_sigma_rad = 0.005;
+        localization.position_drift_ou_sigma_m = 0.005;
+        localization.yaw_drift_ou_sigma_rad = 0.002;
+        localization.drift_ou_tau_s = 5.0;
+        localization.dropout_probability = 0.02;
+        config.localization = localization;
     }
     if (options.sensors_enabled) {
         fogrescue::core::SensorSuiteConfig sensors;

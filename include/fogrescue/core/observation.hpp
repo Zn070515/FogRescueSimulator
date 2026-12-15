@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "fogrescue/core/localization.hpp"
 #include "fogrescue/core/sensors.hpp"
 #include "fogrescue/core/time.hpp"
 
@@ -80,6 +81,8 @@ struct ObservationBundle
     std::optional<ImuSample> imu;
     std::optional<EncoderSample> encoder;
     std::vector<RangeSensorSample> range_sensors;
+    /// Optional independent off-board localization measurement (never ground truth).
+    std::optional<LocalizationSample> localization;
 
     auto has_frame() const noexcept -> bool;
     auto is_current_for(std::uint64_t session_generation) const noexcept -> bool;
