@@ -400,7 +400,11 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         } else if (behavior_kind == "dwell_patrol") {
             behavior.behavior = EntityBehaviorMode::kDwellPatrol;
         } else {
-            fail(context + ": unsupported entity behavior '" + behavior_kind + "'");
+            std::string message(context);
+            message += ": unsupported entity behavior '";
+            message += behavior_kind;
+            message += "'";
+            fail(message);
         }
         const std::string behavior_path_mode = string_or(item, "path_mode", "loop");
         if (behavior_path_mode == "pingpong") {
@@ -408,7 +412,11 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         } else if (behavior_path_mode == "loop") {
             behavior.path_mode = EntityPathMode::kLoop;
         } else {
-            fail(context + ": unsupported entity behavior path_mode '" + behavior_path_mode + "'");
+            std::string message(context);
+            message += ": unsupported entity behavior path_mode '";
+            message += behavior_path_mode;
+            message += "'";
+            fail(message);
         }
         behavior.speed_mps = number_or(item, "speed_mps", 0.0);
         behavior.start_delay_s = number_or(item, "start_delay_s", 0.0);
