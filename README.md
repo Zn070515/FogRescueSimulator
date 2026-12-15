@@ -27,7 +27,9 @@
 - W6/W7 边界与实验切片（`IVehicleModel` 中性边界、脚本位姿 `TestPoseProvider`、非物理指令链替身 `TestVehicleStub` 并在遥测/元数据中醒目标记未标定；`MissionEngine` 已接入运行时世界事务并更新 `VirtualState.mission_events_recorded`；`VehicleCameraMount` 将权威车辆位姿映射到渲染相机，闭环演示输出 `pose_trace.csv`；示例 `config/missions/demo_fog_rescue_experimental.json`）；
 - 世界语义与安全基线（示例场景虚拟道路/边界/QR 归入 Virtual World，实体交互属性显式化；交易式步进保证控制指令不影响过去物理区间；指令乱序/NaN 拒绝、转向噪声按语义分单位、时间与任务超时溢出检查、量化转换限幅顺序、动态库热重载并发互斥）。
 
-- **LoongArch64 架构验证**：新增 `linux-loongarch64-cross` CMake preset 与 CI `loongarch64-cross` job，使用 LoongArch64 交叉工具链编译 core/algorithms、C ABI 插件与测试，并在 `qemu-loongarch64-static` 下运行全部测试；`fogre_behavior_probe` 输出固定 JSON，由 `tools/check_arch_behavior.py` 比较原生 x86_64 与 LoongArch64 的离散/浮点行为差异（当前 190 字段/68 浮点全部等价）；图形工作台仍仅在 PC 开发环境运行，不纳入 LoongArch 交叉构建。
+- **LoongArch64 架构验证**：新增 `linux-loongarch64-cross` CMake preset 与 CI `loongarch64-cross` job，使用 LoongArch64 交叉工具链编译 core/algorithms、C ABI 插件与测试，并在 `qemu-loongarch64-static` 下运行全部测试；`fogre_behavior_probe` 输出固定 JSON，由 `tools/check_arch_behavior.py` 比较原生 x86_64 与 LoongArch64 的离散/浮点行为差异（当前 232 字段/68 浮点全部等价）；图形工作台仍仅在 PC 开发环境运行，不纳入 LoongArch 交叉构建。
+
+- **目标芯片算法服务时序（Target Timing，实验/未标定）**：新增 `TargetTimingScheduler` 与 Runtime 集成，模拟单服务台串行目标处理时间与 latest-wins pending 队列；结果在真实计算完成且目标完成时间到达后才应用，`--target-service-ms=<ms>` / `--target-realtime` 配置，实验日志/遥测/状态导出分别记录 PC 墙钟耗时、目标开始/完成时间与 deadline miss，不宣称仿真真实龙芯微架构；
 
 **尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 传感器/定位传输；图形化工作台的场景编辑/回放界面；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）；正式官方任务规则/评分/HIL 适配。
 

@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <exception>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -192,6 +193,22 @@ struct SimulationRuntime::Worker
     std::thread thread_;
 };
 
+struct SimulationRuntime::TargetTimingState
+{
+    struct PendingResult
+    {
+        ObservationBundle bundle;
+        AlgorithmResult result;
+        std::uint64_t wall_duration_ns = 0;
+        bool stale = false;
+    };
+
+    explicit TargetTimingState(TargetTimingConfig config) : scheduler(config) {}
+
+    TargetTimingScheduler scheduler;
+    std::map<std::uint64_t, PendingResult> pending;
+};
+
 SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm)
     : config_(std::move(config)),
       algorithm_(&algorithm),
@@ -229,6 +246,10 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     if (config_.collisions.has_value()) {
         collision_detector_ =
             std::make_unique<CollisionDetector>(*config_.session.scene, *config_.collisions);
+    }
+    if (config_.target_timing.has_value() && config_.target_timing->enabled) {
+        target_timing_ = std::make_unique<TargetTimingState>(*config_.target_timing);
+        target_timing_->scheduler.reset(session_.now_ns());
     }
 
     try {
@@ -340,6 +361,11 @@ auto SimulationRuntime::collision_events() const noexcept
 auto SimulationRuntime::collision_event_count() const noexcept -> std::uint64_t
 {
     return total_collision_events_;
+}
+
+auto SimulationRuntime::target_timing_dropped_jobs() const noexcept -> std::uint64_t
+{
+    return target_timing_ ? target_timing_->scheduler.dropped_jobs() : 0U;
 }
 
 auto SimulationRuntime::is_healthy() const noexcept -> bool
@@ -505,8 +531,8 @@ auto SimulationRuntime::step_physics() -> bool
             result = make_exception_result(bundle, "algorithm exception: unknown");
         }
         const auto finished = std::chrono::steady_clock::now();
-        apply_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now,
-                               false);
+        handle_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now,
+                                false);
     }
 
     if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
@@ -517,10 +543,12 @@ auto SimulationRuntime::step_physics() -> bool
             if (stale) {
                 ++stale_algorithm_results_;
             }
-            apply_algorithm_result(item.job.observation, std::move(item.result),
-                                   item.wall_duration_ns, now, stale);
+            handle_algorithm_result(item.job.observation, std::move(item.result),
+                                    item.wall_duration_ns, now, stale);
         }
     }
+
+    drain_target_timing(now);
 
     auto effective = command_channel_->collect_effective(now);
     for (auto& command : effective) {
@@ -614,6 +642,10 @@ void SimulationRuntime::reset(TimeNs start_ns)
     }
     if (collision_detector_ != nullptr) {
         collision_detector_->reset();
+    }
+    if (target_timing_ != nullptr) {
+        target_timing_->pending.clear();
+        target_timing_->scheduler.reset(start_ns);
     }
     delivered_observations_.clear();
     observation_history_bytes_ = 0;
@@ -802,10 +834,57 @@ void SimulationRuntime::record_error(std::string message)
     }
 }
 
+void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
+                                                AlgorithmResult result,
+                                                std::uint64_t wall_duration_ns,
+                                                TimeNs result_ready_time_ns, bool stale)
+{
+    if (target_timing_ == nullptr) {
+        apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
+                               stale);
+        return;
+    }
+    const TargetTimingSubmitResult scheduled =
+        target_timing_->scheduler.submit(result_ready_time_ns);
+    if (scheduled.replaced_pending && scheduled.dropped_job_id != 0U) {
+        target_timing_->pending.erase(scheduled.dropped_job_id);
+    }
+    TargetTimingState::PendingResult payload;
+    payload.bundle = bundle;
+    payload.result = std::move(result);
+    payload.wall_duration_ns = wall_duration_ns;
+    payload.stale = stale;
+    target_timing_->pending[scheduled.job_id] = std::move(payload);
+}
+
+void SimulationRuntime::drain_target_timing(TimeNs now_ns)
+{
+    if (target_timing_ == nullptr) {
+        return;
+    }
+    const std::vector<TargetTimingCompletion> completions = target_timing_->scheduler.poll(now_ns);
+    for (auto const& completion : completions) {
+        auto it = target_timing_->pending.find(completion.job_id);
+        if (it == target_timing_->pending.end()) {
+            continue;
+        }
+        TargetTimingState::PendingResult payload = std::move(it->second);
+        target_timing_->pending.erase(it);
+        const bool deadline_missed =
+            config_.target_timing.has_value() && config_.target_timing->realtime &&
+            payload.wall_duration_ns >
+                static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
+        apply_algorithm_result(payload.bundle, std::move(payload.result), payload.wall_duration_ns,
+                               now_ns, payload.stale, completion, deadline_missed);
+    }
+}
+
 void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
                                                AlgorithmResult result,
                                                std::uint64_t wall_duration_ns,
-                                               TimeNs application_time_ns, bool stale)
+                                               TimeNs application_time_ns, bool stale,
+                                               std::optional<TargetTimingCompletion> target_timing,
+                                               bool target_deadline_missed)
 {
     AlgorithmTimingRecord timing;
     if (bundle.frame) {
@@ -818,6 +897,14 @@ void SimulationRuntime::apply_algorithm_result(ObservationBundle const& bundle,
     timing.application_time_ns = application_time_ns;
     timing.wall_duration_ns = wall_duration_ns;
     timing.applied = !stale;
+    if (target_timing.has_value()) {
+        timing.target_start_time_ns = target_timing->target_start_ns;
+        timing.target_completion_time_ns = target_timing->target_finish_ns;
+        if (config_.target_timing.has_value()) {
+            timing.target_service_time_ns = config_.target_timing->service_time_ns;
+        }
+        timing.target_deadline_missed = target_deadline_missed;
+    }
     push_bounded(algorithm_timings_, timing, config_.history.max_algorithm_timings,
                  history_dropped_count_);
     ++total_algorithm_timings_;

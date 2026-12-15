@@ -84,6 +84,7 @@ struct WorkbenchSessionConfig
     std::optional<core::SensorSuiteConfig> sensors;
     std::optional<core::LocalizationConfig> localization;
     std::optional<core::CollisionConfig> collisions;
+    std::optional<core::TargetTimingConfig> target_timing;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

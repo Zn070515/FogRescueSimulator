@@ -80,6 +80,11 @@ struct WorkbenchTelemetry
     std::string mission_status;
     std::uint64_t mission_events_recorded = 0;
     std::uint64_t collision_events_recorded = 0;
+    bool target_timing_enabled = false;
+    std::uint64_t target_timing_dropped_jobs = 0;
+    std::optional<DurationNs> last_target_service_time_ns;
+    std::optional<TimeNs> last_target_completion_time_ns;
+    bool last_target_deadline_missed = false;
 };
 
 /// Headless W4 workbench controller: run/pause/single-step, parameter-change

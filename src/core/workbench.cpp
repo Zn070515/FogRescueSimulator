@@ -398,6 +398,15 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     }
     telemetry.mission_events_recorded = runtime_.mission_events_recorded();
     telemetry.collision_events_recorded = runtime_.collision_event_count();
+    telemetry.target_timing_enabled =
+        config_.runtime.target_timing.has_value() && config_.runtime.target_timing->enabled;
+    telemetry.target_timing_dropped_jobs = runtime_.target_timing_dropped_jobs();
+    if (!timings.empty()) {
+        const AlgorithmTimingRecord& last = timings.back();
+        telemetry.last_target_service_time_ns = last.target_service_time_ns;
+        telemetry.last_target_completion_time_ns = last.target_completion_time_ns;
+        telemetry.last_target_deadline_missed = last.target_deadline_missed;
+    }
     return telemetry;
 }
 
@@ -559,6 +568,16 @@ void WorkbenchController::record_timing(TimeNs event_time_ns, AlgorithmTimingRec
     payload["application_time_ns"] = timing.application_time_ns;
     payload["wall_duration_ns"] = timing.wall_duration_ns;
     payload["applied"] = timing.applied;
+    if (timing.target_start_time_ns.has_value()) {
+        payload["target_start_time_ns"] = *timing.target_start_time_ns;
+    }
+    if (timing.target_completion_time_ns.has_value()) {
+        payload["target_completion_time_ns"] = *timing.target_completion_time_ns;
+    }
+    if (timing.target_service_time_ns.has_value()) {
+        payload["target_service_time_ns"] = *timing.target_service_time_ns;
+    }
+    payload["target_deadline_missed"] = timing.target_deadline_missed;
     recorder_.record(event_time_ns, "algorithm_timing", payload.dump(), runtime_.generation());
 }
 

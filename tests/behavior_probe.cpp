@@ -349,6 +349,39 @@ auto probe_demo_vision() -> Json
     return out;
 }
 
+auto probe_target_timing() -> Json
+{
+    TargetTimingConfig config;
+    config.enabled = true;
+    config.service_time_ns = 25'000'000;
+    TargetTimingScheduler scheduler(config);
+    Json out = Json::object();
+    Json submits = Json::array();
+    for (const TimeNs arrival : {TimeNs{0}, TimeNs{5'000'000}, TimeNs{10'000'000}}) {
+        const TargetTimingSubmitResult result = scheduler.submit(arrival);
+        submits.push_back(Json{{"id", result.job_id},
+                               {"replaced", result.replaced_pending},
+                               {"dropped_id", result.dropped_job_id},
+                               {"start_ns", result.target_start_ns},
+                               {"finish_ns", result.target_finish_ns}});
+    }
+    out["submits"] = std::move(submits);
+    Json polls = Json::array();
+    for (const TimeNs now :
+         {TimeNs{15'000'000}, TimeNs{25'000'000}, TimeNs{40'000'000}, TimeNs{65'000'000}}) {
+        Json completions = Json::array();
+        for (auto const& completion : scheduler.poll(now)) {
+            completions.push_back(Json{{"id", completion.job_id},
+                                       {"start_ns", completion.target_start_ns},
+                                       {"finish_ns", completion.target_finish_ns}});
+        }
+        polls.push_back(Json{{"now_ns", now}, {"completions", std::move(completions)}});
+    }
+    out["polls"] = std::move(polls);
+    out["dropped_jobs"] = scheduler.dropped_jobs();
+    return out;
+}
+
 auto probe_runtime() -> Json
 {
     auto scene = std::make_shared<SceneDefinition>();
@@ -572,6 +605,7 @@ int main(int argc, char** argv)
         root["fog"] = probe_fog();
         root["parsers"] = probe_parsers();
         root["detection"] = probe_detection();
+        root["target_timing"] = probe_target_timing();
         root["c_abi"] = probe_c_abi();
         root["demo_vision"] = probe_demo_vision();
         root["runtime"] = probe_runtime();

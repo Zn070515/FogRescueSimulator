@@ -124,6 +124,8 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool collisions_enabled = false;
+    double target_service_ms = 0.0;
+    bool target_realtime = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
 };
 
@@ -303,7 +305,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
             "[--algorithm-mode=sync|async] [--sensors=on|off] [--range-fog=<1/m>] "
             "[--localization=on|off] "
-            "[--collisions=on|off] [--entity-velocity=<id>=<vx>,<vy>]");
+            "[--collisions=on|off] [--target-service-ms=<ms>] [--target-realtime] "
+            "[--entity-velocity=<id>=<vx>,<vy>]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -316,6 +319,10 @@ CliOptions parse_args(int argc, char** argv)
         }
         if (arg == "--auto-reset") {
             options.auto_reset = true;
+            continue;
+        }
+        if (arg == "--target-realtime") {
+            options.target_realtime = true;
             continue;
         }
         if (arg.rfind("--window=", 0) == 0) {
@@ -393,6 +400,11 @@ CliOptions parse_args(int argc, char** argv)
             } else {
                 throw std::invalid_argument("--localization must be on or off");
             }
+        } else if (arg.rfind("--target-service-ms=", 0) == 0) {
+            options.target_service_ms = parse_double(arg.substr(20U), "target service time");
+            if (options.target_service_ms < 0.0) {
+                throw std::invalid_argument("--target-service-ms must be non-negative");
+            }
         } else if (arg.rfind("--range-fog=", 0) == 0) {
             options.range_fog_extinction = parse_double(arg.substr(12U), "range fog extinction");
             if (options.range_fog_extinction < 0.0) {
@@ -432,6 +444,9 @@ CliOptions parse_args(int argc, char** argv)
     if (options.obs_delay_ms < 0.0 || options.obs_jitter_ms < 0.0 || options.cmd_delay_ms < 0.0 ||
         options.cmd_jitter_ms < 0.0 || options.speed_sigma < 0.0 || options.steer_sigma < 0.0) {
         throw std::invalid_argument("delays, jitter and noise sigmas must be non-negative");
+    }
+    if (options.target_realtime && options.target_service_ms <= 0.0) {
+        throw std::invalid_argument("--target-realtime requires --target-service-ms>0");
     }
     if (options.range_fog_extinction > 0.0 && !options.sensors_enabled) {
         throw std::invalid_argument("--range-fog requires --sensors=on");
@@ -1086,6 +1101,18 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
                  ? static_cast<double>(*telemetry.last_algorithm_application_time_ns) / 1.0e6
                  : 0.0,
              static_cast<unsigned long long>(session.algorithm_frames_processed())));
+    if (telemetry.target_timing_enabled) {
+        line(fmt("target service=%.2f ms completion=%.1f ms miss=%d dropped=%llu",
+                 telemetry.last_target_service_time_ns.has_value()
+                     ? static_cast<double>(*telemetry.last_target_service_time_ns) / 1.0e6
+                     : 0.0,
+                 telemetry.last_target_completion_time_ns.has_value()
+                     ? static_cast<double>(*telemetry.last_target_completion_time_ns) / 1.0e6
+                     : 0.0,
+                 telemetry.last_target_deadline_missed ? 1 : 0,
+                 static_cast<unsigned long long>(telemetry.target_timing_dropped_jobs)),
+             kColorAccent);
+    }
     line(fmt("events=%zu/%llu dropped=%d", session.events().size(),
              static_cast<unsigned long long>(telemetry.recorded_events),
              telemetry.dropped_events > 0 ? 1 : 0));
@@ -2374,6 +2401,17 @@ auto build_session_config(CliOptions const& options,
             dynamics.motions.push_back(std::move(spec));
         }
         config.entity_dynamics = std::move(dynamics);
+    }
+    if (options.target_service_ms > 0.0) {
+        fogrescue::core::TargetTimingConfig target_timing;
+        target_timing.enabled = true;
+        target_timing.service_time_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.target_service_ms * 1.0e6));
+        if (target_timing.service_time_ns <= 0) {
+            throw std::invalid_argument("--target-service-ms too small");
+        }
+        target_timing.realtime = options.target_realtime;
+        config.target_timing = target_timing;
     }
     if (options.collisions_enabled) {
         fogrescue::core::CollisionConfig collisions;

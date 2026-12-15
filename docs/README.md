@@ -46,6 +46,7 @@
 - [`adr/025-entity-paths-and-collision-events.md`](adr/025-entity-paths-and-collision-events.md) — 动态实体路径行为、碰撞交互事件与任务碰撞规则
 - [`adr/026-fog-attenuated-range-sensors.md`](adr/026-fog-attenuated-range-sensors.md) — 雾区衰减的距离传感器观测模型（ToF/雷达实验切片）
 - [`adr/027-loongarch-cross-build-and-behavior-probe.md`](adr/027-loongarch-cross-build-and-behavior-probe.md) — LoongArch64 交叉编译测试与跨架构行为差异探针
+- [`adr/028-target-timing-service-model.md`](adr/028-target-timing-service-model.md) — 目标芯片算法服务时序模型（Target Timing 队列）
 
 ## 验证报告
 
@@ -86,6 +87,7 @@
 - [`reports/2026-12-15-research-audit-followup.md`](reports/2026-12-15-research-audit-followup.md) — Web 调研结果落地审查（TSan/Release+UBSan/加固编译、clang-tidy、fuzzing、插件契约、checked 像素预算）
 - [`reports/2026-12-15-fog-attenuated-range-sensors.md`](reports/2026-12-15-fog-attenuated-range-sensors.md) — 雾区衰减距离传感器（ToF/雷达实验衰减与几何光程）验证报告
 - [`reports/2026-12-15-loongarch-cross-build-behavior-diff.md`](reports/2026-12-15-loongarch-cross-build-behavior-diff.md) — LoongArch64 交叉编译、QEMU 测试与跨架构行为差异验证报告
+- [`reports/2026-12-15-target-timing-service-model.md`](reports/2026-12-15-target-timing-service-model.md) — Target Timing 目标芯片算法服务时序模型验证报告
 
 ## 基线与配置
 

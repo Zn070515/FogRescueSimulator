@@ -51,6 +51,7 @@ fogrescue_add_test(test_entity_dynamics test_entity_dynamics.cpp core.entity_dyn
 fogrescue_add_test(test_sensors test_sensors.cpp core.sensors)
 fogrescue_add_test(test_localization test_localization.cpp core.localization)
 fogrescue_add_test(test_collision test_collision.cpp core.collision)
+fogrescue_add_test(test_target_timing test_target_timing.cpp core.target_timing)
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
 fogrescue_add_test(test_onnx_model test_onnx_model.cpp core.onnx_model)

@@ -12,7 +12,7 @@
 | QEMU 运行全部测试 | PASS | `ctest --preset linux-loongarch64-cross --output-on-failure --no-tests=error`：38 项中 34 passed、4 skipped（模型运行库测试），含异步 worker、动态库热重载、C ABI、传感器/定位/碰撞/雾/模糊解析器 smoke |
 | 行为探针 | PASS | `fogre_behavior_probe` 输出固定 JSON：时间/延迟队列/RNG/雾光学/JSON 解析/YOLO 解码/C ABI/DemoVision/闭环 Runtime |
 | 行为差异比较器 | PASS | `tools/check_arch_behavior.py` 精确比较离散/结构字段，浮点按 abs/rel 容差；自测 5 tests OK |
-| 原生 vs LoongArch64 行为对比 | PASS | 190 字段（68 浮点）全部等价，max_abs=0.000e+00 / max_rel=0.000e+00；`RESULT: PASS` |
+| 原生 vs LoongArch64 行为对比 | PASS | 后续 ADR-028 增加 target_timing 段后为 232 字段（68 浮点）全部等价，max_abs=0.000e+00 / max_rel=0.000e+00；`RESULT: PASS` |
 | CI 接入 | PASS（本地配置；远端待下次 push 验证） | `.github/workflows/ci.yml` 新增 `loongarch64-cross` job；RA-013/RA-010/PR 模板更新 |
 | Windows 默认测试 | PASS | 38/38 tests passed（新增 `core.behavior_probe`） |
 
@@ -22,7 +22,7 @@
 |---|---|---|
 | LoongArch64 交叉编译（GCC 13.3.0 + warnings-as-errors） | PASS | `cmake --preset linux-loongarch64-cross && cmake --build --preset linux-loongarch64-cross` |
 | LoongArch64 QEMU CTest | PASS | 38 项：34 passed、4 skipped |
-| 跨架构行为比较 | PASS | `python3 tools/check_arch_behavior.py --native build/behavior-native.json --target build/behavior-loongarch.json`：190 fields / 68 floats，max diff 0 |
+| 跨架构行为比较 | PASS | `python3 tools/check_arch_behavior.py --native build/behavior-native.json --target build/behavior-loongarch.json`：232 fields / 68 floats，max diff 0 |
 | 行为比较器自测 | PASS | `uv run --no-sync python tools/test_check_arch_behavior.py -v`：5 tests OK |
 | Windows MSVC Debug CTest | PASS | 38/38 tests passed |
 | WSL ASan+UBSan（native） | PASS | 38 项中 34 passed、4 skipped，无 sanitizer 报告 |

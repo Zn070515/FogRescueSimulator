@@ -18,6 +18,7 @@
 #include "fogrescue/core/scene.hpp"
 #include "fogrescue/core/sensors.hpp"
 #include "fogrescue/core/session.hpp"
+#include "fogrescue/core/target_timing.hpp"
 #include "fogrescue/core/vehicle.hpp"
 #include "fogrescue/core/world.hpp"
 
@@ -58,6 +59,11 @@ struct AlgorithmTimingRecord
     TimeNs application_time_ns = 0;
     std::uint64_t wall_duration_ns = 0;
     bool applied = false;
+    /// Present when target timing is enabled (experimental chip service model).
+    std::optional<TimeNs> target_start_time_ns;
+    std::optional<TimeNs> target_completion_time_ns;
+    std::optional<DurationNs> target_service_time_ns;
+    bool target_deadline_missed = false;
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
@@ -128,6 +134,8 @@ struct RuntimeConfig
     std::optional<LocalizationConfig> localization;
     /// Optional experimental vehicle/entity collision event detection.
     std::optional<CollisionConfig> collisions;
+    /// Optional experimental target-compute timing service model.
+    std::optional<TargetTimingConfig> target_timing;
     RuntimeHistoryConfig history{};
 };
 
@@ -175,6 +183,9 @@ class SimulationRuntime
     /// Bounded history and monotonic total of objective collision events.
     auto collision_events() const noexcept -> std::vector<EntityCollisionEvent> const&;
     auto collision_event_count() const noexcept -> std::uint64_t;
+
+    /// Number of pending target-timing results superseded by latest-wins.
+    auto target_timing_dropped_jobs() const noexcept -> std::uint64_t;
 
     auto is_healthy() const noexcept -> bool;
     auto error_count() const noexcept -> std::size_t;
@@ -231,13 +242,20 @@ class SimulationRuntime
 
    private:
     struct Worker;
+    struct TargetTimingState;
 
     void rebuild_io();
     void submit_command(AlgorithmCommandIntent const& intent, TimeNs issued_time_ns);
     void record_error(std::string message);
+    void handle_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
+                                 std::uint64_t wall_duration_ns, TimeNs result_ready_time_ns,
+                                 bool stale);
+    void drain_target_timing(TimeNs now_ns);
     void apply_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                 std::uint64_t wall_duration_ns, TimeNs application_time_ns,
-                                bool stale);
+                                bool stale,
+                                std::optional<TargetTimingCompletion> target_timing = {},
+                                bool target_deadline_missed = false);
 
     RuntimeConfig config_;
     IAlgorithm* algorithm_ = nullptr;
@@ -254,6 +272,7 @@ class SimulationRuntime
     std::unique_ptr<CollisionDetector> collision_detector_;
     std::vector<EntityCollisionEvent> collision_events_;
     std::uint64_t total_collision_events_ = 0;
+    std::unique_ptr<TargetTimingState> target_timing_;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;
     std::unique_ptr<CommandChannel> command_channel_;

@@ -152,6 +152,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.sensors = config_.sensors;
     workbench_config.runtime.localization = config_.localization;
     workbench_config.runtime.collisions = config_.collisions;
+    workbench_config.runtime.target_timing = config_.target_timing;
     workbench_config.log.max_events = 2048;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
@@ -627,6 +628,15 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["mission_status"] = t.mission_status;
     telemetry_json["mission_events_recorded"] = t.mission_events_recorded;
     telemetry_json["collision_events_recorded"] = t.collision_events_recorded;
+    telemetry_json["target_timing_enabled"] = t.target_timing_enabled;
+    telemetry_json["target_timing_dropped_jobs"] = t.target_timing_dropped_jobs;
+    if (t.last_target_service_time_ns.has_value()) {
+        telemetry_json["last_target_service_time_ns"] = *t.last_target_service_time_ns;
+    }
+    if (t.last_target_completion_time_ns.has_value()) {
+        telemetry_json["last_target_completion_time_ns"] = *t.last_target_completion_time_ns;
+    }
+    telemetry_json["last_target_deadline_missed"] = t.last_target_deadline_missed;
     root["telemetry"] = std::move(telemetry_json);
 
     if (latest_captured_frame_.has_value()) {

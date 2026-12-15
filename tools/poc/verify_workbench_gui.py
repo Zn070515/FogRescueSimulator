@@ -32,6 +32,7 @@ def main() -> int:
     parser.add_argument("--expect-debug-text", action="append", default=[])
     parser.add_argument("--expect-sensors", action="store_true")
     parser.add_argument("--expect-range-fog", type=float, default=None)
+    parser.add_argument("--expect-target-service-ms", type=float, default=None)
     parser.add_argument("--expect-localization", action="store_true")
     args = parser.parse_args()
 
@@ -100,20 +101,28 @@ def main() -> int:
           "latest observation age/latency are non-negative")
 
     debug = state.get("latest_debug_output") or {}
-    check(debug.get("matched") is True, "debug output matched latest observation frame")
-    check(int(debug.get("source_frame_id", -1)) == int(observation.get("frame_id", -2)),
-          "debug output source_frame_id matches observation frame_id")
-    if active_algorithm_id == "DemoVisionAlgorithm":
-        check(len(debug.get("detections", [])) >= 1,
-              "algorithm produced at least one detection for overlay")
-        check(any("road_center_x=" in text for text in debug.get("texts", [])),
-              "algorithm debug texts contain road_center_x")
+    target_delayed = (args.expect_target_service_ms is not None and
+                      debug.get("matched") is not True)
+    if target_delayed:
+        # Target timing intentionally delays result delivery past the last
+        # observation step, so the latest frame may have no applied result yet.
+        check(int(debug.get("expected_frame_id", -1)) == int(observation.get("frame_id", -2)),
+              "debug result pending for latest frame under target timing delay")
     else:
-        check(len(debug.get("texts", [])) >= 1,
-              f"active algorithm {active_algorithm_id} produced debug text")
-    for needle in args.expect_debug_text:
-        check(any(needle in text for text in debug.get("texts", [])),
-              f"debug texts contain {needle!r}")
+        check(debug.get("matched") is True, "debug output matched latest observation frame")
+        check(int(debug.get("source_frame_id", -1)) == int(observation.get("frame_id", -2)),
+              "debug output source_frame_id matches observation frame_id")
+        if active_algorithm_id == "DemoVisionAlgorithm":
+            check(len(debug.get("detections", [])) >= 1,
+                  "algorithm produced at least one detection for overlay")
+            check(any("road_center_x=" in text for text in debug.get("texts", [])),
+                  "algorithm debug texts contain road_center_x")
+        else:
+            check(len(debug.get("texts", [])) >= 1,
+                  f"active algorithm {active_algorithm_id} produced debug text")
+        for needle in args.expect_debug_text:
+            check(any(needle in text for text in debug.get("texts", [])),
+                  f"debug texts contain {needle!r}")
 
     captured = state.get("latest_captured_frame") or {}
     check(captured.get("source") == "screen_capture", "latest captured frame source is screen_capture")
@@ -143,6 +152,14 @@ def main() -> int:
             < 1e-9,
             f"range fog extinction matches {args.expect_range_fog}",
         )
+
+    if args.expect_target_service_ms is not None:
+        telemetry = state.get("telemetry") or {}
+        check(telemetry.get("target_timing_enabled") is True,
+              "target timing service enabled in state")
+        service_ns = int(telemetry.get("last_target_service_time_ns", -1))
+        check(abs(service_ns / 1.0e6 - args.expect_target_service_ms) < 1e-9,
+              f"target service time matches {args.expect_target_service_ms} ms")
 
     if args.expect_localization:
         loc = state.get("localization") or {}
