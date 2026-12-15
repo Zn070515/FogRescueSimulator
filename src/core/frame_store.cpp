@@ -382,12 +382,18 @@ struct ExperimentFrameStore::Impl
             stats.frames_dropped_io++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
         }
-        const std::uint64_t record_total = kRecordHeaderSize + payload_bytes;
-        if (kFileHeaderSize + record_total > config.max_bytes) {
+        if (payload_bytes > std::numeric_limits<std::uint64_t>::max() - kRecordHeaderSize) {
             stats.frames_dropped_budget++;
             return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
         }
-        if (current_bytes + record_total > config.max_bytes) {
+        const std::uint64_t record_total = kRecordHeaderSize + payload_bytes;
+        if (record_total > config.max_bytes - kFileHeaderSize) {
+            stats.frames_dropped_budget++;
+            return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
+        }
+        const bool exceeds_budget =
+            current_bytes > config.max_bytes || record_total > config.max_bytes - current_bytes;
+        if (exceeds_budget) {
             if (config.overflow == FrameStoreOverflow::kDropNew || active.empty()) {
                 stats.frames_dropped_budget++;
                 return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedBudget, {}};
@@ -396,22 +402,25 @@ struct ExperimentFrameStore::Impl
             // compaction is amortized over many subsequent frames. If the new
             // record itself is large, continue evicting until it fits.
             const std::uint64_t reclaim_target = config.max_bytes / 2U;
+            std::uint64_t evicted_now = 0U;
             while (!active.empty() && current_bytes > reclaim_target) {
                 current_bytes -= active.front().total_bytes;
                 active.pop_front();
-                stats.frames_evicted++;
+                ++evicted_now;
             }
-            while (!active.empty() && current_bytes + record_total > config.max_bytes) {
+            while (!active.empty() && (current_bytes > config.max_bytes ||
+                                       record_total > config.max_bytes - current_bytes)) {
                 current_bytes -= active.front().total_bytes;
                 active.pop_front();
-                stats.frames_evicted++;
+                ++evicted_now;
             }
-            stats.current_bytes = current_bytes;
-            stats.active_records = active.size();
             if (!compact_survivors()) {
                 stats.frames_dropped_io++;
                 return FrameStoreStoreResult{FrameStoreStoreStatus::kDroppedIo, {}};
             }
+            stats.frames_evicted += evicted_now;
+            stats.current_bytes = current_bytes;
+            stats.active_records = active.size();
         }
         return append_record(frame, payload_bytes);
     }

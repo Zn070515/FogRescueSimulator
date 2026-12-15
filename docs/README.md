@@ -102,6 +102,7 @@
 - [`reports/2026-12-15-system-semantics-sprint.md`](reports/2026-12-15-system-semantics-sprint.md) — System Semantics Sprint 验证报告（Target Timing、虚实位姿契约、定位策略、多速率调度、Manifest v3/回放/录制预算）
 - [`reports/2026-12-15-developer-preview-sprint.md`](reports/2026-12-15-developer-preview-sprint.md) — Developer Preview / 实验场景库 / C SDK 示例 / 可配置双视角 / CPack ZIP 验证报告
 - [`reports/2026-12-15-binary-frame-store.md`](reports/2026-12-15-binary-frame-store.md) — 二进制帧侧车存储（FGFS v1）与回放验证报告
+- [`reports/2026-12-15-code-review-hardening.md`](reports/2026-12-15-code-review-hardening.md) — 业务逻辑 / 生命周期 / RAII / 异常输入与崩溃隐患审阅加固报告
 
 ## 其他文档
 

@@ -722,6 +722,32 @@ void WorkbenchSession::save_experiment_json(std::filesystem::path const& path) c
         std::filesystem::create_directories(path.parent_path());
     }
     controller_->save_experiment_json(path);
+    if (!config_.frame_store_enabled) {
+        return;
+    }
+    const std::filesystem::path source_sidecar =
+        config_.output_dir / core::kFrameStoreDefaultFileName;
+    const std::filesystem::path destination_dir =
+        path.parent_path().empty() ? std::filesystem::current_path() : path.parent_path();
+    const std::filesystem::path destination_sidecar =
+        destination_dir / core::kFrameStoreDefaultFileName;
+    std::error_code exists_error;
+    if (!std::filesystem::exists(source_sidecar, exists_error) || exists_error) {
+        return;
+    }
+    std::error_code equivalent_error;
+    if (std::filesystem::exists(destination_sidecar, equivalent_error) && !equivalent_error &&
+        std::filesystem::equivalent(source_sidecar, destination_sidecar, equivalent_error) &&
+        !equivalent_error) {
+        return;
+    }
+    std::error_code copy_error;
+    std::filesystem::copy_file(source_sidecar, destination_sidecar,
+                               std::filesystem::copy_options::overwrite_existing, copy_error);
+    if (copy_error) {
+        throw std::runtime_error("failed to copy frame store sidecar next to saved experiment: " +
+                                 copy_error.message());
+    }
 }
 
 void WorkbenchSession::save_experiment_csv(std::filesystem::path const& path) const

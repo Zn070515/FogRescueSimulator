@@ -1,6 +1,8 @@
 #include "replay_workspace.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
@@ -45,7 +47,38 @@ auto int_or(Json const& object, char const* key, std::int64_t fallback = 0) -> s
     if (it == object.end() || !it->is_number()) {
         return fallback;
     }
-    return it->get<std::int64_t>();
+    if (it->is_number_unsigned()) {
+        const auto value = it->get<std::uint64_t>();
+        if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            return fallback;
+        }
+        return static_cast<std::int64_t>(value);
+    }
+    if (it->is_number_integer()) {
+        return it->get<std::int64_t>();
+    }
+    if (it->is_number_float()) {
+        const double value = it->get<double>();
+        if (!std::isfinite(value) ||
+            value < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+            value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+            return fallback;
+        }
+        return static_cast<std::int64_t>(value);
+    }
+    return fallback;
+}
+
+auto object_or(Json const& object, char const* key) -> Json
+{
+    if (!object.is_object()) {
+        return Json::object();
+    }
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_object()) {
+        return Json::object();
+    }
+    return *it;
 }
 
 auto parse_payload(std::string const& text) -> Json
@@ -116,14 +149,14 @@ auto format_lines(Json const& metadata) -> std::vector<std::string>
         lines.emplace_back("metadata: unavailable");
         return lines;
     }
-    const Json run = metadata.value("run_config", Json::object());
-    const Json vehicle = metadata.value("vehicle", Json::object());
-    const Json mission = metadata.value("mission", Json::object());
-    const Json recording = metadata.value("recording", Json::object());
-    const Json sensors = run.value("sensors", Json::object());
-    const Json localization = run.value("localization", Json::object());
-    const Json collisions = run.value("collisions", Json::object());
-    const Json timing = run.value("target_timing", Json::object());
+    const Json run = object_or(metadata, "run_config");
+    const Json vehicle = object_or(metadata, "vehicle");
+    const Json mission = object_or(metadata, "mission");
+    const Json recording = object_or(metadata, "recording");
+    const Json sensors = object_or(run, "sensors");
+    const Json localization = object_or(run, "localization");
+    const Json collisions = object_or(run, "collisions");
+    const Json timing = object_or(run, "target_timing");
     lines.push_back("scenario: " + string_or(metadata, "scenario_id") + " [" +
                     (run.is_object() ? string_or(run, "scene_status") : "-") + "]");
     lines.push_back("algorithm: " + string_or(metadata, "algorithm_id") +
@@ -239,7 +272,11 @@ auto ReplayWorkspace::reload() -> bool
     std::sort(generations.begin(), generations.end());
     state_.generations = std::move(generations);
     const Json metadata = parse_payload(log_.metadata_json);
-    state_.metadata_lines = format_lines(metadata);
+    try {
+        state_.metadata_lines = format_lines(metadata);
+    } catch (std::exception const&) {
+        state_.metadata_lines = {"metadata: unavailable"};
+    }
     load_frame_store_sidecar();
     state_.generation_index = state_.generations.empty() ? 0U : state_.generations.size() - 1U;
     rebuild_generation(false);
@@ -269,7 +306,8 @@ void ReplayWorkspace::load_frame_store_sidecar()
     }
     if (file.empty()) {
         for (auto const& event : log_.events) {
-            if (event.kind != "observation") {
+            if (event.kind != "observation" ||
+                event.payload_json.find("\"frame_store\"") == std::string::npos) {
                 continue;
             }
             const Json payload = parse_payload(event.payload_json);
@@ -291,8 +329,10 @@ void ReplayWorkspace::load_frame_store_sidecar()
         return;
     }
     state_.frame_store_file = file;
+    const std::filesystem::path candidate(file);
     if (file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
-        file == "." || file == "..") {
+        file.find(':') != std::string::npos || file == "." || file == ".." ||
+        candidate.filename().string() != file) {
         state_.frame_store_error = "invalid frame store filename in manifest";
         return;
     }
@@ -339,11 +379,13 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
         }
         generation_events_.push_back(event);
         if (event.kind == "observation") {
-            const Json payload = parse_payload(event.payload_json);
-            const bool has_store_ref = payload.is_object() && payload.contains("frame_store") &&
-                                       payload.at("frame_store").is_object();
-            const bool has_inline = payload.is_object() && payload.contains("frame_pixels_base64");
-            if (has_store_ref || has_inline || bool_or(payload, "frame_pixels_recorded")) {
+            const std::string& payload = event.payload_json;
+            const bool has_marker =
+                payload.find("\"frame_store\"") != std::string::npos ||
+                payload.find("\"frame_pixels_base64\"") != std::string::npos ||
+                payload.find("\"frame_pixels_recorded\":true") != std::string::npos ||
+                payload.find("\"frame_pixels_recorded\": true") != std::string::npos;
+            if (has_marker) {
                 ++state_.frames_with_pixels;
             }
         }
@@ -561,14 +603,16 @@ void ReplayWorkspace::update_frame_preview()
         if (!bool_or(payload, "frame_pixels_recorded") && !has_store_ref) {
             continue;
         }
-        const int width = static_cast<int>(int_or(payload, "width", 0));
-        const int height = static_cast<int>(int_or(payload, "height", 0));
+        const std::int64_t width_raw = int_or(payload, "width", 0);
+        const std::int64_t height_raw = int_or(payload, "height", 0);
         const std::string format = string_or(payload, "pixel_format", "rgb8");
-        if (width <= 0 || height <= 0) {
+        if (width_raw <= 0 || height_raw <= 0 || width_raw > 65536 || height_raw > 65536) {
             preview.note = "recorded frame metadata invalid";
             state_.frame = std::move(preview);
             return;
         }
+        const int width = static_cast<int>(width_raw);
+        const int height = static_cast<int>(height_raw);
         const auto frame_id = static_cast<std::uint64_t>(int_or(payload, "frame_id", 0));
         const auto generation = static_cast<std::uint64_t>(int_or(
             payload, "session_generation", static_cast<std::int64_t>(event.session_generation)));
@@ -607,6 +651,8 @@ void ReplayWorkspace::update_frame_preview()
             if (has_cached_frame_ && cached_from_store_ && frame_id == cached_frame_id_ &&
                 generation == cached_generation_ &&
                 record_index == static_cast<std::uint64_t>(cached_record_index_) &&
+                state_.frame.frame_id == cached_frame_id_ &&
+                state_.frame.generation == cached_generation_ && state_.frame.from_frame_store &&
                 !state_.frame.rgb.empty()) {
                 preview = state_.frame;
                 preview.note.clear();
@@ -677,7 +723,9 @@ void ReplayWorkspace::update_frame_preview()
             return;
         }
         if (has_cached_frame_ && !cached_from_store_ && frame_id == cached_frame_id_ &&
-            generation == cached_generation_ && !state_.frame.rgb.empty()) {
+            generation == cached_generation_ && state_.frame.frame_id == cached_frame_id_ &&
+            state_.frame.generation == cached_generation_ && !state_.frame.from_frame_store &&
+            !state_.frame.rgb.empty()) {
             preview = state_.frame;
             preview.note.clear();
             state_.frame = std::move(preview);

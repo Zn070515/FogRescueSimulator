@@ -262,6 +262,55 @@ int main()
         FOGRE_CHECK(ref_indices.size() == 5U);
     }
 
+    // Robustness sweep: every truncation and single-byte corruption of a small
+    // valid sidecar either rejects with FrameStoreError or reads safely.
+    {
+        const auto base_path = temp_dir / "robust_base.frames.bin";
+        FrameStoreConfig config;
+        config.path = base_path;
+        config.max_bytes = 4096U;
+        ExperimentFrameStore store(config);
+        const Frame frame1 = make_frame(1, 1, 2, 2, PixelFormat::kRgb8, 4);
+        const Frame frame2 = make_frame(2, 1, 2, 2, PixelFormat::kGray8, 5);
+        FOGRE_CHECK(store.store(frame1).status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(store.store(frame2).status == FrameStoreStoreStatus::kStored);
+        store.close();
+        std::vector<std::uint8_t> bytes;
+        {
+            std::ifstream in(base_path, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        FOGRE_CHECK(!bytes.empty());
+        const auto mutant_path = temp_dir / "robust_mutant.frames.bin";
+        auto exercise = [&](std::vector<std::uint8_t> const& data) {
+            {
+                std::ofstream out(mutant_path, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<char const*>(data.data()),
+                          static_cast<std::streamsize>(data.size()));
+            }
+            try {
+                FrameStoreReader reader(mutant_path);
+                for (auto const& record : reader.records()) {
+                    try {
+                        const auto payload = reader.read_payload(record);
+                        FOGRE_CHECK(!payload.empty());
+                    } catch (FrameStoreError const&) {
+                    }
+                }
+            } catch (FrameStoreError const&) {
+            }
+        };
+        for (std::size_t cut = 0; cut < bytes.size(); ++cut) {
+            exercise(std::vector<std::uint8_t>(bytes.begin(),
+                                               bytes.begin() + static_cast<std::ptrdiff_t>(cut)));
+        }
+        for (std::size_t index = 0; index < bytes.size(); ++index) {
+            std::vector<std::uint8_t> mutated = bytes;
+            mutated[index] ^= 0xA5U;
+            exercise(mutated);
+        }
+    }
+
     // Disabled store creates no file; IO failure is reported without throwing
     // from store(); invalid budgets are rejected up front.
     {

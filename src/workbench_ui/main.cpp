@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -997,30 +998,57 @@ auto summarize_event(std::string const& kind, std::string const& payload_json) -
         }
         return it->get<double>();
     };
+    auto unsigned_field = [&](char const* key, std::uint64_t fallback = 0ULL) -> std::uint64_t {
+        auto it = payload.find(key);
+        if (it == payload.end() || !it->is_number()) {
+            return fallback;
+        }
+        if (it->is_number_unsigned()) {
+            return it->get<std::uint64_t>();
+        }
+        if (it->is_number_integer()) {
+            const auto signed_value = it->get<std::int64_t>();
+            return signed_value >= 0 ? static_cast<std::uint64_t>(signed_value) : fallback;
+        }
+        return fallback;
+    };
+    auto int_field = [&](char const* key, int fallback = 0) -> int {
+        const std::uint64_t value = unsigned_field(key, static_cast<std::uint64_t>(fallback));
+        if (value > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            return fallback;
+        }
+        return static_cast<int>(value);
+    };
+    auto bool_field = [&](char const* key, bool fallback = false) -> bool {
+        auto it = payload.find(key);
+        if (it == payload.end() || !it->is_boolean()) {
+            return fallback;
+        }
+        return it->get<bool>();
+    };
     if (kind == "session_start") {
         return fmt("start generation=%llu",
-                   static_cast<unsigned long long>(payload.value("generation", 0ULL)));
+                   static_cast<unsigned long long>(unsigned_field("generation")));
     }
     if (kind == "session_reset") {
         return fmt("reset gen %llu -> %llu",
-                   static_cast<unsigned long long>(payload.value("old_generation", 0ULL)),
-                   static_cast<unsigned long long>(payload.value("new_generation", 0ULL)));
+                   static_cast<unsigned long long>(unsigned_field("old_generation")),
+                   static_cast<unsigned long long>(unsigned_field("new_generation")));
     }
     if (kind == "frame_submit") {
         return fmt("frame #%llu gen=%llu %dx%d %s %s",
-                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
-                   static_cast<unsigned long long>(payload.value("session_generation", 0ULL)),
-                   payload.value("width", 0), payload.value("height", 0),
-                   string_field("pixel_format").c_str(), string_field("result").c_str());
+                   static_cast<unsigned long long>(unsigned_field("frame_id")),
+                   static_cast<unsigned long long>(unsigned_field("session_generation")),
+                   int_field("width"), int_field("height"), string_field("pixel_format").c_str(),
+                   string_field("result").c_str());
     }
     if (kind == "observation") {
         const double capture = number_field("capture_time_ns");
         const double delivery = number_field("actual_delivery_time_ns");
         return fmt("frame #%llu delivered %.1fms %s %dx%d%s",
-                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
-                   (delivery - capture) / 1.0e6, string_field("source").c_str(),
-                   payload.value("width", 0), payload.value("height", 0),
-                   payload.value("frame_pixels_recorded", false) ? " pixels" : "");
+                   static_cast<unsigned long long>(unsigned_field("frame_id")),
+                   (delivery - capture) / 1.0e6, string_field("source").c_str(), int_field("width"),
+                   int_field("height"), bool_field("frame_pixels_recorded") ? " pixels" : "");
     }
     if (kind == "debug_output") {
         const std::size_t texts =
@@ -1030,25 +1058,24 @@ auto summarize_event(std::string const& kind, std::string const& payload_json) -
                 ? payload["detections"].size()
                 : 0U;
         return fmt("frame #%llu texts=%zu detections=%zu",
-                   static_cast<unsigned long long>(payload.value("source_frame_id", 0ULL)), texts,
+                   static_cast<unsigned long long>(unsigned_field("source_frame_id")), texts,
                    detections);
     }
     if (kind == "algorithm_timing") {
         return fmt("frame #%llu wall=%.2fms applied=%s",
-                   static_cast<unsigned long long>(payload.value("frame_id", 0ULL)),
-                   number_field("wall_duration_ns") / 1.0e6,
-                   payload.value("applied", false) ? "yes" : "no");
+                   static_cast<unsigned long long>(unsigned_field("frame_id")),
+                   number_field("wall_duration_ns") / 1.0e6, bool_field("applied") ? "yes" : "no");
     }
     if (kind == "effective_command") {
         return fmt("cmd #%llu v=%.3f%+.3f->%.3f steer=%.4f%+.4f->%.4f",
-                   static_cast<unsigned long long>(payload.value("command_sequence", 0ULL)),
+                   static_cast<unsigned long long>(unsigned_field("command_sequence")),
                    number_field("original_speed_mps"), number_field("speed_noise_delta_mps"),
                    number_field("effective_speed_mps"), number_field("original_steering_value"),
                    number_field("steering_noise_delta"), number_field("effective_steering_value"));
     }
     if (kind == "parameter_change") {
         return fmt("%s=%s applied=%s", string_field("name").c_str(), string_field("value").c_str(),
-                   payload.value("applied", false) ? "yes" : "no");
+                   bool_field("applied") ? "yes" : "no");
     }
     if (kind == "mission_event") {
         return fmt("rule=%s type=%s label=%s", string_field("rule_id").c_str(),

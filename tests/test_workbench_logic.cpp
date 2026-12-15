@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -785,6 +786,85 @@ int main()
             FOGRE_CHECK(evicted_workspace.state().frame.note.find("not found") !=
                         std::string::npos);
         }
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
+
+    // Malformed-but-valid experiment metadata/payload robustness: nested JSON
+    // wrong types, Windows drive-colon sidecar names and out-of-range integer
+    // fields must never throw out of reload/cursor updates.
+    {
+        using Json = nlohmann::json;
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_replay_malformed_test";
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+        std::filesystem::create_directories(temp_dir);
+        const auto log_path = temp_dir / "experiment.json";
+
+        const Json metadata = {{"manifest_version", 4},
+                               {"run_config", "not-an-object"},
+                               {"vehicle", Json::array()},
+                               {"mission", 123},
+                               {"recording", Json::array()}};
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(rec_config, metadata.dump());
+            recorder.record(0, "session_start", R"({"generation":1})", 1);
+            const Json payload = {
+                {"frame_id", 1},
+                {"session_generation", 1},
+                {"capture_time_ns", 5'000'000},
+                {"width", 2},
+                {"height", 2},
+                {"pixel_format", "rgb8"},
+                {"frame_pixels_recorded", true},
+                {"frame_store",
+                 {{"file", "bad:sidecar.bin"}, {"record_index", 0}, {"payload_bytes", 12}}}};
+            recorder.record(10'000'000, "observation", payload.dump(), 1);
+            recorder.save_json(log_path);
+        }
+        ReplayWorkspaceConfig config;
+        config.log_path = log_path;
+        config.supplied_any_option = true;
+        ReplayWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "loaded");
+        FOGRE_CHECK(!workspace.state().metadata_lines.empty());
+        FOGRE_CHECK(workspace.state().frame_store_file == "bad:sidecar.bin");
+        FOGRE_CHECK(!workspace.state().frame_store_loaded);
+        FOGRE_CHECK(workspace.state().frame_store_error.find("invalid") != std::string::npos);
+        workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(workspace.state().frame.note.find("sidecar") != std::string::npos);
+
+        const auto malformed_payload_path = temp_dir / "malformed_payload.json";
+        {
+            fogrescue::core::ExperimentRecorderConfig rec_config;
+            rec_config.max_events = 16;
+            fogrescue::core::ExperimentRecorder recorder(rec_config, R"({"manifest_version":4})");
+            const Json payload = {{"frame_id", 1},
+                                  {"session_generation", 1},
+                                  {"capture_time_ns", 5'000'000},
+                                  {"width", 2},
+                                  {"height", 2},
+                                  {"pixel_format", "rgb8"},
+                                  {"frame_pixels_recorded", true},
+                                  {"frame_store",
+                                   {{"file", "experiment.frames.bin"},
+                                    {"record_index", std::numeric_limits<std::uint64_t>::max()}}}};
+            recorder.record(10'000'000, "observation", payload.dump(), 1);
+            recorder.save_json(malformed_payload_path);
+        }
+        ReplayWorkspaceConfig payload_config;
+        payload_config.log_path = malformed_payload_path;
+        payload_config.supplied_any_option = true;
+        ReplayWorkspace payload_workspace(payload_config);
+        FOGRE_CHECK(payload_workspace.state().status == "loaded");
+        payload_workspace.set_cursor_time(10'000'000);
+        FOGRE_CHECK(payload_workspace.state().frame.rgb.empty());
+        FOGRE_CHECK(payload_workspace.state().frame.note.find("reference invalid") !=
+                    std::string::npos);
+        FOGRE_CHECK(!payload_workspace.state_json().empty());
         std::filesystem::remove_all(temp_dir, ignored);
     }
 
