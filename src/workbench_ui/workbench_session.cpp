@@ -10,6 +10,7 @@
 #include "fogrescue/algorithms/onnx_model_algorithm.hpp"
 #include "fogrescue/algorithms/tflite_model_algorithm.hpp"
 #include "fogrescue/core/dynamic_algorithm.hpp"
+#include "fogrescue/core/file_replace.hpp"
 #include "fogrescue/core/model_profile.hpp"
 #include "fogrescue/core/sha256.hpp"
 #include "fogrescue/core/vehicle.hpp"
@@ -851,12 +852,23 @@ void WorkbenchSession::save_experiment_json(std::filesystem::path const& path) c
         !equivalent_error) {
         return;
     }
+    std::filesystem::path temp_sidecar = destination_sidecar;
+    temp_sidecar += ".tmp";
     std::error_code copy_error;
-    std::filesystem::copy_file(source_sidecar, destination_sidecar,
+    std::filesystem::copy_file(source_sidecar, temp_sidecar,
                                std::filesystem::copy_options::overwrite_existing, copy_error);
     if (copy_error) {
+        std::error_code ignored;
+        std::filesystem::remove(temp_sidecar, ignored);
         throw std::runtime_error("failed to copy frame store sidecar next to saved experiment: " +
                                  copy_error.message());
+    }
+    std::error_code replace_error;
+    if (!core::replace_file_safely(temp_sidecar, destination_sidecar, replace_error)) {
+        std::error_code ignored;
+        std::filesystem::remove(temp_sidecar, ignored);
+        throw std::runtime_error("failed to finalize frame store sidecar copy: " +
+                                 replace_error.message());
     }
 }
 
@@ -918,6 +930,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
         {"frames_dropped_budget", frame_store.frames_dropped_budget},
         {"frames_dropped_io", frame_store.frames_dropped_io},
         {"frames_dropped_queue", frame_store.frames_dropped_queue},
+        {"frames_queued", frame_store.frames_queued},
         {"frames_evicted", frame_store.frames_evicted},
         {"frames_compressed", frame_store.frames_compressed},
         {"frames_inter", frame_store.frames_inter},
@@ -938,6 +951,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
     Json telemetry_json = Json::object();
     telemetry_json["sim_time_ns"] = t.sim_time_ns;
     telemetry_json["generation"] = t.generation;
+    telemetry_json["identity_epoch"] = t.identity_epoch;
     telemetry_json["paused"] = t.paused;
     telemetry_json["healthy"] = t.healthy;
     telemetry_json["observation_pending"] = t.observation_pending;
@@ -962,6 +976,11 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["recorded_events"] = t.recorded_events;
     telemetry_json["dropped_events"] = t.dropped_events;
     telemetry_json["frame_pixels_truncated"] = t.frame_pixels_truncated;
+    telemetry_json["frame_store_flush_ok"] = t.frame_store_flush_ok;
+    telemetry_json["frame_store_committed_frames"] = t.frame_store_committed_frames;
+    telemetry_json["frame_store_failed_frames"] = t.frame_store_failed_frames;
+    telemetry_json["frame_store_evicted_frames"] = t.frame_store_evicted_frames;
+    telemetry_json["resimulation_capable"] = t.resimulation_capable;
     if (t.latest_frame_age_ns.has_value()) {
         telemetry_json["latest_frame_age_ms"] = static_cast<double>(*t.latest_frame_age_ns) / 1.0e6;
     }
@@ -1007,7 +1026,8 @@ auto WorkbenchSession::export_state_json() const -> std::string
                     {"dropped", stats.dropped},
                     {"cancelled", stats.cancelled},
                     {"result_dropped", stats.result_dropped},
-                    {"deadline_missed", stats.deadline_missed}};
+                    {"deadline_missed", stats.deadline_missed},
+                    {"delivery_deadline_missed", stats.delivery_deadline_missed}};
     };
     telemetry_json["task_stats"] = {{"observation", task_stats_json(t.observation_task_stats)},
                                     {"decision", task_stats_json(t.decision_task_stats)},

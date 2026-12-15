@@ -17,6 +17,8 @@ namespace fogrescue::core {
 /// state do not share a write channel). UNCALIBRATED engineering model.
 struct LocalizationSample
 {
+    /// Runtime-assigned measurement ID for Observation Tape traceability.
+    std::uint64_t sample_id = 0;
     /// Simulation time at which this measurement is produced.
     TimeNs sample_time_ns = 0;
     /// Historical truth timestamp whose pose was measured (t - latency, clamped

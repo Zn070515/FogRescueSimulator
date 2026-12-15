@@ -32,13 +32,16 @@
 #include "fogrescue/core/render_model.hpp"
 #include "fogrescue/core/resimulation.hpp"
 #include "fogrescue/core/screen_camera.hpp"
+#include "fogrescue/core/sha256.hpp"
 #include "fogrescue/core/vehicle_camera.hpp"
+#include "fogrescue/render/observation_source.hpp"
 #include "fogrescue/render/renderer.hpp"
 
 namespace {
 
 using Json = nlohmann::json;
 using fogrescue::core::IAlgorithm;
+using fogrescue::core::ResimulationAlgorithmIdentity;
 using fogrescue::core::ResimulationOptions;
 using fogrescue::core::ResimulationPlan;
 using fogrescue::core::ResimulationResult;
@@ -60,12 +63,14 @@ struct Args
     std::filesystem::path model_profile_path;
     std::filesystem::path model_path;
     std::filesystem::path runtime_library_path;
+    bool closed_loop = false;
 };
 
 struct BuiltAlgorithm
 {
     std::unique_ptr<IAlgorithm> algorithm;
     std::string label;
+    ResimulationAlgorithmIdentity identity;
 };
 
 auto parse_u64(std::string const& text, char const* what) -> std::uint64_t
@@ -143,7 +148,9 @@ auto parse_args(int argc, char** argv) -> Args
         auto value_of = [&](char const* prefix) -> std::string {
             return arg.substr(std::string(prefix).size());
         };
-        if (arg.rfind("--generation=", 0) == 0) {
+        if (arg == "--closed-loop") {
+            args.closed_loop = true;
+        } else if (arg.rfind("--generation=", 0) == 0) {
             args.generation = parse_u64(value_of("--generation="), "generation");
         } else if (arg.rfind("--out-dir=", 0) == 0) {
             args.out_dir = value_of("--out-dir=");
@@ -210,11 +217,12 @@ auto parse_args(int argc, char** argv) -> Args
             }
         }
     }
-    if (args.experiment_path.empty() || args.out_dir.empty() || args.times_ns.empty() ||
-        args.views.empty()) {
+    if (args.experiment_path.empty() || args.out_dir.empty() ||
+        (!args.closed_loop && (args.times_ns.empty() || args.views.empty()))) {
         throw std::invalid_argument(
-            "usage: fogrescue_rerender <experiment.json> --out-dir=<dir> --time-ms=T[,T...] "
-            "--view=developer|referee|competition|vehicle[,...] [--generation=N] "
+            "usage: fogrescue_rerender <experiment.json> --out-dir=<dir> "
+            "--time-ms=T[,T...] --view=developer|referee|competition|vehicle[,...] "
+            "[--generation=N] [--closed-loop] "
             "[--algorithm=demo|plugin|model] [--plugin=<lib>] "
             "[--model-backend=onnx|tflite --model-profile=<json> --model-path=<model> "
             "--runtime-library=<lib>] [label=qr.png ...]");
@@ -338,19 +346,50 @@ auto build_demo_config(ResimulationPlan const& plan) -> fogrescue::algorithms::D
     return config;
 }
 
+auto append_asset(ResimulationAlgorithmIdentity& identity, std::string const& role,
+                  std::filesystem::path const& path) -> void
+{
+    if (path.empty() || !std::filesystem::is_regular_file(path)) {
+        return;
+    }
+    std::error_code size_error;
+    const std::uint64_t size = std::filesystem::file_size(path, size_error);
+    const auto sha = fogrescue::core::sha256_file_hex(path);
+    if (size_error || !sha.has_value()) {
+        throw std::runtime_error("failed to fingerprint rerender asset: " + path.string());
+    }
+    fogrescue::core::WorkbenchAssetFingerprint asset;
+    asset.role = role;
+    asset.file = path.filename().string();
+    asset.size_bytes = size;
+    asset.sha256 = *sha;
+    identity.assets.push_back(std::move(asset));
+}
+
 auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> BuiltAlgorithm
 {
+    BuiltAlgorithm built;
+    built.identity.algorithm_version = "resim-rerender";
     if (args.algorithm == "demo") {
-        return BuiltAlgorithm{
-            std::make_unique<fogrescue::algorithms::DemoVisionAlgorithm>(build_demo_config(plan)),
-            "DemoVisionAlgorithm"};
+        built.algorithm =
+            std::make_unique<fogrescue::algorithms::DemoVisionAlgorithm>(build_demo_config(plan));
+        built.label = "DemoVisionAlgorithm";
+        built.identity.algorithm_id = built.label;
+        built.identity.model_id = "none";
+        built.identity.algorithm_config_json = plan.workbench_config.metadata.algorithm_config_json;
+        return built;
     }
     if (args.algorithm == "plugin") {
         if (args.plugin_path.empty()) {
             throw std::invalid_argument("--algorithm=plugin requires --plugin=<shared-library>");
         }
-        return BuiltAlgorithm{std::make_unique<fogrescue::core::DynamicAlgorithm>(args.plugin_path),
-                              "plugin:" + args.plugin_path.filename().string()};
+        built.algorithm = std::make_unique<fogrescue::core::DynamicAlgorithm>(args.plugin_path);
+        built.label = "plugin:" + args.plugin_path.filename().string();
+        built.identity.algorithm_id = built.label;
+        built.identity.model_id = "none";
+        built.identity.algorithm_config_json = "{}";
+        append_asset(built.identity, "algorithm_plugin", args.plugin_path);
+        return built;
     }
     if (args.model_backend.empty() || args.model_profile_path.empty() || args.model_path.empty() ||
         args.runtime_library_path.empty()) {
@@ -364,21 +403,27 @@ auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> BuiltAlg
         if (profile.task != fogrescue::core::ModelTask::kClassification) {
             throw std::invalid_argument("ONNX model backend supports classification only");
         }
-        return BuiltAlgorithm{std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
-                                  profile, args.runtime_library_path, args.model_path),
-                              "model:" + profile.id};
+        built.algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
+            profile, args.runtime_library_path, args.model_path);
+    } else if (args.model_backend == "tflite") {
+        built.algorithm = std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
+            profile, args.runtime_library_path, args.model_path);
+    } else {
+        throw std::invalid_argument("--model-backend must be onnx or tflite");
     }
-    if (args.model_backend == "tflite") {
-        return BuiltAlgorithm{std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
-                                  profile, args.runtime_library_path, args.model_path),
-                              "model:" + profile.id};
-    }
-    throw std::invalid_argument("--model-backend must be onnx or tflite");
+    built.label = "model:" + profile.id;
+    built.identity.algorithm_id = built.label;
+    built.identity.model_id = profile.id;
+    built.identity.algorithm_config_json = "{}";
+    append_asset(built.identity, "model_profile", args.model_profile_path);
+    append_asset(built.identity, "model", args.model_path);
+    append_asset(built.identity, "model_runtime", args.runtime_library_path);
+    return built;
 }
 
 auto build_renderer_config(ResimulationPlan const& plan,
-                           std::map<std::string, std::string, std::less<>> const& qr_assets)
-    -> RendererConfig
+                           std::map<std::string, std::string, std::less<>> const& qr_assets,
+                           bool formal_closed_loop = false) -> RendererConfig
 {
     const auto& scene_ptr = plan.workbench_config.runtime.session.scene;
     if (!scene_ptr) {
@@ -457,6 +502,22 @@ auto build_renderer_config(ResimulationPlan const& plan,
     config.vehicle_camera.look_height_m =
         json_double_or(camera, "look_height_m", config.vehicle_camera.look_height_m);
 
+    const Json capture = json_object_or(renderer, "capture");
+    const int capture_w = static_cast<int>(json_i64_or(capture, "width", config.capture.width));
+    const int capture_h = static_cast<int>(json_i64_or(capture, "height", config.capture.height));
+    if (capture_w > 0 && capture_h > 0) {
+        config.capture.width = capture_w;
+        config.capture.height = capture_h;
+    }
+    config.capture.exposure_ns =
+        static_cast<TimeNs>(json_i64_or(capture, "exposure_ns", config.capture.exposure_ns));
+    config.capture.reference_exposure_ns = static_cast<TimeNs>(
+        json_i64_or(capture, "reference_exposure_ns", config.capture.reference_exposure_ns));
+    config.capture.line_time_ns =
+        static_cast<TimeNs>(json_i64_or(capture, "line_time_ns", config.capture.line_time_ns));
+    config.capture.k1 = json_double_or(capture, "k1", config.capture.k1);
+    config.capture.k2 = json_double_or(capture, "k2", config.capture.k2);
+
     const Json fog = json_object_or(renderer, "fog");
     config.fog.density_per_m = json_double_or(fog, "density_per_m", config.fog.density_per_m);
     if (fog.contains("fog_color_rgb")) {
@@ -474,10 +535,41 @@ auto build_renderer_config(ResimulationPlan const& plan,
         }
     }
 
-    // Offline re-render uses Virtual Ground Truth pose recorded per snapshot;
-    // it does not replay localization noise/dropout policies.
-    config.use_measured_vehicle_pose = true;
-    config.vehicle_pose_transform = {};
+    if (formal_closed_loop) {
+        // Formal closed-loop observation chain: use the manifest's recorded
+        // localization/display/capture settings instead of forcing GT pose.
+        config.use_measured_vehicle_pose =
+            json_bool_or(renderer, "use_measured_vehicle_pose", false);
+        const Json pose_transform = json_object_or(renderer, "vehicle_pose_transform");
+        config.vehicle_pose_transform.scale = json_double_or(pose_transform, "scale", 1.0);
+        config.vehicle_pose_transform.yaw_rad = json_double_or(pose_transform, "yaw_rad", 0.0);
+        config.vehicle_pose_transform.offset_x_m =
+            json_double_or(pose_transform, "offset_x_m", 0.0);
+        config.vehicle_pose_transform.offset_y_m =
+            json_double_or(pose_transform, "offset_y_m", 0.0);
+        const std::string policy =
+            json_string_or(renderer, "localization_pose_policy", "hold_last");
+        if (policy == "initial_pose") {
+            config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInitialPose;
+        } else if (policy == "invalid_display") {
+            config.localization_pose_policy =
+                fogrescue::core::LocalizationPosePolicy::kInvalidDisplay;
+        } else if (policy == "ground_truth_fallback") {
+            config.localization_pose_policy =
+                fogrescue::core::LocalizationPosePolicy::kGroundTruthFallback;
+        } else {
+            config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kHoldLast;
+        }
+        const Json initial_pose = json_object_or(renderer, "initial_virtual_vehicle_pose");
+        config.initial_vehicle_pose.x_m = json_double_or(initial_pose, "x_m", 0.0);
+        config.initial_vehicle_pose.y_m = json_double_or(initial_pose, "y_m", 0.0);
+        config.initial_vehicle_pose.yaw_rad = json_double_or(initial_pose, "yaw_rad", 0.0);
+    } else {
+        // Offline re-render uses Virtual Ground Truth pose recorded per snapshot;
+        // it does not replay localization noise/dropout policies.
+        config.use_measured_vehicle_pose = true;
+        config.vehicle_pose_transform = {};
+    }
     config.qr_assets = qr_assets;
     for (auto const& entity : scene.entities) {
         if (entity.kind == fogrescue::core::EntityKind::kQrMarker &&
@@ -519,8 +611,11 @@ int main(int argc, char** argv)
         ResimulationOptions options;
         options.experiment_path = args.experiment_path;
         options.generation = args.generation;
+        options.mode = args.closed_loop ? fogrescue::core::ResimulationMode::kClosedLoop
+                                        : fogrescue::core::ResimulationMode::kFixedInput;
         const ResimulationPlan plan = fogrescue::core::load_resimulation_plan(options);
-        RendererConfig renderer_config = build_renderer_config(plan, args.qr_assets);
+        RendererConfig renderer_config =
+            build_renderer_config(plan, args.qr_assets, args.closed_loop);
         BuiltAlgorithm built = build_algorithm(args, plan);
 
         struct CapturedSnapshot
@@ -533,22 +628,81 @@ int main(int argc, char** argv)
         WorldSnapshot previous_snapshot;
         TimeNs previous_time = 0;
         bool has_previous = false;
-        const ResimulationResult result = fogrescue::core::run_resimulation(
-            plan, *built.algorithm, built.label,
-            [&](TimeNs time_ns, WorldSnapshot const& snapshot) {
-                while (next_pending < args.times_ns.size() &&
-                       args.times_ns[next_pending] < time_ns) {
-                    if (has_previous) {
-                        captured[next_pending] = CapturedSnapshot{previous_time, previous_snapshot};
-                    } else {
-                        captured[next_pending] = CapturedSnapshot{time_ns, snapshot};
-                    }
-                    ++next_pending;
+        const auto capture_observer = [&](TimeNs time_ns, WorldSnapshot const& snapshot) {
+            while (next_pending < args.times_ns.size() && args.times_ns[next_pending] < time_ns) {
+                if (has_previous) {
+                    captured[next_pending] = CapturedSnapshot{previous_time, previous_snapshot};
+                } else {
+                    captured[next_pending] = CapturedSnapshot{time_ns, snapshot};
                 }
-                previous_time = time_ns;
-                previous_snapshot = snapshot;
-                has_previous = true;
-            });
+                ++next_pending;
+            }
+            previous_time = time_ns;
+            previous_snapshot = snapshot;
+            has_previous = true;
+        };
+
+        std::unique_ptr<fogrescue::render::WorldRenderer> closed_loop_renderer;
+        std::unique_ptr<fogrescue::render::RenderObservationSource> observation_source;
+        std::vector<Json> generated_frames;
+        ResimulationResult result;
+        if (args.closed_loop) {
+            closed_loop_renderer =
+                std::make_unique<fogrescue::render::WorldRenderer>(renderer_config);
+            const Json meta =
+                Json::parse(plan.workbench_config.metadata.renderer_config_json, nullptr, false);
+            const Json renderer_json = meta.is_discarded() ? Json::object() : meta;
+            const Json observation_json = json_object_or(renderer_json, "observation_source");
+            fogrescue::render::RenderObservationSourceConfig source_config;
+            source_config.mode =
+                json_string_or(observation_json, "mode", "screen_capture") == "virtual_camera"
+                    ? fogrescue::render::ObservationChainMode::kVirtualCamera
+                    : fogrescue::render::ObservationChainMode::kScreenCapture;
+            source_config.capture_period_ns = static_cast<fogrescue::core::DurationNs>(
+                json_i64_or(observation_json, "capture_period_ns", 20'000'000));
+            source_config.capture_phase_ns = static_cast<fogrescue::core::DurationNs>(
+                json_i64_or(observation_json, "capture_phase_ns", 0));
+            source_config.start_time_ns =
+                static_cast<TimeNs>(json_i64_or(observation_json, "start_time_ns", 0));
+            if (plan.end_time_ns < std::numeric_limits<TimeNs>::max()) {
+                source_config.stop_time_ns = plan.end_time_ns + 1;
+            }
+            observation_source = std::make_unique<fogrescue::render::RenderObservationSource>(
+                *closed_loop_renderer, source_config);
+            TimeNs last_measured_pose_time = std::numeric_limits<TimeNs>::min();
+            const auto step_provider = [&](TimeNs now_ns, WorldSnapshot const& snapshot,
+                                           std::uint64_t generation) {
+                const auto& pose_contract = snapshot->virtual_world.vehicle_pose;
+                if (pose_contract.has_observed_pose &&
+                    pose_contract.observed_sample_time_ns != last_measured_pose_time) {
+                    closed_loop_renderer->record_measured_vehicle_pose(
+                        pose_contract.observed_sample_time_ns, pose_contract.observed_pose,
+                        pose_contract.observed_valid);
+                    last_measured_pose_time = pose_contract.observed_sample_time_ns;
+                }
+                std::vector<fogrescue::core::Frame> frames =
+                    observation_source->advance(snapshot, now_ns, generation);
+                for (const auto& frame : frames) {
+                    generated_frames.push_back(
+                        Json{{"frame_id", frame.frame_id()},
+                             {"generation", frame.session_generation()},
+                             {"capture_time_ns", frame.capture_time_ns()},
+                             {"delivery_time_ns", frame.delivery_time_ns()},
+                             {"width", frame.width()},
+                             {"height", frame.height()},
+                             {"source",
+                              frame.source() == fogrescue::core::ObservationSource::kVirtualCamera
+                                  ? "virtual_camera"
+                                  : "screen_capture"}});
+                }
+                return frames;
+            };
+            result = fogrescue::core::run_resimulation(plan, *built.algorithm, built.identity,
+                                                       capture_observer, {}, step_provider);
+        } else {
+            result = fogrescue::core::run_resimulation(plan, *built.algorithm, built.identity,
+                                                       capture_observer);
+        }
         if (!result.ok) {
             std::cerr << "re-render resimulation failed: " << result.error << '\n';
             return 1;
@@ -561,16 +715,29 @@ int main(int argc, char** argv)
         }
 
         std::filesystem::create_directories(args.out_dir);
-        fogrescue::render::WorldRenderer renderer(renderer_config);
+        if (!closed_loop_renderer) {
+            closed_loop_renderer =
+                std::make_unique<fogrescue::render::WorldRenderer>(renderer_config);
+        }
+        fogrescue::render::WorldRenderer& renderer = *closed_loop_renderer;
         Json report = Json::object();
         report["experiment"] = args.experiment_path.filename().string();
         report["algorithm"] = built.label;
+        report["mode"] = args.closed_loop ? "closed_loop" : "fixed_input";
+        report["closed_loop"] = args.closed_loop;
         report["original_generation"] = result.original_generation;
         report["matches_original"] = result.matches_original;
-        report["pose_source"] = "virtual_ground_truth";
+        report["pose_source"] =
+            args.closed_loop ? "formal_observation_source_chain" : "virtual_ground_truth";
         report["optics_calibrated"] = false;
         report["vehicle_calibrated"] = false;
         report["resimulation_warnings"] = result.warnings;
+        report["frames_submitted"] = result.frames_submitted;
+        if (args.closed_loop) {
+            report["generated_frames"] = generated_frames;
+            report["observation_source_frames_generated"] =
+                observation_source != nullptr ? observation_source->frames_generated() : 0U;
+        }
         Json renders = Json::array();
         TimeNs last_recorded_pose_time = -1;
         std::uint64_t render_frame_id = 1;
@@ -580,7 +747,7 @@ int main(int argc, char** argv)
             }
             const WorldSnapshot& snapshot = captured[i].snapshot;
             const TimeNs snapshot_time = snapshot->simulation_time_ns;
-            if (snapshot_time != last_recorded_pose_time) {
+            if (!args.closed_loop && snapshot_time != last_recorded_pose_time) {
                 renderer.record_measured_vehicle_pose(
                     snapshot_time, snapshot->virtual_world.vehicle_pose.ground_truth_pose, true);
                 last_recorded_pose_time = snapshot_time;

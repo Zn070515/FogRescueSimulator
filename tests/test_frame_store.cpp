@@ -812,20 +812,36 @@ int main()
         ExperimentFrameStore store(config);
         for (std::size_t i = 0; i < frames.size(); ++i) {
             const auto result = store.store(frames[i]);
-            FOGRE_CHECK(result.status == FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(result.status == FrameStoreStoreStatus::kQueued);
             FOGRE_CHECK(result.ref.record_index == i);
             FOGRE_CHECK(result.ref.payload_bytes == frames[i].byte_size());
             FOGRE_CHECK(result.ref.crc32 == 0U);  // computed asynchronously
         }
-        FOGRE_CHECK(store.stats().frames_stored == frames.size());
+        FOGRE_CHECK(store.stats().frames_queued > 0U);
+        const auto queued_receipt = store.receipt(0);
+        FOGRE_CHECK(queued_receipt.has_value());
+        FOGRE_CHECK(queued_receipt.has_value() &&
+                    (queued_receipt->state == fogrescue::core::FrameStoreRecordState::kQueued ||
+                     queued_receipt->state == fogrescue::core::FrameStoreRecordState::kCommitted));
         FOGRE_CHECK(store.flush());
         FOGRE_CHECK(store.flush());
         const auto stats = store.stats();
         FOGRE_CHECK(stats.frames_stored == frames.size());
+        FOGRE_CHECK(stats.frames_queued == 0U);
         FOGRE_CHECK(stats.frames_compressed == frames.size());
         FOGRE_CHECK(stats.frames_inter > 0U);
         FOGRE_CHECK(stats.active_records == frames.size());
         FOGRE_CHECK(stats.stored_payload_bytes_written < stats.payload_bytes_written);
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const auto receipt = store.receipt(i);
+            FOGRE_CHECK(receipt.has_value());
+            if (receipt.has_value()) {
+                FOGRE_CHECK(receipt->state == fogrescue::core::FrameStoreRecordState::kCommitted);
+                FOGRE_CHECK(receipt->ref.record_index == i);
+                FOGRE_CHECK(receipt->ref.crc32 != 0U);
+                FOGRE_CHECK(receipt->ref.stored_bytes > 0U);
+            }
+        }
         store.close();
         FrameStoreReader reader(async_path);
         FOGRE_CHECK(reader.record_count() == frames.size());
@@ -852,13 +868,17 @@ int main()
         config.compression = FrameStoreCompression::kRawOnly;
         config.async_writes = true;
         ExperimentFrameStore store(config);
-        FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+        FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kQueued);
         FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kDroppedBudget);
         FOGRE_CHECK(store.stats().frames_dropped_budget == 1U);
         FOGRE_CHECK(store.flush());
         const auto stats = store.stats();
         FOGRE_CHECK(stats.frames_stored == 1U);
+        FOGRE_CHECK(stats.frames_queued == 0U);
         FOGRE_CHECK(stats.frames_dropped_budget == 1U);
+        const auto receipt = store.receipt(0);
+        FOGRE_CHECK(receipt.has_value() &&
+                    receipt->state == fogrescue::core::FrameStoreRecordState::kCommitted);
         store.close();
         FrameStoreReader reader(budget_path);
         FOGRE_CHECK(reader.record_count() == 1U);
@@ -875,8 +895,8 @@ int main()
         config.queue_capacity = 4U;
         {
             ExperimentFrameStore store(config);
-            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
-            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kStored);
+            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kQueued);
+            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kQueued);
         }
         FrameStoreReader reader(drain_path);
         FOGRE_CHECK(reader.record_count() == 2U);
@@ -884,6 +904,43 @@ int main()
             FOGRE_CHECK(reader.read_payload(*info) ==
                         std::vector<std::uint8_t>(frame.data(), frame.data() + frame.byte_size()));
         }
+    }
+
+    // FRS-57: bounded drop_oldest eviction marks evicted receipts and keeps
+    // the newest committed record queryable.
+    {
+        const auto evict_path = temp_dir / "async_evict.frames.bin";
+        const Frame frame = make_frame(800, 10, 4, 3, PixelFormat::kRgb8, 12);
+        const std::uint64_t one_record = 112U + frame.byte_size();
+        FrameStoreConfig config;
+        config.path = evict_path;
+        config.max_bytes = 16U + 2U * one_record;
+        config.overflow = FrameStoreOverflow::kDropOldest;
+        config.compression = FrameStoreCompression::kRawOnly;
+        config.async_writes = true;
+        ExperimentFrameStore store(config);
+        for (std::uint64_t i = 0; i < 3U; ++i) {
+            FOGRE_CHECK(store.store(frame).status == FrameStoreStoreStatus::kQueued);
+        }
+        FOGRE_CHECK(store.flush());
+        const auto stats = store.stats();
+        FOGRE_CHECK(stats.frames_stored == 3U);
+        FOGRE_CHECK(stats.frames_evicted >= 1U);
+        FOGRE_CHECK(stats.active_records <= 2U);
+        bool saw_evicted = false;
+        bool saw_committed_latest = false;
+        for (const auto& receipt : store.receipts()) {
+            if (receipt.state == fogrescue::core::FrameStoreRecordState::kEvicted) {
+                saw_evicted = true;
+            }
+            if (receipt.record_index == 2U &&
+                receipt.state == fogrescue::core::FrameStoreRecordState::kCommitted) {
+                saw_committed_latest = true;
+            }
+        }
+        FOGRE_CHECK(saw_evicted);
+        FOGRE_CHECK(saw_committed_latest);
+        store.close();
     }
 
     // FRS-43: safe file replacement never deletes the original before a valid

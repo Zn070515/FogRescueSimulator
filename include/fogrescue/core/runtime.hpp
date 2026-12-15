@@ -2,9 +2,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,12 +70,26 @@ struct AlgorithmTimingRecord
     /// tasks it equals release_time_ns instead of the application time.
     AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
     TimeNs release_time_ns = 0;
+    /// Simulation-clock time when the task entered its execution queue/path.
+    TimeNs enqueue_time_ns = 0;
+    /// Simulation-clock time when execution actually started (FRS-60).
     TimeNs start_time_ns = 0;
+    /// Host monotonic-clock offsets relative to runtime construction.
+    std::optional<std::uint64_t> host_execution_start_ns;
+    std::optional<std::uint64_t> host_execution_end_ns;
+    /// Observation Tape measurement IDs actually attached to this task.
+    std::uint64_t imu_sample_id = 0;
+    std::uint64_t encoder_sample_id = 0;
+    std::uint64_t localization_sample_id = 0;
+    std::vector<std::uint64_t> range_sample_ids;
     /// Present when target timing is enabled (experimental chip service model).
     std::optional<TimeNs> target_start_time_ns;
     std::optional<TimeNs> target_completion_time_ns;
     std::optional<DurationNs> target_service_time_ns;
     bool target_deadline_missed = false;
+    /// True when the result was applied after its simulation deadline (separate
+    /// from compute/target service deadline misses).
+    bool delivery_deadline_missed = false;
 };
 
 /// Per-task-kind scheduling/execution counters (FRS-36/FRS-46).
@@ -98,6 +114,7 @@ struct AlgorithmTaskStats
     std::uint64_t cancelled = 0;
     std::uint64_t result_dropped = 0;
     std::uint64_t deadline_missed = 0;
+    std::uint64_t delivery_deadline_missed = 0;
 };
 
 /// Terminal/observable task lifecycle outcome emitted by the runtime.
@@ -116,6 +133,27 @@ struct AlgorithmTaskEvent
     std::uint64_t generation = 0;
     AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
     AlgorithmTaskOutcome outcome = AlgorithmTaskOutcome::kDelivered;
+};
+
+/// Independent device-delivery event recorded on the Observation Tape (FRS-54).
+enum class MeasurementKind : std::uint8_t {
+    kImu = 1,
+    kEncoder = 2,
+    kRangeSensor = 3,
+    kLocalization = 4,
+};
+
+struct MeasurementDeliveryEvent
+{
+    TimeNs time_ns = 0;
+    std::uint64_t generation = 0;
+    MeasurementKind kind = MeasurementKind::kImu;
+    std::string device_id;
+    std::uint64_t sample_id = 0;
+    std::optional<ImuSample> imu;
+    std::optional<EncoderSample> encoder;
+    std::optional<RangeSensorSample> range_sensor;
+    std::optional<LocalizationSample> localization;
 };
 
 /// In-process algorithm lifecycle (docs/05_INTEGRATION.md).
@@ -169,6 +207,7 @@ struct RuntimeEventCallbacks
     std::function<void(MissionEvent const&)> on_mission_event;
     std::function<void(EntityCollisionEvent const&)> on_collision;
     std::function<void(AlgorithmTaskEvent const&)> on_task_event;
+    std::function<void(MeasurementDeliveryEvent const&)> on_measurement_delivery;
 };
 
 enum class ControlHandoffBehavior : std::uint8_t {
@@ -255,6 +294,12 @@ struct RuntimeConfig
     /// fields with recorded snapshots instead of values synthesized from the
     /// moving vehicle state. Used by fixed-input resimulation only.
     std::function<void(ObservationBundle&, TimeNs release_time_ns)> observation_input_synthesizer;
+    /// Observation Tape replay providers (FRS-54): when set, use recorded
+    /// device-delivery state at simulation time instead of synthesizing from
+    /// the changing vehicle trajectory. Freshness follows measurement IDs.
+    std::function<SensorSuiteOutput(TimeNs now_ns)> fixed_sensor_tape_provider;
+    std::function<std::optional<LocalizationSample>(TimeNs now_ns)>
+        fixed_localization_tape_provider;
     RuntimeHistoryConfig history{};
 };
 
@@ -389,6 +434,9 @@ class SimulationRuntime
     void emit_task_event(TimeNs time_ns, std::uint64_t task_id, TimeNs release_time_ns,
                          std::uint64_t generation, AlgorithmTaskKind task_kind,
                          AlgorithmTaskOutcome outcome);
+    void emit_measurement_delivery(MeasurementDeliveryEvent event);
+    void assign_live_sensor_ids(SensorSuiteOutput& output, TimeNs now_ns, std::uint64_t generation);
+    auto apply_fixed_sensor_tape(TimeNs now_ns, std::uint64_t generation) -> SensorSuiteOutput;
     void execute_algorithm_bundle(ObservationBundle bundle, TimeNs now_ns, TimeNs release_time_ns);
     auto make_sensor_bundle(std::uint64_t generation, AlgorithmTaskKind kind) const
         -> ObservationBundle;
@@ -398,14 +446,18 @@ class SimulationRuntime
     void handle_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                  std::uint64_t wall_duration_ns, TimeNs result_ready_time_ns,
                                  bool stale, std::uint64_t epoch, TimeNs release_time_ns,
-                                 TimeNs start_time_ns);
+                                 TimeNs enqueue_time_ns, TimeNs start_time_ns,
+                                 std::optional<std::uint64_t> host_execution_start_ns = {},
+                                 std::optional<std::uint64_t> host_execution_end_ns = {});
     void drain_target_timing(TimeNs now_ns);
     void apply_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                 std::uint64_t wall_duration_ns, TimeNs application_time_ns,
                                 bool stale,
                                 std::optional<TargetTimingCompletion> target_timing = {},
                                 bool target_deadline_missed = false, TimeNs release_time_ns = 0,
-                                TimeNs start_time_ns = 0);
+                                TimeNs enqueue_time_ns = 0, TimeNs start_time_ns = 0,
+                                std::optional<std::uint64_t> host_execution_start_ns = {},
+                                std::optional<std::uint64_t> host_execution_end_ns = {});
 
     RuntimeConfig config_;
     IAlgorithm* algorithm_ = nullptr;
@@ -448,6 +500,15 @@ class SimulationRuntime
     std::uint64_t history_dropped_count_ = 0;
     std::uint64_t total_task_events_ = 0;
     std::uint64_t next_task_id_ = 1;
+    std::uint64_t next_measurement_id_ = 1;
+    std::optional<TimeNs> last_imu_sample_time_;
+    std::optional<TimeNs> last_encoder_sample_time_;
+    std::uint64_t latest_imu_sample_id_ = 0;
+    std::uint64_t latest_encoder_sample_id_ = 0;
+    std::uint64_t latest_localization_sample_id_ = 0;
+    std::map<std::string, std::pair<TimeNs, std::uint64_t>> range_sample_tracks_;
+    std::chrono::steady_clock::time_point host_epoch_ = std::chrono::steady_clock::now();
+    std::atomic<TimeNs> current_sim_time_ns_{0};
     std::string last_error_;
     std::uint64_t submitted_command_count_ = 0;
     std::uint64_t next_command_sequence_ = 1;

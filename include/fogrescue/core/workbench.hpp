@@ -38,6 +38,9 @@ struct WorkbenchMetadata
     /// display/capture/optics configuration and active algorithm parameters).
     std::string renderer_config_json = "{}";
     std::string algorithm_config_json = "{}";
+    /// Parent experiment lineage for resimulated/derived experiments (FRS-40).
+    std::string parent_experiment;
+    std::uint64_t parent_generation = 0;
     /// External asset identities (filename, size, SHA-256) for reproducibility.
     std::vector<WorkbenchAssetFingerprint> assets;
 };
@@ -80,6 +83,7 @@ struct WorkbenchTelemetry
 {
     TimeNs sim_time_ns = 0;
     std::uint64_t generation = 0;
+    std::uint64_t identity_epoch = 0;
     bool paused = false;
     bool healthy = false;
 
@@ -137,6 +141,11 @@ struct WorkbenchTelemetry
     AlgorithmTaskStats emergency_task_stats{};
     std::uint64_t control_handoffs = 0;
     std::uint64_t epoch_discarded_results = 0;
+    bool frame_store_flush_ok = true;
+    std::uint64_t frame_store_committed_frames = 0;
+    std::uint64_t frame_store_failed_frames = 0;
+    std::uint64_t frame_store_evicted_frames = 0;
+    bool resimulation_capable = false;
 };
 
 /// Headless W4 workbench controller: run/pause/single-step, parameter-change
@@ -204,14 +213,26 @@ class WorkbenchController
     void record_mission_event(TimeNs event_time_ns, MissionEvent const& event);
     void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
     void record_task_event(TimeNs event_time_ns, AlgorithmTaskEvent const& event);
+    void record_measurement_delivery(TimeNs event_time_ns, MeasurementDeliveryEvent const& event);
+    void sync_frame_store_receipts() const;
 
     WorkbenchConfig config_;
     // Sidecar store and recorder are declared before runtime so runtime (whose
     // callbacks capture this and write into them) is destroyed first.
     std::unique_ptr<ExperimentFrameStore> frame_store_;
-    ExperimentRecorder recorder_;
+    mutable ExperimentRecorder recorder_;
     SimulationRuntime runtime_;
+    /// (observation event sequence, reserved record index) pairs finalized at
+    /// export time from background receipts (FRS-57).
+    mutable std::vector<std::pair<std::uint64_t, std::uint64_t>> frame_store_refs_;
     std::uint32_t frame_store_offer_index_ = 0;
+    std::uint64_t identity_epoch_ = 0;
+    mutable bool frame_store_flush_ok_ = true;
+    mutable std::uint64_t frame_store_committed_frames_ = 0;
+    mutable std::uint64_t frame_store_failed_frames_ = 0;
+    mutable std::uint64_t frame_store_evicted_frames_ = 0;
+    mutable std::uint64_t frame_store_immediate_failures_ = 0;
+    mutable bool resimulation_capable_ = false;
     std::size_t recorded_frame_bytes_ = 0;
     /// (event sequence, pixel bytes) for observations with embedded pixels, used
     /// to reclaim the pixel budget when the ring-buffer evicts old events.

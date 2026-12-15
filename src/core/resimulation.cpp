@@ -264,6 +264,11 @@ auto parse_mission(Json const& metadata, std::string const& context)
         rule.duration_ns = static_cast<DurationNs>(i64_or(item, "duration_ns", 0));
         rule.event_label = string_or(item, "event_label", "");
         rule.repeat = bool_or(item, "repeat", false);
+        if (string_or(item, "on_recovery", "suppress") == "trigger") {
+            rule.recovery_policy = MissionRecoveryPolicy::kTrigger;
+        } else {
+            rule.recovery_policy = MissionRecoveryPolicy::kSuppress;
+        }
         definition.rules.push_back(std::move(rule));
     }
     return definition;
@@ -501,6 +506,7 @@ auto parse_observation_inputs(Json const& payload, std::string const& context)
         if (sensors.contains("imu") && sensors.at("imu").is_object()) {
             const Json& imu = sensors.at("imu");
             ImuSample sample;
+            sample.sample_id = u64_or(imu, "sample_id", 0);
             sample.sample_time_ns = static_cast<TimeNs>(i64_or(imu, "sample_time_ns", 0));
             sample.delivery_time_ns = static_cast<TimeNs>(i64_or(imu, "delivery_time_ns", 0));
             sample.valid = bool_or(imu, "valid", false);
@@ -513,6 +519,7 @@ auto parse_observation_inputs(Json const& payload, std::string const& context)
         if (sensors.contains("encoder") && sensors.at("encoder").is_object()) {
             const Json& encoder = sensors.at("encoder");
             EncoderSample sample;
+            sample.sample_id = u64_or(encoder, "sample_id", 0);
             sample.sample_time_ns = static_cast<TimeNs>(i64_or(encoder, "sample_time_ns", 0));
             sample.delivery_time_ns = static_cast<TimeNs>(i64_or(encoder, "delivery_time_ns", 0));
             sample.valid = bool_or(encoder, "valid", false);
@@ -530,6 +537,7 @@ auto parse_observation_inputs(Json const& payload, std::string const& context)
             }
             RangeSensorSample sample;
             sample.sensor_id = string_or(item, "sensor_id", "");
+            sample.sample_id = u64_or(item, "sample_id", 0);
             sample.kind = string_or(item, "kind", "tof") == "radar" ? RangeSensorKind::kRadar
                                                                     : RangeSensorKind::kTof;
             sample.sample_time_ns = static_cast<TimeNs>(i64_or(item, "sample_time_ns", 0));
@@ -551,6 +559,7 @@ auto parse_observation_inputs(Json const& payload, std::string const& context)
     if (payload.contains("localization_input") && payload.at("localization_input").is_object()) {
         const Json& loc = payload.at("localization_input");
         LocalizationSample sample;
+        sample.sample_id = u64_or(loc, "sample_id", 0);
         sample.sample_time_ns = static_cast<TimeNs>(i64_or(loc, "sample_time_ns", 0));
         sample.source_time_ns = static_cast<TimeNs>(i64_or(loc, "source_time_ns", 0));
         sample.valid = bool_or(loc, "valid", false);
@@ -560,6 +569,99 @@ auto parse_observation_inputs(Json const& payload, std::string const& context)
         inputs.localization = sample;
     }
     return inputs;
+}
+
+auto parse_observation_tape_event(Json const& payload, std::string const& context)
+    -> MeasurementDeliveryEvent
+{
+    MeasurementDeliveryEvent event;
+    event.sample_id = u64_or(payload, "sample_id", 0);
+    event.time_ns = static_cast<TimeNs>(i64_or(payload, "time_ns", 0));
+    if (event.time_ns < 0) {
+        fail(context + ": observation_tape.time_ns must be non-negative");
+    }
+    event.generation = u64_or(payload, "session_generation", 0);
+    event.device_id = string_or(payload, "device_id", "");
+    const std::string kind = string_or(payload, "kind", "");
+    if (kind == "imu" && payload.contains("imu") && payload.at("imu").is_object()) {
+        event.kind = MeasurementKind::kImu;
+        const Json& imu = payload.at("imu");
+        ImuSample sample;
+        sample.sample_id = u64_or(imu, "sample_id", event.sample_id);
+        sample.sample_time_ns = static_cast<TimeNs>(i64_or(imu, "sample_time_ns", 0));
+        sample.delivery_time_ns = static_cast<TimeNs>(i64_or(imu, "delivery_time_ns", 0));
+        sample.valid = bool_or(imu, "valid", false);
+        sample.accel_forward_mps2 = number_or(imu, "accel_forward_mps2", 0.0);
+        sample.accel_left_mps2 = number_or(imu, "accel_left_mps2", 0.0);
+        sample.accel_up_mps2 = number_or(imu, "accel_up_mps2", 0.0);
+        sample.gyro_yaw_radps = number_or(imu, "gyro_yaw_radps", 0.0);
+        event.imu = sample;
+    } else if (kind == "encoder" && payload.contains("encoder") &&
+               payload.at("encoder").is_object()) {
+        event.kind = MeasurementKind::kEncoder;
+        const Json& encoder = payload.at("encoder");
+        EncoderSample sample;
+        sample.sample_id = u64_or(encoder, "sample_id", event.sample_id);
+        sample.sample_time_ns = static_cast<TimeNs>(i64_or(encoder, "sample_time_ns", 0));
+        sample.delivery_time_ns = static_cast<TimeNs>(i64_or(encoder, "delivery_time_ns", 0));
+        sample.valid = bool_or(encoder, "valid", false);
+        sample.left_distance_m = number_or(encoder, "left_distance_m", 0.0);
+        sample.right_distance_m = number_or(encoder, "right_distance_m", 0.0);
+        sample.left_speed_mps = number_or(encoder, "left_speed_mps", 0.0);
+        sample.right_speed_mps = number_or(encoder, "right_speed_mps", 0.0);
+        sample.left_ticks = i64_or(encoder, "left_ticks", 0);
+        sample.right_ticks = i64_or(encoder, "right_ticks", 0);
+        event.encoder = sample;
+    } else if (kind == "range_sensor" && payload.contains("range_sensor") &&
+               payload.at("range_sensor").is_object()) {
+        event.kind = MeasurementKind::kRangeSensor;
+        const Json& item = payload.at("range_sensor");
+        RangeSensorSample sample;
+        sample.sensor_id = string_or(item, "sensor_id", event.device_id);
+        sample.sample_id = u64_or(item, "sample_id", event.sample_id);
+        sample.kind = string_or(item, "kind", "tof") == "radar" ? RangeSensorKind::kRadar
+                                                                : RangeSensorKind::kTof;
+        sample.sample_time_ns = static_cast<TimeNs>(i64_or(item, "sample_time_ns", 0));
+        sample.delivery_time_ns = static_cast<TimeNs>(i64_or(item, "delivery_time_ns", 0));
+        sample.valid = bool_or(item, "valid", false);
+        for (const Json& detection : array_or(item, "detections")) {
+            if (!detection.is_object()) {
+                continue;
+            }
+            RangeDetection parsed;
+            parsed.range_m = number_or(detection, "range_m", 0.0);
+            parsed.bearing_rad = number_or(detection, "bearing_rad", 0.0);
+            sample.detections.push_back(parsed);
+        }
+        event.range_sensor = sample;
+    } else if (kind == "localization" && payload.contains("localization") &&
+               payload.at("localization").is_object()) {
+        event.kind = MeasurementKind::kLocalization;
+        const Json& loc = payload.at("localization");
+        LocalizationSample sample;
+        sample.sample_id = u64_or(loc, "sample_id", event.sample_id);
+        sample.sample_time_ns = static_cast<TimeNs>(i64_or(loc, "sample_time_ns", 0));
+        sample.source_time_ns = static_cast<TimeNs>(i64_or(loc, "source_time_ns", 0));
+        sample.valid = bool_or(loc, "valid", false);
+        sample.x_m = number_or(loc, "x_m", 0.0);
+        sample.y_m = number_or(loc, "y_m", 0.0);
+        sample.yaw_rad = number_or(loc, "yaw_rad", 0.0);
+        event.localization = sample;
+    } else {
+        fail(context + ": unsupported observation_tape event kind '" + kind + "'");
+    }
+    if (event.sample_id == 0U) {
+        if (event.imu.has_value()) {
+            event.sample_id = event.imu->sample_id;
+        } else if (event.encoder.has_value()) {
+            event.sample_id = event.encoder->sample_id;
+        } else if (event.range_sensor.has_value()) {
+            event.sample_id = event.range_sensor->sample_id;
+        } else if (event.localization.has_value()) {
+            event.sample_id = event.localization->sample_id;
+        }
+    }
+    return event;
 }
 
 auto parse_assets(Json const& metadata) -> std::vector<WorkbenchAssetFingerprint>
@@ -728,13 +830,22 @@ auto normalize_payload(std::string const& kind, std::string const& payload_json)
         strip_key(payload, "frame_pixels_recorded");
         strip_key(payload, "frame_pixels_base64");
         strip_key(payload, "frame_store");
+        strip_key(payload, "frame_store_state");
         strip_key(payload, "frame_pixels_omitted_reason");
         strip_key(payload, "sensor_inputs");
         strip_key(payload, "localization_input");
     } else if (kind == "algorithm_timing") {
         strip_key(payload, "task_id");
+        strip_key(payload, "enqueue_time_ns");
+        strip_key(payload, "host_execution_start_ns");
+        strip_key(payload, "host_execution_end_ns");
+        strip_key(payload, "imu_sample_id");
+        strip_key(payload, "encoder_sample_id");
+        strip_key(payload, "localization_sample_id");
+        strip_key(payload, "range_sample_ids");
         strip_key(payload, "wall_duration_ns");
         strip_key(payload, "target_deadline_missed");
+        strip_key(payload, "delivery_deadline_missed");
     }
     return payload;
 }
@@ -749,7 +860,8 @@ auto normalize_event(ExperimentEvent const& event) -> Json
 auto is_comparable_kind(std::string const& kind) -> bool
 {
     return kind != "session_start" && kind != "session_reset" && kind != "active_algorithm" &&
-           kind != "parameter_change" && kind != "task_event";
+           kind != "parameter_change" && kind != "task_event" && kind != "observation_tape" &&
+           kind != "manifest_epoch";
 }
 
 auto event_sort_key(ExperimentEvent const& event)
@@ -802,12 +914,25 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 
     std::string manifest_text = log.metadata_json;
     if (!log.generation_manifests.empty()) {
-        const auto latest_manifest_it = std::prev(log.generation_manifests.end());
+        const std::uint64_t latest_generation = generations.back();
+        const auto latest_initial_it = log.generation_manifests.find(latest_generation);
+        Json expected_final =
+            latest_initial_it != log.generation_manifests.end()
+                ? parse_json_object(latest_initial_it->second, "latest generation manifest")
+                : parse_json_object(log.metadata_json, "experiment metadata");
+        for (const auto& event : log.events) {
+            if (event.session_generation == latest_generation && event.kind == "manifest_epoch") {
+                const Json epoch_payload =
+                    parse_json_object(event.payload_json, "manifest_epoch payload");
+                if (epoch_payload.contains("metadata") &&
+                    epoch_payload.at("metadata").is_object()) {
+                    expected_final = epoch_payload.at("metadata");
+                }
+            }
+        }
         const Json global_metadata = parse_json_object(log.metadata_json, "experiment metadata");
-        const Json latest_metadata =
-            parse_json_object(latest_manifest_it->second, "latest generation manifest");
-        if (global_metadata != latest_metadata) {
-            fail("experiment metadata does not match the latest generation manifest");
+        if (global_metadata != expected_final) {
+            fail("experiment metadata does not match the latest generation manifest/epoch");
         }
         const auto manifest_it = log.generation_manifests.find(target_generation);
         if (manifest_it == log.generation_manifests.end()) {
@@ -887,6 +1012,9 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
         }
         if (event.kind == "active_algorithm" && event.sim_time_ns > plan.start_time_ns) {
             fail("resimulation does not support mid-run algorithm switching events");
+        }
+        if (event.kind == "manifest_epoch" && event.sim_time_ns > plan.start_time_ns) {
+            fail("resimulation does not support mid-run identity/config epochs");
         }
     }
 
@@ -1074,17 +1202,43 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 
     if (plan.mode == ResimulationMode::kClosedLoop) {
         // Closed-loop mode regenerates observations from the new trajectory; no
-        // recorded pixels/sidecar are required. Capture schedule comes from
-        // recorded observation timestamps (or frame submissions/manifest period).
+        // recorded pixels/sidecar are required. Capture plan comes from the
+        // independent manifest device/observation schedule, NOT from frames the
+        // old experiment happened to deliver successfully (FRS-55/4.3).
         std::vector<TimeNs> captures;
-        for (auto const& event : plan.original_events) {
-            if (event.kind != "observation") {
-                continue;
+        const Json observation_source = object_or(renderer, "observation_source");
+        const DurationNs period_ns =
+            static_cast<DurationNs>(i64_or(observation_source, "capture_period_ns", 0));
+        const DurationNs phase_ns =
+            static_cast<DurationNs>(i64_or(observation_source, "capture_phase_ns", 0));
+        const TimeNs schedule_start_ns =
+            static_cast<TimeNs>(i64_or(observation_source, "start_time_ns", plan.start_time_ns));
+        if (period_ns > 0 && phase_ns >= 0 && phase_ns < period_ns) {
+            TimeNs t = schedule_start_ns + phase_ns;
+            if (t < plan.start_time_ns) {
+                const DurationNs delta = plan.start_time_ns - t;
+                const std::int64_t periods = (delta + period_ns - 1) / period_ns;
+                if (periods > 0 && t <= std::numeric_limits<TimeNs>::max() - periods * period_ns) {
+                    t += periods * period_ns;
+                }
             }
-            const Json payload = parse_json_object(event.payload_json, "observation payload");
-            const Json capture =
-                payload.contains("capture_time_ns") ? payload.at("capture_time_ns") : Json();
-            if (capture.is_number_integer()) {
+            while (t >= plan.start_time_ns && t <= plan.end_time_ns) {
+                captures.push_back(t);
+                if (t > std::numeric_limits<TimeNs>::max() - period_ns) {
+                    break;
+                }
+                t += period_ns;
+            }
+        }
+        if (captures.empty()) {
+            plan.warnings.emplace_back(
+                "manifest observation_source schedule missing; closed-loop capture schedule "
+                "derived from recorded observations is a legacy fallback");
+            for (auto const& event : plan.original_events) {
+                if (event.kind != "observation") {
+                    continue;
+                }
+                const Json payload = parse_json_object(event.payload_json, "observation payload");
                 const std::int64_t value = i64_or(payload, "capture_time_ns", 0);
                 if (value >= plan.start_time_ns && value <= plan.end_time_ns) {
                     captures.push_back(static_cast<TimeNs>(value));
@@ -1100,20 +1254,6 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
                 const std::int64_t value = i64_or(payload, "capture_time_ns", 0);
                 if (value >= plan.start_time_ns && value <= plan.end_time_ns) {
                     captures.push_back(static_cast<TimeNs>(value));
-                }
-            }
-        }
-        if (captures.empty()) {
-            const Json observation_source = object_or(renderer, "observation_source");
-            const DurationNs period_ns =
-                static_cast<DurationNs>(i64_or(observation_source, "capture_period_ns", 0));
-            if (period_ns > 0) {
-                for (TimeNs t = plan.start_time_ns; t <= plan.end_time_ns;) {
-                    captures.push_back(t);
-                    if (t > std::numeric_limits<TimeNs>::max() - period_ns) {
-                        break;
-                    }
-                    t += period_ns;
                 }
             }
         }
@@ -1190,6 +1330,19 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
     std::stable_sort(
         plan.observation_input_timeline.begin(), plan.observation_input_timeline.end(),
         [](ResimulationObservationInputs const& left, ResimulationObservationInputs const& right) {
+            return left.time_ns < right.time_ns;
+        });
+    for (auto const& event : plan.original_events) {
+        if (event.kind != "observation_tape") {
+            continue;
+        }
+        const Json payload = parse_json_object(event.payload_json, "observation_tape payload");
+        plan.observation_tape.push_back(
+            parse_observation_tape_event(payload, "observation_tape event"));
+    }
+    std::stable_sort(
+        plan.observation_tape.begin(), plan.observation_tape.end(),
+        [](MeasurementDeliveryEvent const& left, MeasurementDeliveryEvent const& right) {
             return left.time_ns < right.time_ns;
         });
 
@@ -1400,7 +1553,31 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 
 auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                       std::string const& algorithm_id, ResimulationStepObserver const& observer,
-                      ClosedLoopFrameProvider const& closed_loop_provider) -> ResimulationResult
+                      ClosedLoopFrameProvider const& closed_loop_provider,
+                      ClosedLoopStepProvider const& closed_loop_step_provider) -> ResimulationResult
+{
+    ResimulationAlgorithmIdentity identity;
+    if (!algorithm_id.empty()) {
+        identity.algorithm_id = algorithm_id;
+    } else if (!plan.workbench_config.metadata.algorithm_id.empty()) {
+        identity.algorithm_id = plan.workbench_config.metadata.algorithm_id;
+    } else {
+        identity.algorithm_id = "resimulated";
+    }
+    identity.algorithm_version = plan.workbench_config.metadata.algorithm_version;
+    identity.algorithm_config_json = plan.workbench_config.metadata.algorithm_config_json;
+    if (identity.algorithm_id.rfind("model:", 0) == 0) {
+        identity.model_id = identity.algorithm_id.substr(6);
+    }
+    return run_resimulation(plan, algorithm, identity, observer, closed_loop_provider,
+                            closed_loop_step_provider);
+}
+
+auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
+                      ResimulationAlgorithmIdentity const& identity,
+                      ResimulationStepObserver const& observer,
+                      ClosedLoopFrameProvider const& closed_loop_provider,
+                      ClosedLoopStepProvider const& closed_loop_step_provider) -> ResimulationResult
 {
     ResimulationResult result;
     result.mode = plan.mode;
@@ -1411,24 +1588,130 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
 
     try {
         WorkbenchConfig config = plan.workbench_config;
-        if (!algorithm_id.empty()) {
-            config.metadata.algorithm_id = algorithm_id;
-        } else if (config.metadata.algorithm_id.empty()) {
-            config.metadata.algorithm_id = "resimulated";
+        // FRS-40 residual: replace algorithm/model identity and asset hashes with
+        // the actual execution descriptor and record parent lineage.
+        config.metadata.algorithm_id =
+            identity.algorithm_id.empty() ? std::string("resimulated") : identity.algorithm_id;
+        if (!identity.algorithm_version.empty()) {
+            config.metadata.algorithm_version = identity.algorithm_version;
+        }
+        config.metadata.model_id = identity.model_id;
+        config.metadata.algorithm_config_json = identity.algorithm_config_json;
+        config.metadata.parent_experiment = plan.log_path.filename().string();
+        config.metadata.parent_generation = plan.original_generation;
+        config.metadata.assets.erase(
+            std::remove_if(config.metadata.assets.begin(), config.metadata.assets.end(),
+                           [](WorkbenchAssetFingerprint const& asset) {
+                               return asset.role == "algorithm_plugin" ||
+                                      asset.role == "model_profile" || asset.role == "model" ||
+                                      asset.role == "model_runtime";
+                           }),
+            config.metadata.assets.end());
+        for (const auto& asset : identity.assets) {
+            config.metadata.assets.push_back(asset);
         }
         if (plan.mode == ResimulationMode::kClosedLoop) {
-            if (!closed_loop_provider) {
+            if (!closed_loop_provider && !closed_loop_step_provider) {
                 result.error = "closed-loop resimulation requires a visual observation generator";
                 result.comparison_json = Json{{"status", "error"}, {"error", result.error}}.dump(2);
                 return result;
             }
         } else {
-            // FRS-39: fixed-input replay supplies recorded sensor/localization
-            // snapshots to the algorithm instead of mixing them with values
-            // synthesized from the diverging new vehicle trajectory.
-            const bool expose_localization = config.runtime.expose_localization_to_algorithm;
-            config.runtime.observation_input_synthesizer =
-                [&plan, expose_localization](ObservationBundle& bundle, TimeNs release_time_ns) {
+            struct TapeCursor
+            {
+                std::vector<MeasurementDeliveryEvent> const* events = nullptr;
+                std::size_t index = 0U;
+                std::optional<ImuSample> imu;
+                std::optional<EncoderSample> encoder;
+                std::map<std::string, RangeSensorSample> ranges;
+                std::optional<LocalizationSample> localization;
+                void advance(TimeNs now_ns)
+                {
+                    if (events == nullptr) {
+                        return;
+                    }
+                    while (index < events->size() && (*events)[index].time_ns <= now_ns) {
+                        const MeasurementDeliveryEvent& event = (*events)[index++];
+                        if (event.imu.has_value()) {
+                            imu = event.imu;
+                        }
+                        if (event.encoder.has_value()) {
+                            encoder = event.encoder;
+                        }
+                        if (event.range_sensor.has_value()) {
+                            ranges[event.range_sensor->sensor_id] = *event.range_sensor;
+                        }
+                        if (event.localization.has_value()) {
+                            localization = event.localization;
+                        }
+                    }
+                }
+            };
+            if (!plan.observation_tape.empty()) {
+                auto sensor_cursor = std::make_shared<TapeCursor>();
+                sensor_cursor->events = &plan.observation_tape;
+                auto localization_cursor = std::make_shared<TapeCursor>();
+                localization_cursor->events = &plan.observation_tape;
+                const DurationNs max_sample_age_ns = config.runtime.sensors.has_value()
+                                                         ? config.runtime.sensors->max_sample_age_ns
+                                                         : 0;
+                config.runtime.fixed_sensor_tape_provider = [sensor_cursor,
+                                                             max_sample_age_ns](TimeNs now_ns) {
+                    sensor_cursor->advance(now_ns);
+                    SensorSuiteOutput output;
+                    output.imu = sensor_cursor->imu;
+                    output.encoder = sensor_cursor->encoder;
+                    output.range_sensors.reserve(sensor_cursor->ranges.size());
+                    for (const auto& [id, sample] : sensor_cursor->ranges) {
+                        (void)id;
+                        RangeSensorSample copy = sample;
+                        if (max_sample_age_ns > 0 && now_ns > copy.sample_time_ns &&
+                            now_ns - copy.sample_time_ns > max_sample_age_ns) {
+                            copy.valid = false;
+                        }
+                        output.range_sensors.push_back(std::move(copy));
+                    }
+                    const auto apply_stale = [&](auto& sample) {
+                        if (max_sample_age_ns > 0 && now_ns > sample.sample_time_ns &&
+                            now_ns - sample.sample_time_ns > max_sample_age_ns) {
+                            sample.valid = false;
+                        }
+                    };
+                    if (output.imu.has_value()) {
+                        apply_stale(*output.imu);
+                    }
+                    if (output.encoder.has_value()) {
+                        apply_stale(*output.encoder);
+                    }
+                    return output;
+                };
+                config.runtime.fixed_localization_tape_provider =
+                    [localization_cursor](TimeNs now_ns) -> std::optional<LocalizationSample> {
+                    localization_cursor->advance(now_ns);
+                    return localization_cursor->localization;
+                };
+                if (!config.runtime.sensors.has_value()) {
+                    config.runtime.fixed_sensor_tape_provider = {};
+                }
+                if (!config.runtime.localization.has_value()) {
+                    config.runtime.fixed_localization_tape_provider = {};
+                }
+            } else {
+                // Legacy logs without a full observation tape: replay the recorded
+                // per-observation snapshots but NEVER read a future snapshot (FRS-53).
+                if (config.runtime.sensors.has_value()) {
+                    config.runtime.fixed_sensor_tape_provider = [](TimeNs) {
+                        return SensorSuiteOutput{};
+                    };
+                }
+                if (config.runtime.localization.has_value()) {
+                    config.runtime.fixed_localization_tape_provider =
+                        [](TimeNs) -> std::optional<LocalizationSample> { return std::nullopt; };
+                }
+                const bool expose_localization = config.runtime.expose_localization_to_algorithm;
+                config.runtime.observation_input_synthesizer = [&plan, expose_localization](
+                                                                   ObservationBundle& bundle,
+                                                                   TimeNs release_time_ns) {
                     ResimulationObservationInputs const* recorded = nullptr;
                     if (bundle.frame.has_value()) {
                         const auto it = plan.observation_inputs.find(bundle.frame->frame_id());
@@ -1443,9 +1726,6 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                             } else {
                                 break;
                             }
-                        }
-                        if (recorded == nullptr) {
-                            recorded = &plan.observation_input_timeline.front();
                         }
                     }
                     bundle.imu.reset();
@@ -1464,6 +1744,7 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                         bundle.localization = recorded->localization;
                     }
                 };
+            }
         }
         std::unique_ptr<IVehicleModel> vehicle;
         if (plan.vehicle_initial_pose.has_value()) {
@@ -1535,60 +1816,143 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
         };
 
         if (plan.mode == ResimulationMode::kClosedLoop) {
-            std::size_t capture_index = 0U;
-            std::uint64_t next_frame_id = 1U;
-            const auto emit_due = [&](TimeNs now) -> bool {
-                const auto& capture_times = plan.closed_loop_capture_times_ns;
-                while (capture_index < capture_times.size() &&
-                       capture_times[capture_index] <= now) {
-                    const TimeNs capture_time = capture_times[capture_index++];
-                    const std::uint64_t frame_id = next_frame_id++;
-                    std::optional<Frame> generated = closed_loop_provider(
-                        capture_time, controller.runtime().current_snapshot(), frame_id,
-                        controller.runtime().generation(), ObservationSource::kScreenCapture);
-                    if (!generated.has_value()) {
-                        continue;
-                    }
-                    const FrameSubmissionResult submitted = controller.submit_frame(*generated);
+            struct TimedSnapshot
+            {
+                TimeNs time_ns = 0;
+                WorldSnapshot snapshot;
+            };
+            std::vector<TimedSnapshot> history;
+            const auto record_history = [&]() {
+                history.push_back(TimedSnapshot{controller.runtime().now_ns(),
+                                                controller.runtime().current_snapshot()});
+            };
+            const auto snapshot_at_or_before = [&](TimeNs time_ns) -> WorldSnapshot {
+                if (history.empty()) {
+                    return nullptr;
+                }
+                const auto it = std::upper_bound(
+                    history.begin(), history.end(), time_ns,
+                    [](TimeNs value, TimedSnapshot const& entry) { return value < entry.time_ns; });
+                if (it == history.begin()) {
+                    return nullptr;
+                }
+                return std::prev(it)->snapshot;
+            };
+            const auto submit_generated = [&](std::vector<Frame> frames) -> bool {
+                for (auto& frame : frames) {
+                    const FrameSubmissionResult submitted = controller.submit_frame(frame);
                     if (submitted != FrameSubmissionResult::kAccepted) {
                         result.error =
                             "closed-loop frame submission was not accepted for frame_id " +
-                            std::to_string(frame_id);
+                            std::to_string(frame.frame_id());
                         return false;
                     }
                     ++result.frames_submitted;
                 }
                 return true;
             };
-            if (!emit_due(controller.runtime().now_ns())) {
-                result.comparison_json = Json{{"status", "error"}, {"error", result.error}}.dump(2);
-                return result;
-            }
-            while (controller.runtime().now_ns() < plan.end_time_ns) {
-                if (steps_taken >= kMaxResimulationSteps) {
-                    result.error = "resimulation exceeded maximum step limit";
-                    break;
+            if (closed_loop_step_provider) {
+                if (!submit_generated(closed_loop_step_provider(
+                        controller.runtime().now_ns(), controller.runtime().current_snapshot(),
+                        controller.runtime().generation()))) {
+                    result.comparison_json =
+                        Json{{"status", "error"}, {"error", result.error}}.dump(2);
+                    return result;
                 }
-                const TimeNs now = controller.runtime().now_ns();
-                if (now > std::numeric_limits<TimeNs>::max() - step_ns) {
-                    result.error = "resimulation simulation time overflow";
-                    break;
+                while (controller.runtime().now_ns() < plan.end_time_ns) {
+                    if (steps_taken >= kMaxResimulationSteps) {
+                        result.error = "resimulation exceeded maximum step limit";
+                        break;
+                    }
+                    const TimeNs now = controller.runtime().now_ns();
+                    if (now > std::numeric_limits<TimeNs>::max() - step_ns) {
+                        result.error = "resimulation simulation time overflow";
+                        break;
+                    }
+                    if (now + step_ns > plan.end_time_ns) {
+                        result.error =
+                            "recorded end time is not aligned with the physics step grid";
+                        break;
+                    }
+                    if (!controller.run_step()) {
+                        result.error = "resimulation runtime step failed";
+                        break;
+                    }
+                    ++steps_taken;
+                    if (observer) {
+                        observer(controller.runtime().now_ns(),
+                                 controller.runtime().current_snapshot());
+                    }
+                    if (!submit_generated(closed_loop_step_provider(
+                            controller.runtime().now_ns(), controller.runtime().current_snapshot(),
+                            controller.runtime().generation()))) {
+                        break;
+                    }
                 }
-                if (now + step_ns > plan.end_time_ns) {
-                    result.error = "recorded end time is not aligned with the physics step grid";
-                    break;
-                }
-                if (!controller.run_step()) {
-                    result.error = "resimulation runtime step failed";
-                    break;
-                }
-                ++steps_taken;
-                if (observer) {
-                    observer(controller.runtime().now_ns(),
-                             controller.runtime().current_snapshot());
-                }
+            } else {
+                record_history();
+                std::size_t capture_index = 0U;
+                std::uint64_t next_frame_id = 1U;
+                const auto emit_due = [&](TimeNs now) -> bool {
+                    const auto& capture_times = plan.closed_loop_capture_times_ns;
+                    while (capture_index < capture_times.size() &&
+                           capture_times[capture_index] <= now) {
+                        const TimeNs capture_time = capture_times[capture_index++];
+                        const std::uint64_t frame_id = next_frame_id++;
+                        WorldSnapshot causal_snapshot = snapshot_at_or_before(capture_time);
+                        if (causal_snapshot == nullptr) {
+                            result.error =
+                                "closed-loop capture has no causal world snapshot at or before "
+                                "capture time (future snapshot rejected)";
+                            return false;
+                        }
+                        std::optional<Frame> generated = closed_loop_provider(
+                            capture_time, causal_snapshot, frame_id,
+                            controller.runtime().generation(), ObservationSource::kScreenCapture);
+                        if (!generated.has_value()) {
+                            continue;
+                        }
+                        std::vector<Frame> frames;
+                        frames.push_back(std::move(*generated));
+                        if (!submit_generated(std::move(frames))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
                 if (!emit_due(controller.runtime().now_ns())) {
-                    break;
+                    result.comparison_json =
+                        Json{{"status", "error"}, {"error", result.error}}.dump(2);
+                    return result;
+                }
+                while (controller.runtime().now_ns() < plan.end_time_ns) {
+                    if (steps_taken >= kMaxResimulationSteps) {
+                        result.error = "resimulation exceeded maximum step limit";
+                        break;
+                    }
+                    const TimeNs now = controller.runtime().now_ns();
+                    if (now > std::numeric_limits<TimeNs>::max() - step_ns) {
+                        result.error = "resimulation simulation time overflow";
+                        break;
+                    }
+                    if (now + step_ns > plan.end_time_ns) {
+                        result.error =
+                            "recorded end time is not aligned with the physics step grid";
+                        break;
+                    }
+                    if (!controller.run_step()) {
+                        result.error = "resimulation runtime step failed";
+                        break;
+                    }
+                    ++steps_taken;
+                    record_history();
+                    if (observer) {
+                        observer(controller.runtime().now_ns(),
+                                 controller.runtime().current_snapshot());
+                    }
+                    if (!emit_due(controller.runtime().now_ns())) {
+                        break;
+                    }
                 }
             }
             if (!result.error.empty()) {

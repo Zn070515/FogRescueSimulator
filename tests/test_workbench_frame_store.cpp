@@ -140,27 +140,49 @@ int main()
         const auto payloads = observation_payloads(controller);
         FOGRE_CHECK(payloads.size() == 4U);
         if (payloads.size() == 4U) {
-            FOGRE_CHECK(payloads[0].at("frame_pixels_recorded").get<bool>());
+            // Async enqueue is queued, not yet persisted (FRS-57).
+            FOGRE_CHECK(!payloads[0].at("frame_pixels_recorded").get<bool>());
+            FOGRE_CHECK(payloads[0].at("frame_store_state") == "queued");
             FOGRE_CHECK(payloads[0].contains("frame_store"));
             FOGRE_CHECK(!payloads[0].contains("frame_pixels_base64"));
             FOGRE_CHECK(payloads[0].at("frame_store").at("record_index") == 0U);
             FOGRE_CHECK(payloads[0].at("frame_store").at("file") == "experiment.frames.bin");
             FOGRE_CHECK(!payloads[1].at("frame_pixels_recorded").get<bool>());
             FOGRE_CHECK(payloads[1].at("frame_pixels_omitted_reason") == "frame_store_stride");
-            FOGRE_CHECK(payloads[2].at("frame_pixels_recorded").get<bool>());
+            FOGRE_CHECK(!payloads[2].at("frame_pixels_recorded").get<bool>());
+            FOGRE_CHECK(payloads[2].at("frame_store_state") == "queued");
             FOGRE_CHECK(payloads[2].at("frame_store").at("record_index") == 1U);
             FOGRE_CHECK(!payloads[3].at("frame_pixels_recorded").get<bool>());
             FOGRE_CHECK(payloads[3].at("frame_pixels_omitted_reason") == "frame_store_stride");
         }
-        const auto stats = controller.frame_store_stats();
-        FOGRE_CHECK(stats.enabled);
-        FOGRE_CHECK(stats.healthy);
-        FOGRE_CHECK(stats.frames_stored == 2U);
-        FOGRE_CHECK(stats.frames_dropped_budget == 0U);
+        const auto pre_stats = controller.frame_store_stats();
+        FOGRE_CHECK(pre_stats.enabled);
+        FOGRE_CHECK(pre_stats.healthy);
+        FOGRE_CHECK(pre_stats.frames_stored + pre_stats.frames_queued == 2U);
+        FOGRE_CHECK(pre_stats.frames_dropped_budget == 0U);
         const auto log_path = temp_dir / "experiment.json";
         controller.save_experiment_json(log_path);
+        const auto stats = controller.frame_store_stats();
+        FOGRE_CHECK(stats.frames_stored == 2U);
+        FOGRE_CHECK(stats.frames_queued == 0U);
         const ExperimentLog saved = load_experiment_log_from_file(log_path);
-        const Json metadata = Json::parse(saved.metadata_json);
+        const Json saved_metadata = Json::parse(saved.metadata_json);
+        const Json integrity = Json::parse(saved.integrity_json);
+        FOGRE_CHECK(integrity.at("flush_ok").get<bool>());
+        FOGRE_CHECK(integrity.at("committed_frames") == 2U);
+        FOGRE_CHECK(integrity.at("failed_frames") == 0U);
+        FOGRE_CHECK(integrity.at("resimulation_capable").get<bool>() == false);
+        for (const auto& event : saved.events) {
+            if (event.kind != "observation") {
+                continue;
+            }
+            const Json payload = Json::parse(event.payload_json);
+            if (payload.value("frame_store", Json::object()).contains("record_index")) {
+                FOGRE_CHECK(payload.at("frame_store_state") == "committed");
+                FOGRE_CHECK(payload.at("frame_pixels_recorded").get<bool>());
+            }
+        }
+        const Json metadata = saved_metadata;
         FOGRE_CHECK(metadata.at("manifest_version") == 4);
         const Json frame_store_meta = metadata.at("recording").at("frame_store");
         FOGRE_CHECK(frame_store_meta.at("enabled").get<bool>());
@@ -210,18 +232,67 @@ int main()
                         fogrescue::core::FrameSubmissionResult::kAccepted);
             FOGRE_CHECK(controller.advance_to(now + 20'000'000) > 0);
         }
+        const std::string exported = controller.export_json();
+        FOGRE_CHECK(exported.find("frame_pixels_base64") == std::string::npos);
         const auto payloads = observation_payloads(controller);
         FOGRE_CHECK(payloads.size() == 2U);
         if (payloads.size() == 2U) {
             FOGRE_CHECK(payloads[0].at("frame_pixels_recorded").get<bool>());
+            FOGRE_CHECK(payloads[0].at("frame_store_state") == "committed");
             FOGRE_CHECK(!payloads[1].at("frame_pixels_recorded").get<bool>());
+            FOGRE_CHECK(payloads[1].at("frame_store_state") == "dropped_budget");
             FOGRE_CHECK(payloads[1].at("frame_pixels_omitted_reason") == "frame_store_budget");
         }
-        FOGRE_CHECK(controller.frame_store_stats().frames_dropped_budget == 1U);
-        FOGRE_CHECK(controller.export_json().find("frame_pixels_base64") == std::string::npos);
+        const auto budget_stats = controller.frame_store_stats();
+        FOGRE_CHECK(budget_stats.frames_dropped_budget == 1U);
+        FOGRE_CHECK(budget_stats.frames_stored == 1U);
+        const Json budget_log = Json::parse(exported);
+        const Json budget_integrity = budget_log.at("integrity");
+        FOGRE_CHECK(budget_integrity.at("committed_frames") == 1U);
+        FOGRE_CHECK(budget_integrity.at("failed_frames") == 1U);
+        FOGRE_CHECK(budget_integrity.at("resimulation_capable").get<bool>() == false);
     }
 
-    // Invalid stride is rejected up front; disabled store has default stats.
+    // FRS-58: export surfaces flush failure / dropped frames explicitly instead
+    // of silently saving an apparently complete experiment log.
+    {
+        const auto invalid_target = temp_dir / "failed_store_target";
+        std::error_code dir_ignored;
+        std::filesystem::create_directories(invalid_target, dir_ignored);
+        WorkbenchConfig config = base_config(scene);
+        config.frame_store.enabled = true;
+        config.frame_store.path = invalid_target;  // directory target -> open fails
+        config.frame_store.max_bytes = 1024U * 1024U;
+        QuietAlgorithm algorithm;
+        WorkbenchController controller(config, algorithm);
+        FOGRE_CHECK(!controller.frame_store_stats().healthy);
+        const TimeNs now = controller.runtime().now_ns();
+        const Frame frame = make_frame(1, controller.runtime().generation(), now);
+        FOGRE_CHECK(controller.submit_frame(frame) ==
+                    fogrescue::core::FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(now + 20'000'000) > 0);
+        const std::string exported = controller.export_json();
+        const Json log = Json::parse(exported);
+        const Json integrity = log.at("integrity");
+        FOGRE_CHECK(integrity.at("flush_ok").get<bool>() == false);
+        FOGRE_CHECK(integrity.at("failed_frames").get<std::uint64_t>() >= 1U);
+        FOGRE_CHECK(integrity.at("resimulation_capable").get<bool>() == false);
+        bool saw_failed_observation = false;
+        for (const auto& event : log.at("events")) {
+            if (event.at("kind") == "observation") {
+                const Json payload = event.at("payload");
+                FOGRE_CHECK(payload.at("frame_pixels_recorded").get<bool>() == false);
+                FOGRE_CHECK(payload.at("frame_store_state") == "dropped_io");
+                saw_failed_observation = true;
+            }
+        }
+        FOGRE_CHECK(saw_failed_observation);
+        const Json telemetry_log = Json::parse(controller.export_json());
+        (void)telemetry_log;
+    }
+
+    // Invalid stride is rejected up front; disabled store has default stats.    // Invalid stride
+    // is rejected up front; disabled store has default stats.
     {
         WorkbenchConfig config = base_config(scene);
         config.frame_store.enabled = true;

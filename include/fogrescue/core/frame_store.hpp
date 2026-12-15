@@ -73,6 +73,19 @@ enum class FrameStoreStoreStatus : std::uint8_t {
     kDroppedBudget = 3,
     kDroppedIo = 4,
     kDroppedQueue = 5,
+    /// Async store() accepted the immutable snapshot into the background queue;
+    /// persistence is not committed until the receipt reports kCommitted.
+    kQueued = 6,
+};
+
+/// Final or in-flight persistence state for a reserved record index (FRS-57).
+enum class FrameStoreRecordState : std::uint8_t {
+    kQueued = 1,
+    kCommitted = 2,
+    kDroppedBudget = 3,
+    kDroppedIo = 4,
+    kEvicted = 5,
+    kDroppedQueue = 6,
 };
 
 /// Reference recorded into an observation event payload. Lookup in the sidecar
@@ -82,6 +95,7 @@ struct FrameStoreRecordRef
     std::string file;
     std::uint64_t record_index = 0;
     std::uint64_t payload_bytes = 0;
+    std::uint64_t stored_bytes = 0;
     std::uint32_t crc32 = 0;
 };
 
@@ -91,11 +105,21 @@ struct FrameStoreStoreResult
     FrameStoreRecordRef ref{};
 };
 
+struct FrameStoreReceipt
+{
+    std::uint64_t record_index = 0;
+    FrameStoreRecordState state = FrameStoreRecordState::kQueued;
+    FrameStoreRecordRef ref{};
+    std::string error;
+};
+
 struct FrameStoreStats
 {
     bool enabled = false;
     bool healthy = true;
     std::uint64_t frames_stored = 0;
+    /// Async snapshots accepted into the queue but not yet committed/dropped.
+    std::uint64_t frames_queued = 0;
     std::uint64_t frames_dropped_budget = 0;
     std::uint64_t frames_dropped_io = 0;
     /// Async bounded-queue full drops (FRS-42).
@@ -141,9 +165,9 @@ struct FrameStoreRecordInfo
     std::uint32_t stored_crc32 = 0;
 };
 
-/// In asynchronous write mode the returned reference reserves a record_index
-/// immediately; crc32 is computed by the background writer and reported as 0
-/// until the record is flushed. Readers still verify stored/raw CRCs on load.
+/// In asynchronous write mode store() returns kQueued and reserves a record_index
+/// immediately; persistence/crc/stored_bytes are confirmed later through
+/// receipt()/receipts() or after flush(). Readers still verify stored/raw CRCs.
 /// Standard IEEE CRC-32 used to detect sidecar record corruption.
 auto frame_store_crc32(std::span<const std::uint8_t> bytes) noexcept -> std::uint32_t;
 
@@ -170,6 +194,9 @@ class ExperimentFrameStore
     auto flush() -> bool;
     void close() noexcept;
     auto stats() const noexcept -> FrameStoreStats;
+    /// Background completion receipt for a reserved/tracked record index.
+    auto receipt(std::uint64_t record_index) const -> std::optional<FrameStoreReceipt>;
+    auto receipts() const -> std::vector<FrameStoreReceipt>;
 
    private:
     struct Impl;

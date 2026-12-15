@@ -99,6 +99,8 @@ struct ResimulationPlan
     /// chronological timeline used for non-frame periodic/sensor tasks.
     std::map<std::uint64_t, ResimulationObservationInputs> observation_inputs;
     std::vector<ResimulationObservationInputs> observation_input_timeline;
+    /// Independent Observation Tape device-delivery events (FRS-54).
+    std::vector<MeasurementDeliveryEvent> observation_tape;
     /// Capture times for closed-loop regeneration (derived from recorded
     /// observation/frame-submit timestamps).
     std::vector<TimeNs> closed_loop_capture_times_ns;
@@ -164,6 +166,25 @@ using ClosedLoopFrameProvider = std::function<std::optional<Frame>(
     TimeNs now_ns, WorldSnapshot const& snapshot, std::uint64_t frame_id, std::uint64_t generation,
     ObservationSource source)>;
 
+/// Push-style closed-loop observation source (FRS-56): called once per physics
+/// step with the new authoritative snapshot (and initially at start) and
+/// returns zero or more generated frames (e.g. RenderObservationSource::advance).
+/// The source owns its own causal snapshot/display history.
+using ClosedLoopStepProvider = std::function<std::vector<Frame>(
+    TimeNs now_ns, WorldSnapshot const& snapshot, std::uint64_t generation)>;
+
+/// Explicit algorithm/model asset descriptor for a replacement or re-executed
+/// algorithm (FRS-40 residual). Assets describe the algorithm actually used,
+/// not the original experiment's algorithm identity.
+struct ResimulationAlgorithmIdentity
+{
+    std::string algorithm_id;
+    std::string algorithm_version;
+    std::string model_id = "none";
+    std::string algorithm_config_json = "{}";
+    std::vector<WorkbenchAssetFingerprint> assets;
+};
+
 /// Re-executes the plan with the supplied algorithm (the caller decides which
 /// algorithm/config is used, enabling "same algorithm" reproduction or
 /// "replace algorithm on the same experiment" counterfactual branches) and
@@ -175,7 +196,15 @@ using ClosedLoopFrameProvider = std::function<std::optional<Frame>(
 auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                       std::string const& algorithm_id = {},
                       ResimulationStepObserver const& observer = {},
-                      ClosedLoopFrameProvider const& closed_loop_provider = {})
+                      ClosedLoopFrameProvider const& closed_loop_provider = {},
+                      ClosedLoopStepProvider const& closed_loop_step_provider = {})
+    -> ResimulationResult;
+
+auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
+                      ResimulationAlgorithmIdentity const& identity,
+                      ResimulationStepObserver const& observer = {},
+                      ClosedLoopFrameProvider const& closed_loop_provider = {},
+                      ClosedLoopStepProvider const& closed_loop_step_provider = {})
     -> ResimulationResult;
 
 }  // namespace fogrescue::core

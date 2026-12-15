@@ -19,7 +19,7 @@
 | `control` | NaN/Inf/非法指令拒绝、乱序旧指令丢弃、转向噪声按语义分单位 | RA-004 |
 | `numeric` | SimClock/任务超时溢出；量化先浮点限幅再取整；模型非有限输出拒绝 | RA-005、RA-007 |
 | `isolation` | 正式算法/C ABI 边界只接收合规观测，不访问场景/世界真值/运行时快照/历史 | RA-008 |
-| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板、workflow 安全加固、CI 测试/覆盖率门禁与最小权限卫生 | RA-009、RA-011、RA-012、RA-013、RA-014 |
+| `ci` | Actions SHA 锁定+版本注释、permissions/concurrency/timeout、review gate 接入、文档与模板、workflow 安全加固、CI 测试/覆盖率门禁、最小权限卫生与历史审核不变量回归 | RA-009、RA-011、RA-012、RA-013、RA-014、RA-015 |
 
 ## 2. 自动规则清单
 
@@ -41,6 +41,7 @@
 | RA-012 | ci | Workflow 安全加固：`actions/checkout` 必须 `persist-credentials: false`；禁止 `permissions: write-all` 与非 `security-events` 的 `write` 权限；runner 固定 `ubuntu-24.04`；禁止在 `run:` 块中直接插值未受信任表达式（`github.event.*` / `github.head_ref` / `github.ref_name` / `inputs.*`），应通过 `env` 传递 |
 | RA-013 | ci | CI 测试/覆盖率/安全门禁：`ci.yml` 必须包含 Windows Debug、Linux Debug/Release、ASan+UBSan、TSan、优化 Release+UBSan、gcov coverage 阈值（`--min-lines`/`--min-functions`/`--min-file-lines`）、clang-tidy、libFuzzer parser smoke 与 Windows Renderer/GUI Release 构建任务（启用 `FOGRE_BUILD_WORKBENCH_GUI=ON` / `FOGRE_BUILD_RENDER_POC=ON`），并运行 LoongArch64 交叉编译/QEMU 测试与跨架构行为探针对比，以及 Python 语法检查、规则/覆盖率/行为比较器自测；所有 `ctest`（含 `--test-dir` 与续行命令）必须带 `--output-on-failure --no-tests=error`；`workflow-lint.yml` 必须使用 shellcheck、actionlint `-shellcheck=shellcheck`、固定版本 actionlint、运行 `--category ci` 与规则自测 |
 | RA-014 | ci | Workflow 最小权限与门禁卫生：顶层必须 `permissions: {}` 默认拒绝；每个 job 必须显式声明最小权限（如 `contents: read`，CodeQL 仅允许 `security-events: write`）；禁止 `continue-on-error: true` |
+| RA-015 | ci | 历史/本轮审核问题回归（FRS-39–FRS-61）：测试锚点持续存在；禁止固定输入重仿真未来回填；要求 Observation Tape、闭环因果快照、异步帧 receipt 提交/导出完整性、权威 JSON/CSV 原子替换、generation Manifest 不可变/epoch、重仿真资产身份、Host/Sim 时间域分离、可配置定位恢复语义与视频导出安全不变量 |
 
 ## 3. 使用方式与 CI 接入
 

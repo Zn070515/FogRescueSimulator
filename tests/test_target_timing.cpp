@@ -869,6 +869,7 @@ int main()
         FOGRE_CHECK(stats.completed == 0U);
         FOGRE_CHECK(stats.result_dropped > 0U);
         FOGRE_CHECK(stats.deadline_missed > 0U);
+        FOGRE_CHECK(stats.delivery_deadline_missed > 0U);
         FOGRE_CHECK(runtime.effective_commands().empty());
         bool saw_result_dropped_event = false;
         for (const auto& event : task_events) {
@@ -884,6 +885,7 @@ int main()
             FOGRE_CHECK(timing.task_kind == AlgorithmTaskKind::kDecision);
             FOGRE_CHECK(!timing.applied);
             FOGRE_CHECK(timing.target_deadline_missed);
+            FOGRE_CHECK(timing.delivery_deadline_missed);
             FOGRE_CHECK(timing.target_service_time_ns.has_value() &&
                         *timing.target_service_time_ns == 25'000'000);
         }

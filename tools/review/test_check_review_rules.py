@@ -12,6 +12,7 @@ from check_review_rules import (
     Finding,
     ReviewContext,
     allow_reason,
+    check_audit_invariants,
     check_ci_test_gates,
     check_ci_workflow_policy,
     check_model_numeric_safety,
@@ -218,6 +219,21 @@ class ReviewRuleTests(unittest.TestCase):
                 "    steps:\n      - run: echo ok\n",
             )
             self.assertEqual(check_workflow_least_privilege_hygiene(ReviewContext(root)), [])
+
+    def test_audit_invariant_rule_flags_missing_anchor_and_forbidden_backfill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "tests/test_resimulation.cpp",
+                "// FRS-53 FRS-54 FRS-55 FRS-56\n",
+            )
+            write(root, "src/core/resimulation.cpp", "recorded = &plan.observation_input_timeline.front();\n")
+            findings = check_audit_invariants(ReviewContext(root))
+            messages = " | ".join(item.message for item in findings)
+            self.assertIn("missing FRS-39 regression anchor", messages)
+            self.assertIn("forbidden regression pattern present", messages)
+            self.assertIn("missing audit invariant guard", messages)
 
     def test_allow_annotation_requires_rule_and_non_empty_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

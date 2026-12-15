@@ -64,12 +64,17 @@ class ExperimentRecorder
     auto metadata_json() const noexcept -> std::string const&;
     auto config() const noexcept -> ExperimentRecorderConfig const&;
 
-    /// Updates the active manifest and (when generation != 0) the per-generation
-    /// manifest record (FRS-40/FRS-41). Metadata must be a JSON object.
+    /// Updates the active/final manifest; per-generation initial manifests are
+    /// immutable and never overwritten (FRS-41 identity epochs).
     void update_metadata(std::string metadata_json, std::uint64_t generation = 0);
-    /// Records an independent manifest snapshot for a session generation.
+    /// Records an immutable initial manifest snapshot for a session generation.
     void set_generation_manifest(std::uint64_t generation, std::string metadata_json);
     auto generation_manifests() const noexcept -> std::map<std::uint64_t, std::string> const&;
+    /// Updates an existing retained event payload (frame-store final receipts).
+    auto update_event_payload(std::uint64_t sequence, std::string payload_json) -> bool;
+    /// Export integrity summary embedded as top-level "integrity" in JSON.
+    void set_integrity(std::string integrity_json);
+    auto integrity_json() const noexcept -> std::string const&;
 
     auto export_json(int indent = 2) const -> std::string;
     auto export_csv() const -> std::string;
@@ -80,6 +85,7 @@ class ExperimentRecorder
     ExperimentRecorderConfig config_;
     std::string metadata_json_;
     std::map<std::uint64_t, std::string> generation_manifests_;
+    std::string integrity_json_;
     std::vector<ExperimentEvent> events_;
     std::uint64_t dropped_events_ = 0;
 };
@@ -93,6 +99,8 @@ struct ExperimentLog
     std::vector<ExperimentEvent> events;
     /// Generation-indexed manifest snapshots (FRS-41; absent in legacy logs).
     std::map<std::uint64_t, std::string> generation_manifests;
+    /// Optional export integrity summary (FRS-57/FRS-58).
+    std::string integrity_json;
 };
 
 /// Parses and validates an experiment log JSON document. Throws ExperimentLogError

@@ -18,11 +18,13 @@
 #include "fogrescue/core/dynamic_algorithm.hpp"
 #include "fogrescue/core/model_profile.hpp"
 #include "fogrescue/core/resimulation.hpp"
+#include "fogrescue/core/sha256.hpp"
 
 namespace {
 
 using Json = nlohmann::json;
 using fogrescue::core::IAlgorithm;
+using fogrescue::core::ResimulationAlgorithmIdentity;
 using fogrescue::core::ResimulationError;
 using fogrescue::core::ResimulationMode;
 using fogrescue::core::ResimulationOptions;
@@ -169,17 +171,54 @@ auto build_demo_config(ResimulationPlan const& plan) -> fogrescue::algorithms::D
     return config;
 }
 
-auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> std::unique_ptr<IAlgorithm>
+auto append_asset(ResimulationAlgorithmIdentity& identity, std::string const& role,
+                  std::filesystem::path const& path) -> void
 {
+    if (path.empty() || !std::filesystem::is_regular_file(path)) {
+        return;
+    }
+    std::error_code size_error;
+    const std::uint64_t size = std::filesystem::file_size(path, size_error);
+    const auto sha = fogrescue::core::sha256_file_hex(path);
+    if (size_error || !sha.has_value()) {
+        throw std::runtime_error("failed to fingerprint resimulation asset: " + path.string());
+    }
+    fogrescue::core::WorkbenchAssetFingerprint asset;
+    asset.role = role;
+    asset.file = path.filename().string();
+    asset.size_bytes = size;
+    asset.sha256 = *sha;
+    identity.assets.push_back(std::move(asset));
+}
+
+struct BuiltAlgorithm
+{
+    std::unique_ptr<IAlgorithm> algorithm;
+    ResimulationAlgorithmIdentity identity;
+};
+
+auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> BuiltAlgorithm
+{
+    BuiltAlgorithm built;
+    built.identity.algorithm_version = "resim-cli";
     if (args.algorithm == "demo") {
-        return std::make_unique<fogrescue::algorithms::DemoVisionAlgorithm>(
-            build_demo_config(plan));
+        built.algorithm =
+            std::make_unique<fogrescue::algorithms::DemoVisionAlgorithm>(build_demo_config(plan));
+        built.identity.algorithm_id = "DemoVisionAlgorithm";
+        built.identity.model_id = "none";
+        built.identity.algorithm_config_json = plan.workbench_config.metadata.algorithm_config_json;
+        return built;
     }
     if (args.algorithm == "plugin") {
         if (args.plugin_path.empty()) {
             throw std::invalid_argument("--algorithm=plugin requires --plugin=<shared-library>");
         }
-        return std::make_unique<fogrescue::core::DynamicAlgorithm>(args.plugin_path);
+        built.algorithm = std::make_unique<fogrescue::core::DynamicAlgorithm>(args.plugin_path);
+        built.identity.algorithm_id = "plugin:" + args.plugin_path.filename().string();
+        built.identity.model_id = "none";
+        built.identity.algorithm_config_json = "{}";
+        append_asset(built.identity, "algorithm_plugin", args.plugin_path);
+        return built;
     }
     if (args.model_backend.empty() || args.model_profile_path.empty() || args.model_path.empty() ||
         args.runtime_library_path.empty()) {
@@ -193,25 +232,21 @@ auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> std::uni
         if (profile.task != fogrescue::core::ModelTask::kClassification) {
             throw std::invalid_argument("ONNX model backend supports classification only");
         }
-        return std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
+        built.algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
             profile, args.runtime_library_path, args.model_path);
-    }
-    if (args.model_backend == "tflite") {
-        return std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
+    } else if (args.model_backend == "tflite") {
+        built.algorithm = std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(
             profile, args.runtime_library_path, args.model_path);
+    } else {
+        throw std::invalid_argument("--model-backend must be onnx or tflite");
     }
-    throw std::invalid_argument("--model-backend must be onnx or tflite");
-}
-
-auto algorithm_label(Args const& args, ResimulationPlan const& plan) -> std::string
-{
-    if (args.algorithm == "demo") {
-        return "DemoVisionAlgorithm";
-    }
-    if (args.algorithm == "plugin") {
-        return "plugin:" + args.plugin_path.filename().string();
-    }
-    return "model:" + plan.workbench_config.metadata.model_id;
+    built.identity.algorithm_id = "model:" + profile.id;
+    built.identity.model_id = profile.id;
+    built.identity.algorithm_config_json = "{}";
+    append_asset(built.identity, "model_profile", args.model_profile_path);
+    append_asset(built.identity, "model", args.model_path);
+    append_asset(built.identity, "model_runtime", args.runtime_library_path);
+    return built;
 }
 
 void write_text_file(std::filesystem::path const& path, std::string const& text)
@@ -246,15 +281,15 @@ int main(int argc, char** argv)
         options.generation = args.generation;
         options.mode = args.mode;
         const ResimulationPlan plan = fogrescue::core::load_resimulation_plan(options);
-        std::unique_ptr<IAlgorithm> algorithm = build_algorithm(args, plan);
-        const std::string label = algorithm_label(args, plan);
+        BuiltAlgorithm built = build_algorithm(args, plan);
+        const std::string label = built.identity.algorithm_id;
         if (args.mode == ResimulationMode::kClosedLoop) {
             throw std::invalid_argument(
                 "closed-loop mode requires a visual observation generator; core-only "
                 "fogrescue_resim provides fixed-input replay only");
         }
         const ResimulationResult result =
-            fogrescue::core::run_resimulation(plan, *algorithm, label);
+            fogrescue::core::run_resimulation(plan, *built.algorithm, built.identity);
         if (!result.ok) {
             std::cerr << "resimulation failed: " << result.error << '\n';
             return 1;

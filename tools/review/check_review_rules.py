@@ -1242,6 +1242,129 @@ def check_invariant_tests_present(ctx: ReviewContext) -> list[Finding]:
     return findings
 
 
+def check_audit_invariants(ctx: ReviewContext) -> list[Finding]:
+    rule_id = "RA-015"
+    findings: list[Finding] = []
+    # Abstract previous and current audit findings (FRS-39..FRS-61) into
+    # permanent regression anchors and structural guards.
+    frs_anchors: dict[int, str] = {
+        39: "tests/test_resimulation.cpp",
+        40: "tests/test_resimulation.cpp",
+        41: "tests/test_workbench.cpp",
+        42: "tests/test_frame_store.cpp",
+        43: "tests/test_frame_store.cpp",
+        44: "tests/test_runtime_async.cpp",
+        45: "tests/test_target_timing.cpp",
+        46: "tests/test_runtime_async.cpp",
+        47: "tests/test_mission.cpp",
+        48: "tests/test_video_export_cli.cpp",
+        49: "tests/test_video_export_cli.cpp",
+        50: "tests/test_video_export.cpp",
+        51: "tests/fuzz_parsers.cpp",
+        52: "tests/test_video_export.cpp",
+        53: "tests/test_resimulation.cpp",
+        54: "tests/test_resimulation.cpp",
+        55: "tests/test_resimulation.cpp",
+        56: "tests/test_resimulation.cpp",
+        57: "tests/test_frame_store.cpp",
+        58: "tests/test_workbench_frame_store.cpp",
+        59: "tests/test_workbench.cpp",
+        60: "tests/test_runtime_async.cpp",
+        61: "tests/test_mission.cpp",
+    }
+    for number, rel_path in sorted(frs_anchors.items()):
+        text = ctx.read(rel_path)
+        token = f"FRS-{number}"
+        if text is None:
+            findings.append(finding(rule_id, rel_path, f"missing audit regression test {token}"))
+        elif token not in text:
+            findings.append(finding(rule_id, rel_path, f"missing {token} regression anchor"))
+    guards: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
+        (
+            "src/core/resimulation.cpp",
+            (
+                "fixed_sensor_tape_provider",
+                "fixed_localization_tape_provider",
+                "snapshot_at_or_before",
+                "manifest_epoch",
+                "ClosedLoopStepProvider",
+                "ResimulationAlgorithmIdentity",
+                "parent_experiment",
+            ),
+            ("observation_input_timeline.front()",),
+        ),
+        (
+            "src/core/workbench.cpp",
+            (
+                "sync_frame_store_receipts",
+                "frame_store_state",
+                "resimulation_capable",
+                "manifest_epoch",
+                "update_event_payload",
+            ),
+            ("(void)frame_store_->flush()",),
+        ),
+        (
+            "src/core/experiment_log.cpp",
+            ("replace_file_safely", "update_event_payload", "set_integrity"),
+            ("std::ofstream output(path",),
+        ),
+        (
+            "src/core/frame_store.cpp",
+            ("FrameStoreRecordState::kQueued", "record_receipt_locked", "pending_evicted_indices_"),
+            (),
+        ),
+        (
+            "src/core/runtime.cpp",
+            (
+                "fixed_sensor_tape_provider",
+                "on_measurement_delivery",
+                "host_execution_start_ns",
+                "delivery_deadline_missed",
+                "late_result_policy",
+                "pending_emergency_",
+            ),
+            (),
+        ),
+        ("src/core/mission.cpp", ("recovery_policy", "prev_known"), ()),
+        ("src/core/target_timing.cpp", ("service_time_for",), ()),
+        (
+            "src/workbench_ui/workbench_session.cpp",
+            ("refresh_active_algorithm_metadata", "replace_file_safely"),
+            (),
+        ),
+        ("poc/resim/main.cpp", ("ResimulationAlgorithmIdentity", "sha256_file_hex"), ()),
+        ("poc/resim_rerender/main.cpp", ("RenderObservationSource", "closed_loop"), ()),
+        (
+            "poc/video_export/main.cpp",
+            ("--generation=", "speedEl", "times[idx]"),
+            ("const interval=1000/fps",),
+        ),
+        (
+            "poc/video_export/h264_pipe.cpp",
+            ("sigpipe_changed", "TerminateProcess", "writer_stop"),
+            (),
+        ),
+        ("tests/fuzz_parsers.cpp", ("fuzz_dimension", "byte % 65U"), ()),
+    ]
+    for rel_path, required, forbidden in guards:
+        text = ctx.read(rel_path)
+        if text is None:
+            findings.append(finding(rule_id, rel_path, "required audit-guard source missing"))
+            continue
+        for token in required:
+            if token not in text:
+                findings.append(
+                    finding(rule_id, rel_path, f"missing audit invariant guard: '{token}'")
+                )
+        for token in forbidden:
+            if token in text:
+                findings.append(
+                    finding(rule_id, rel_path, f"forbidden regression pattern present: '{token}'")
+                )
+    return findings
+
+
 def check_review_architecture_docs(ctx: ReviewContext) -> list[Finding]:
     rule_id = "RA-011"
     findings: list[Finding] = []
@@ -1279,6 +1402,7 @@ def check_review_architecture_docs(ctx: ReviewContext) -> list[Finding]:
             "RA-012",
             "RA-013",
             "RA-014",
+            "RA-015",
         ):
             if rule not in doc:
                 findings.append(finding(rule_id, doc_path, f"documentation missing rule: {rule}"))
@@ -1455,6 +1579,20 @@ RULES: list[ReviewRule] = [
         "Use permissions: {} at workflow level, explicit read-only job permissions, and remove "
         "continue-on-error from gate steps.",
         check_workflow_least_privilege_hygiene,
+    ),
+    ReviewRule(
+        "RA-015",
+        "ci",
+        "error",
+        "Audit-derived causality, integrity and identity invariants",
+        "Previous/current audit findings (FRS-39..FRS-61) must stay covered by "
+        "regression test anchors and source guards: no future input backfill, "
+        "Observation Tape replay, causal closed-loop snapshots, receipt-based "
+        "frame persistence, atomic log replacement, identity epochs/assets, "
+        "time-domain separation and configurable recovery semantics.",
+        "Restore the audit regression tests/guards and update this rule with "
+        "reviewer approval when intentionally changing the invariant.",
+        check_audit_invariants,
     ),
 ]
 

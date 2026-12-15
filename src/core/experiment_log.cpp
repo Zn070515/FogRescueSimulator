@@ -8,6 +8,8 @@
 #include <string>
 #include <utility>
 
+#include "fogrescue/core/file_replace.hpp"
+
 namespace fogrescue::core {
 namespace {
 
@@ -178,7 +180,9 @@ void ExperimentRecorder::update_metadata(std::string metadata_json, std::uint64_
     const Json metadata = parse_json_value(metadata_json, "$.metadata");
     require_object(metadata, "$.metadata");
     metadata_json_ = metadata.dump();
-    if (generation != 0U) {
+    if (generation != 0U && !generation_manifests_.contains(generation)) {
+        // A generation's initial manifest is registered at session start and
+        // remains immutable; mid-generation changes are identity epochs.
         generation_manifests_[generation] = metadata_json_;
     }
 }
@@ -191,13 +195,46 @@ void ExperimentRecorder::set_generation_manifest(std::uint64_t generation,
     }
     const Json metadata = parse_json_value(metadata_json, "$.metadata");
     require_object(metadata, "$.metadata");
-    generation_manifests_[generation] = metadata.dump();
+    const std::string canonical = metadata.dump();
+    if (const auto it = generation_manifests_.find(generation); it != generation_manifests_.end()) {
+        if (it->second != canonical) {
+            throw ExperimentLogError("generation manifest is immutable and already recorded");
+        }
+        return;
+    }
+    generation_manifests_[generation] = canonical;
 }
 
 auto ExperimentRecorder::generation_manifests() const noexcept
     -> std::map<std::uint64_t, std::string> const&
 {
     return generation_manifests_;
+}
+
+auto ExperimentRecorder::update_event_payload(std::uint64_t sequence, std::string payload_json)
+    -> bool
+{
+    const Json payload = parse_json_value(payload_json, "$.payload");
+    const std::string canonical = payload.dump();
+    for (auto& event : events_) {
+        if (event.sequence == sequence) {
+            event.payload_json = canonical;
+            return true;
+        }
+    }
+    return false;
+}
+
+void ExperimentRecorder::set_integrity(std::string integrity_json)
+{
+    const Json integrity = parse_json_value(integrity_json, "$.integrity");
+    require_object(integrity, "$.integrity");
+    integrity_json_ = integrity.dump();
+}
+
+auto ExperimentRecorder::integrity_json() const noexcept -> std::string const&
+{
+    return integrity_json_;
 }
 
 auto ExperimentRecorder::export_json(int indent) const -> std::string
@@ -212,6 +249,9 @@ auto ExperimentRecorder::export_json(int indent) const -> std::string
                                  {"metadata", parse_json_value(manifest_json, "$.metadata")}});
     }
     root["generation_manifests"] = std::move(manifests);
+    if (!integrity_json_.empty()) {
+        root["integrity"] = parse_json_value(integrity_json_, "$.integrity");
+    }
     Json events = Json::array();
     for (auto const& event : events_) {
         Json item = Json::object();
@@ -249,27 +289,55 @@ auto ExperimentRecorder::export_csv() const -> std::string
 
 void ExperimentRecorder::save_json(std::filesystem::path const& path, int indent) const
 {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw ExperimentLogError("failed to open experiment JSON for writing: " + path.string());
+    std::filesystem::path temp_path = path;
+    temp_path += ".tmp";
+    {
+        std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            throw ExperimentLogError("failed to open experiment JSON for writing: " +
+                                     path.string());
+        }
+        const std::string text = export_json(indent);
+        output.write(text.data(), static_cast<std::streamsize>(text.size()));
+        output.flush();
+        if (!output) {
+            std::error_code ignored;
+            std::filesystem::remove(temp_path, ignored);
+            throw ExperimentLogError("failed to write experiment JSON: " + path.string());
+        }
     }
-    const std::string text = export_json(indent);
-    output.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!output) {
-        throw ExperimentLogError("failed to write experiment JSON: " + path.string());
+    std::error_code error;
+    if (!replace_file_safely(temp_path, path, error)) {
+        std::error_code ignored;
+        std::filesystem::remove(temp_path, ignored);
+        throw ExperimentLogError("failed to atomically replace experiment JSON: " +
+                                 error.message());
     }
 }
 
 void ExperimentRecorder::save_csv(std::filesystem::path const& path) const
 {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw ExperimentLogError("failed to open experiment CSV for writing: " + path.string());
+    std::filesystem::path temp_path = path;
+    temp_path += ".tmp";
+    {
+        std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            throw ExperimentLogError("failed to open experiment CSV for writing: " + path.string());
+        }
+        const std::string text = export_csv();
+        output.write(text.data(), static_cast<std::streamsize>(text.size()));
+        output.flush();
+        if (!output) {
+            std::error_code ignored;
+            std::filesystem::remove(temp_path, ignored);
+            throw ExperimentLogError("failed to write experiment CSV: " + path.string());
+        }
     }
-    const std::string text = export_csv();
-    output.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!output) {
-        throw ExperimentLogError("failed to write experiment CSV: " + path.string());
+    std::error_code error;
+    if (!replace_file_safely(temp_path, path, error)) {
+        std::error_code ignored;
+        std::filesystem::remove(temp_path, ignored);
+        throw ExperimentLogError("failed to atomically replace experiment CSV: " + error.message());
     }
 }
 
@@ -277,9 +345,10 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
 {
     const std::string root_path = "$";
     const Json root = parse_json_value(json_text, root_path);
-    require_allowed_keys(
-        root, {"schema_version", "metadata", "dropped_events", "events", "generation_manifests"},
-        root_path);
+    require_allowed_keys(root,
+                         {"schema_version", "metadata", "dropped_events", "events",
+                          "generation_manifests", "integrity"},
+                         root_path);
 
     const std::uint64_t schema_version =
         require_uint64(require_field(root, "schema_version", root_path), "$.schema_version");
@@ -322,6 +391,10 @@ auto load_experiment_log_from_json(std::string_view json_text) -> ExperimentLog
             }
             log.generation_manifests.emplace(generation, manifest.dump());
         }
+    }
+    if (const auto integrity_it = root.find("integrity"); integrity_it != root.end()) {
+        const Json integrity = require_object(*integrity_it, "$.integrity");
+        log.integrity_json = integrity.dump();
     }
     log.events.reserve(events_value.size());
     std::uint64_t previous_sequence = 0U;
@@ -436,6 +509,7 @@ auto ExperimentReplay::for_generation(std::uint64_t generation) const -> Experim
     }
     filtered.dropped_events = log_.dropped_events;
     filtered.generation_manifests = log_.generation_manifests;
+    filtered.integrity_json = log_.integrity_json;
     for (auto const& event : log_.events) {
         if (event.session_generation == generation) {
             filtered.events.push_back(event);

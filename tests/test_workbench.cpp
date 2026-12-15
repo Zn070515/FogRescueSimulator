@@ -779,13 +779,66 @@ void test_generation_manifests(SceneDefinition const& scene)
         FOGRE_CHECK(Json::parse(first->second).at("algorithm_id") == "scripted_algorithm");
     }
     if (second != loaded.generation_manifests.end()) {
+        // Generation initial manifest is immutable; mid-generation changes are
+        // recorded as manifest_epoch events rather than overwriting it (FRS-41).
         const Json second_meta = Json::parse(second->second);
-        FOGRE_CHECK(second_meta.at("algorithm_id") == "second_algorithm");
-        FOGRE_CHECK(second_meta.at("model_id") == "test-model");
+        FOGRE_CHECK(second_meta.at("algorithm_id") == "scripted_algorithm");
     }
     const Json latest = Json::parse(loaded.metadata_json);
     FOGRE_CHECK(latest.at("algorithm_id") == "second_algorithm");
     FOGRE_CHECK(latest.at("model_id") == "test-model");
+    bool saw_epoch = false;
+    for (const auto& event : loaded.events) {
+        if (event.kind == "manifest_epoch") {
+            const Json payload = Json::parse(event.payload_json);
+            if (payload.at("metadata").at("algorithm_id") == "second_algorithm" &&
+                payload.at("metadata").at("model_id") == "test-model") {
+                saw_epoch = true;
+            }
+        }
+    }
+    FOGRE_CHECK(saw_epoch);
+}
+
+void test_atomic_log_save()
+{
+    const auto dir = std::filesystem::temp_directory_path() / "fogrescue_atomic_log_test";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    ExperimentRecorder recorder(ExperimentRecorderConfig{16U, ExperimentLogOverflow::kDropNew},
+                                R"({"scenario_id":"atomic_test"})");
+    FOGRE_CHECK(recorder.record(0, "session_start", R"({"start":0})", 1) != 0U);
+    const auto json_path = dir / "experiment.json";
+    const auto csv_path = dir / "experiment.csv";
+    recorder.save_json(json_path);
+    recorder.save_csv(csv_path);
+    FOGRE_CHECK(load_experiment_log_from_file(json_path).events.size() == 1U);
+    FOGRE_CHECK(!std::filesystem::exists(json_path.string() + ".tmp"));
+    FOGRE_CHECK(!std::filesystem::exists(csv_path.string() + ".tmp"));
+    // Saving over an existing directory must fail without truncating it and
+    // without leaving temp artifacts (FRS-59).
+    const auto directory_target = dir / "directory_target";
+    std::filesystem::create_directories(directory_target);
+    bool json_threw = false;
+    try {
+        recorder.save_json(directory_target);
+    } catch (const ExperimentLogError&) {
+        json_threw = true;
+    }
+    FOGRE_CHECK(json_threw);
+    FOGRE_CHECK(std::filesystem::is_directory(directory_target));
+    FOGRE_CHECK(!std::filesystem::exists(directory_target.string() + ".tmp"));
+    bool csv_threw = false;
+    try {
+        recorder.save_csv(directory_target);
+    } catch (const ExperimentLogError&) {
+        csv_threw = true;
+    }
+    FOGRE_CHECK(csv_threw);
+    FOGRE_CHECK(std::filesystem::is_directory(directory_target));
+    FOGRE_CHECK(!std::filesystem::exists(directory_target.string() + ".tmp"));
+    std::filesystem::remove_all(dir, ignored);
 }
 
 }  // namespace
@@ -800,5 +853,6 @@ int main()
     test_observation_byte_budget(scene);
     test_world_mission_integration(scene);
     test_generation_manifests(scene);
+    test_atomic_log_save();
     return fogrescue::test::summary("test_workbench");
 }

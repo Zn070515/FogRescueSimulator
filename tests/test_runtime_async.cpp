@@ -509,5 +509,42 @@ int main()
         FOGRE_CHECK(runtime.task_event_count() == task_events.size());
     }
 
+    // FRS-60: separate simulation release/enqueue/start times from host
+    // monotonic execution timestamps for queued async work.
+    {
+        BlockingAsyncAlgorithm algorithm;
+        SimulationRuntime runtime(async_config(scene), algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(1, 1, 0)) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // now 2.5 ms: frame1 starts
+        FOGRE_CHECK(algorithm.wait_started(1));
+        FOGRE_CHECK(runtime.submit_frame(make_frame(2, 1, runtime.now_ns())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // now 5 ms: frame2 queued
+        FOGRE_CHECK(runtime.step_physics());  // now 7.5 ms
+        FOGRE_CHECK(runtime.step_physics());  // now 10 ms
+        algorithm.release();
+        FOGRE_CHECK(algorithm.wait_completed(2));
+        for (int i = 0; i < 100 && runtime.algorithm_timings().size() < 2U; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.algorithm_timings().size() == 2U);
+        const auto& timing = runtime.algorithm_timings()[1];
+        FOGRE_CHECK(timing.task_id != 0U);
+        FOGRE_CHECK(timing.enqueue_time_ns > 0);
+        FOGRE_CHECK(timing.start_time_ns > timing.enqueue_time_ns);
+        FOGRE_CHECK(timing.start_time_ns >= 10'000'000);
+        FOGRE_CHECK(timing.start_time_ns <= timing.application_time_ns);
+        FOGRE_CHECK(timing.host_execution_start_ns.has_value());
+        FOGRE_CHECK(timing.host_execution_end_ns.has_value());
+        if (timing.host_execution_start_ns.has_value() &&
+            timing.host_execution_end_ns.has_value()) {
+            FOGRE_CHECK(*timing.host_execution_end_ns >= *timing.host_execution_start_ns);
+            const std::uint64_t host_duration =
+                *timing.host_execution_end_ns - *timing.host_execution_start_ns;
+            FOGRE_CHECK(host_duration + 1000U >= timing.wall_duration_ns);
+            FOGRE_CHECK(timing.wall_duration_ns + 1000U >= host_duration);
+        }
+    }
+
     return fogrescue::test::summary("test_runtime_async");
 }

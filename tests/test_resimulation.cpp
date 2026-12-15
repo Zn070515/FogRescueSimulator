@@ -10,6 +10,8 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "check.hpp"
@@ -40,6 +42,7 @@ using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::IAlgorithm;
 using fogrescue::core::kDefaultPhysicsStepNs;
+using fogrescue::core::load_experiment_log_from_file;
 using fogrescue::core::load_mission_from_file;
 using fogrescue::core::load_resimulation_plan;
 using fogrescue::core::load_scene_from_file;
@@ -54,6 +57,7 @@ using fogrescue::core::OverflowPolicy;
 using fogrescue::core::PixelFormat;
 using fogrescue::core::Pose2D;
 using fogrescue::core::ResimulationError;
+using fogrescue::core::ResimulationObservationInputs;
 using fogrescue::core::ResimulationOptions;
 using fogrescue::core::ResimulationPlan;
 using fogrescue::core::ResimulationResult;
@@ -392,6 +396,56 @@ int main()
     FOGRE_CHECK(plan.workbench_config.runtime.command.base_delay_ns == 5'000'000);
     FOGRE_CHECK(plan.workbench_config.runtime.session.master_seed == 424242ULL);
     FOGRE_CHECK(plan.workbench_config.runtime.session.physics_step_ns == 5'000'000);
+    // FRS-54: independent Observation Tape records every device delivery at true
+    // rate, not downsampled to visual observation events.
+    {
+        FOGRE_CHECK(!plan.observation_tape.empty());
+        std::size_t imu_events = 0U;
+        std::size_t encoder_events = 0U;
+        std::size_t range_events = 0U;
+        std::size_t localization_events = 0U;
+        std::unordered_set<std::uint64_t> tape_ids;
+        for (const auto& event : plan.observation_tape) {
+            FOGRE_CHECK(event.sample_id != 0U);
+            tape_ids.insert(event.sample_id);
+            switch (event.kind) {
+                case fogrescue::core::MeasurementKind::kImu:
+                    ++imu_events;
+                    FOGRE_CHECK(event.imu.has_value());
+                    break;
+                case fogrescue::core::MeasurementKind::kEncoder:
+                    ++encoder_events;
+                    FOGRE_CHECK(event.encoder.has_value());
+                    break;
+                case fogrescue::core::MeasurementKind::kRangeSensor:
+                    ++range_events;
+                    FOGRE_CHECK(event.range_sensor.has_value());
+                    break;
+                case fogrescue::core::MeasurementKind::kLocalization:
+                    ++localization_events;
+                    FOGRE_CHECK(event.localization.has_value());
+                    break;
+            }
+        }
+        FOGRE_CHECK(imu_events > plan.frames.size());
+        FOGRE_CHECK(encoder_events > plan.frames.size());
+        FOGRE_CHECK(range_events > 0U);
+        FOGRE_CHECK(localization_events > 0U);
+        FOGRE_CHECK(tape_ids.size() == plan.observation_tape.size());
+        bool saw_timing_sample_ids = false;
+        const auto original_log = load_experiment_log_from_file(log_path);
+        for (const auto& event : original_log.events) {
+            if (event.kind != "algorithm_timing") {
+                continue;
+            }
+            const Json payload = Json::parse(event.payload_json);
+            if (payload.value("imu_sample_id", 0) != 0U) {
+                saw_timing_sample_ids = true;
+                FOGRE_CHECK(tape_ids.contains(payload.at("imu_sample_id").get<std::uint64_t>()));
+            }
+        }
+        FOGRE_CHECK(saw_timing_sample_ids);
+    }
     FOGRE_CHECK(plan.original_events.size() > 10U);
     FOGRE_CHECK(has_event_kind(plan, "observation"));
     FOGRE_CHECK(has_event_kind(plan, "debug_output"));
@@ -560,6 +614,164 @@ int main()
         FOGRE_CHECK(matched_records >= 1U);
     }
 
+    // FRS-54: fixed-input replay feeds recorded tape samples to task kinds the
+    // original algorithm never opted into (e.g. Decision/Control) at their true
+    // delivery times, never from future samples.
+    {
+        struct MultirateTapeAlgorithm : IAlgorithm
+        {
+            struct Record
+            {
+                fogrescue::core::AlgorithmTaskKind kind;
+                TimeNs sim_time_ns;
+                bool has_imu;
+                bool has_encoder;
+                TimeNs imu_sample_time_ns;
+                std::size_t range_count;
+            };
+            std::vector<Record> records;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
+                -> AlgorithmResult override
+            {
+                Record record;
+                record.kind = observation.task_kind;
+                record.sim_time_ns = sim_time_ns;
+                record.has_imu = observation.imu.has_value();
+                record.has_encoder = observation.encoder.has_value();
+                if (observation.imu.has_value()) {
+                    record.imu_sample_time_ns = observation.imu->sample_time_ns;
+                }
+                record.range_count = observation.range_sensors.size();
+                records.push_back(record);
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(fogrescue::core::AlgorithmTaskKind) const noexcept
+                -> bool override
+            {
+                return true;
+            }
+        };
+        MultirateTapeAlgorithm tape_algorithm;
+        const ResimulationResult tape_result =
+            run_resimulation(plan, tape_algorithm, "MultirateTapeAlgorithm");
+        FOGRE_CHECK(tape_result.ok);
+        std::size_t decision_records = 0U;
+        std::size_t control_records = 0U;
+        for (const auto& record : tape_algorithm.records) {
+            FOGRE_CHECK(record.has_imu);
+            FOGRE_CHECK(record.has_encoder);
+            FOGRE_CHECK(record.imu_sample_time_ns <= record.sim_time_ns);
+            if (record.kind == fogrescue::core::AlgorithmTaskKind::kDecision) {
+                ++decision_records;
+            } else if (record.kind == fogrescue::core::AlgorithmTaskKind::kControl) {
+                ++control_records;
+            }
+        }
+        FOGRE_CHECK(decision_records > 0U);
+        FOGRE_CHECK(control_records > 10U);
+    }
+
+    // FRS-53: legacy fixed-input replay must not backfill a future first sensor
+    // snapshot when no recorded measurement exists at/before the task time.
+    {
+        ResimulationPlan legacy_plan = plan;
+        legacy_plan.observation_tape.clear();
+        legacy_plan.observation_inputs.clear();
+        legacy_plan.observation_input_timeline.clear();
+        ResimulationObservationInputs future_snapshot;
+        future_snapshot.time_ns = 10'000'000'000;  // far beyond plan end
+        fogrescue::core::SensorSuiteOutput future_sensors;
+        fogrescue::core::ImuSample future_imu;
+        future_imu.sample_id = 777U;
+        future_imu.sample_time_ns = future_snapshot.time_ns;
+        future_imu.valid = true;
+        future_imu.accel_forward_mps2 = 99.0;
+        future_sensors.imu = future_imu;
+        future_snapshot.sensor_output = future_sensors;
+        legacy_plan.observation_input_timeline.push_back(future_snapshot);
+        struct NoFutureSensorAlgorithm : IAlgorithm
+        {
+            int calls = 0;
+            bool saw_any_sensor = false;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+            {
+                ++calls;
+                if (observation.imu.has_value() || observation.encoder.has_value() ||
+                    !observation.range_sensors.empty()) {
+                    saw_any_sensor = true;
+                }
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(fogrescue::core::AlgorithmTaskKind) const noexcept
+                -> bool override
+            {
+                return true;
+            }
+        };
+        NoFutureSensorAlgorithm no_future_algorithm;
+        const ResimulationResult legacy_result =
+            run_resimulation(legacy_plan, no_future_algorithm, "NoFutureSensorAlgorithm");
+        FOGRE_CHECK(legacy_result.ok);
+        FOGRE_CHECK(no_future_algorithm.calls > 0);
+        FOGRE_CHECK(!no_future_algorithm.saw_any_sensor);
+    }
+
+    // FRS-40 residual: explicit algorithm identity replaces old asset hashes,
+    // model identity and records parent experiment lineage.
+    {
+        ResimulationPlan asset_plan = plan;
+        asset_plan.workbench_config.metadata.assets.clear();
+        fogrescue::core::WorkbenchAssetFingerprint old_asset;
+        old_asset.role = "algorithm_plugin";
+        old_asset.file = "old_algorithm.dll";
+        old_asset.size_bytes = 10U;
+        old_asset.sha256 = "old-sha";
+        asset_plan.workbench_config.metadata.assets.push_back(old_asset);
+        fogrescue::core::ResimulationAlgorithmIdentity identity;
+        identity.algorithm_id = "plugin:new_algorithm.dll";
+        identity.algorithm_version = "test-identity";
+        identity.model_id = "none";
+        identity.algorithm_config_json = "{}";
+        fogrescue::core::WorkbenchAssetFingerprint new_asset;
+        new_asset.role = "algorithm_plugin";
+        new_asset.file = "new_algorithm.dll";
+        new_asset.size_bytes = 42U;
+        new_asset.sha256 = "new-sha";
+        identity.assets.push_back(new_asset);
+        ConstantSteerAlgorithm algo;
+        const ResimulationResult identity_result = run_resimulation(asset_plan, algo, identity);
+        FOGRE_CHECK(identity_result.ok);
+        const Json generated = Json::parse(identity_result.generated_experiment_json);
+        const Json generated_meta = generated.at("metadata");
+        FOGRE_CHECK(generated_meta.at("algorithm_id") == "plugin:new_algorithm.dll");
+        FOGRE_CHECK(generated_meta.at("model_id") == "none");
+        FOGRE_CHECK(generated_meta.at("parent_experiment").at("generation") == 1);
+        bool saw_new_asset = false;
+        bool saw_old_asset = false;
+        for (const auto& asset : generated_meta.at("assets")) {
+            if (asset.at("sha256") == "new-sha") {
+                saw_new_asset = true;
+            }
+            if (asset.at("sha256") == "old-sha") {
+                saw_old_asset = true;
+            }
+        }
+        FOGRE_CHECK(saw_new_asset);
+        FOGRE_CHECK(!saw_old_asset);
+    }
+
     // FRS-39: closed-loop mode regenerates visual observations from the new
     // trajectory through an explicit provider instead of replaying old pixels.
     {
@@ -602,6 +814,104 @@ int main()
         const Json closed_report = Json::parse(closed_result.comparison_json);
         FOGRE_CHECK(closed_report.at("mode") == "closed_loop");
         FOGRE_CHECK(closed_report.at("status") == "ok");
+
+        // FRS-55: provider snapshot timestamp must never be in the future of the
+        // capture timestamp it is asked to render.
+        std::vector<std::pair<TimeNs, TimeNs>> provider_times;
+        ConstantSteerAlgorithm causal_algorithm;
+        const ResimulationResult causal_result = run_resimulation(
+            closed_plan, causal_algorithm, "ConstantSteerAlgorithm", {},
+            [&](TimeNs capture_time_ns, WorldSnapshot const& snapshot, std::uint64_t frame_id,
+                std::uint64_t generation, ObservationSource source) -> std::optional<Frame> {
+                provider_times.emplace_back(capture_time_ns, snapshot->simulation_time_ns);
+                std::vector<std::uint8_t> pixels(8U * 6U, 0x33U);
+                return Frame(1U, frame_id, generation, capture_time_ns, capture_time_ns, source, 8,
+                             6, PixelFormat::kGray8, std::move(pixels));
+            });
+        FOGRE_CHECK(causal_result.ok);
+        FOGRE_CHECK(!provider_times.empty());
+        for (const auto& [capture_time, snapshot_time] : provider_times) {
+            FOGRE_CHECK(snapshot_time <= capture_time);
+        }
+
+        // FRS-56 core hook: push-style step provider receives snapshots and can
+        // drive a complete external observation source.
+        std::size_t step_provider_calls = 0U;
+        ConstantSteerAlgorithm step_algorithm;
+        const ResimulationResult step_result = run_resimulation(
+            closed_plan, step_algorithm, "ConstantSteerAlgorithm", {}, {},
+            [&](TimeNs now_ns, WorldSnapshot const& snapshot, std::uint64_t generation) {
+                ++step_provider_calls;
+                std::vector<Frame> frames;
+                if (step_provider_calls == 1U) {
+                    std::vector<std::uint8_t> pixels(8U * 6U, 0x44U);
+                    frames.push_back(Frame(1U, 1U, generation, now_ns, now_ns,
+                                           ObservationSource::kScreenCapture, 8, 6,
+                                           PixelFormat::kGray8, std::move(pixels)));
+                }
+                FOGRE_CHECK(snapshot != nullptr);
+                return frames;
+            });
+        FOGRE_CHECK(step_result.ok);
+        FOGRE_CHECK(step_provider_calls > 1U);
+        FOGRE_CHECK(step_result.frames_submitted == 1U);
+    }
+
+    // FRS-55/4.3: closed-loop capture schedule is derived from the manifest
+    // device/observation schedule, independent of old delivered observation events.
+    {
+        const auto schedule_dir = temp_dir / "closed_loop_schedule";
+        std::filesystem::create_directories(schedule_dir);
+        const auto schedule_log = schedule_dir / "experiment.json";
+        const auto schedule_sidecar = schedule_dir / "experiment.frames.bin";
+        WorkbenchConfig config;
+        config.runtime.session.scene = std::make_shared<fogrescue::core::SceneDefinition>(scene);
+        config.runtime.session.master_seed = 123ULL;
+        config.runtime.session.physics_step_ns = 10'000'000;
+        config.runtime.observation.base_delay_ns = 0;
+        config.runtime.observation.max_jitter_ns = 0;
+        config.runtime.command.base_delay_ns = 0;
+        config.runtime.command.max_jitter_ns = 0;
+        config.log.max_events = 512;
+        config.frame_store.enabled = true;
+        config.frame_store.path = schedule_sidecar;
+        config.frame_store.max_bytes = 1024U * 1024U;
+        config.frame_store.frame_stride = 1U;
+        config.metadata.scenario_id = scene.id;
+        config.metadata.scenario_json = scene_json;
+        config.metadata.algorithm_id = "DemoVisionAlgorithm";
+        config.metadata.renderer_config_json = Json{
+            {"initial_virtual_vehicle_pose", {{"x_m", 1.4}, {"y_m", 1.2}, {"yaw_rad", 0.0}}},
+            {"observation_source",
+             {{"mode", "screen_capture"},
+              {"capture_period_ns", 20'000'000},
+              {"capture_phase_ns", 0},
+              {"start_time_ns", 0}}}}.dump();
+        DemoVisionAlgorithm schedule_algorithm(demo_config);
+        WorkbenchController controller(config, schedule_algorithm);
+        const Frame frame = make_frame(1, controller.runtime().generation(), 0, 0);
+        FOGRE_CHECK(controller.submit_frame(frame) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(advance_to(controller, 80'000'000));
+        const TimeNs later = controller.runtime().now_ns();
+        const Frame frame2 = make_frame(2, controller.runtime().generation(), later, later);
+        FOGRE_CHECK(controller.submit_frame(frame2) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(advance_to(controller, 100'000'000));
+        controller.save_experiment_json(schedule_log);
+        ResimulationOptions schedule_options;
+        schedule_options.experiment_path = schedule_log;
+        schedule_options.mode = fogrescue::core::ResimulationMode::kClosedLoop;
+        const ResimulationPlan schedule_plan = load_resimulation_plan(schedule_options);
+        const std::size_t expected_captures =
+            static_cast<std::size_t>(schedule_plan.end_time_ns / 20'000'000) + 1U;
+        FOGRE_CHECK(expected_captures > 2U);
+        FOGRE_CHECK(schedule_plan.closed_loop_capture_times_ns.size() == expected_captures);
+        for (std::size_t i = 0; i < schedule_plan.closed_loop_capture_times_ns.size(); ++i) {
+            FOGRE_CHECK(schedule_plan.closed_loop_capture_times_ns[i] ==
+                        static_cast<TimeNs>(i) * 20'000'000);
+        }
+        for (const auto& warning : schedule_plan.warnings) {
+            FOGRE_CHECK(warning.find("legacy fallback") == std::string::npos);
+        }
     }
 
     // Unsupported/incomplete experiment inputs are rejected explicitly.
@@ -653,6 +963,23 @@ int main()
         FOGRE_CHECK(throws_resimulation_error([&] {
             ResimulationOptions bad;
             bad.experiment_path = switch_dir / "experiment.json";
+            (void)load_resimulation_plan(bad);
+        }));
+
+        // Mid-generation manifest identity epochs cannot be reconstructed generically.
+        const auto epoch_dir = temp_dir / "manifest_epoch";
+        std::filesystem::create_directories(epoch_dir);
+        Json epoch_log = base_log;
+        epoch_log["events"].push_back(Json{
+            {"sequence", 99999},
+            {"sim_time_ns", 50'000'000},
+            {"session_generation", 1},
+            {"kind", "manifest_epoch"},
+            {"payload", {{"generation", 1}, {"epoch", 1}, {"metadata", base_log.at("metadata")}}}});
+        write_text(epoch_dir / "experiment.json", epoch_log.dump());
+        FOGRE_CHECK(throws_resimulation_error([&] {
+            ResimulationOptions bad;
+            bad.experiment_path = epoch_dir / "experiment.json";
             (void)load_resimulation_plan(bad);
         }));
 
@@ -730,12 +1057,12 @@ int main()
         const Frame first = make_frame(1, controller.runtime().generation(), 0, 0);
         FOGRE_CHECK(controller.submit_frame(first) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(advance_to(controller, 10'000'000));
-        controller.reset(1'000'000);
         {
             fogrescue::core::WorkbenchMetadata gen2_metadata = controller.metadata();
             gen2_metadata.algorithm_id = "Gen2Algorithm";
             controller.update_metadata(std::move(gen2_metadata));
         }
+        controller.reset(1'000'000);
         const Frame second = make_frame(2, controller.runtime().generation(), 1'000'000, 1'000'000);
         FOGRE_CHECK(controller.submit_frame(second) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(advance_to(controller, 21'000'000));

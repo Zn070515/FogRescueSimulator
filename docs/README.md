@@ -64,6 +64,7 @@
 - [`adr/043-experiment-video-export.md`](adr/043-experiment-video-export.md) — 实验录制视频导出（离线单文件 HTML 浏览器播放器、外部 ffmpeg H.264 MP4、poster 与验证脚本）
 - [`adr/044-system-correctness-sprint.md`](adr/044-system-correctness-sprint.md) — 系统正确性冲刺（按任务类型目标时序调度、任务生命周期统计与 TimingRecord、双域实体行为、定位缺失/失效策略）
 - [`adr/045-audit-fixes-sprint.md`](adr/045-audit-fixes-sprint.md) — 全面审核问题修复（FRS-39–FRS-52：异步队列/目标时序/任务生命周期、任务规则有效性、异步帧存储与安全替换、代际 Manifest 与固定/闭环重仿真、视频导出时间轴/压缩/FFmpeg 生命周期、模糊测试边界）
+- [`adr/046-experiment-integrity-sprint.md`](adr/046-experiment-integrity-sprint.md) — 端到端实验完整性与观测因果性冲刺（FRS-53–FRS-61 与 FRS-40/41 残余：Observation Tape、闭环因果快照与正式 Renderer 入口、异步提交回执/导出完整性、原子日志、时间域分离、恢复语义、不可变代际 Manifest 与资产身份、RA-015 审核回归门禁）
 
 ## 验证报告
 
@@ -124,6 +125,7 @@
 - [`reports/2026-12-15-experiment-video-export.md`](reports/2026-12-15-experiment-video-export.md) — 实验录制视频导出（HTML 浏览器预览 + H.264 MP4）验证报告
 - [`reports/2026-12-15-system-correctness-sprint.md`](reports/2026-12-15-system-correctness-sprint.md) — 系统正确性冲刺（FRS-35/36/37/38）验证报告
 - [`reports/2026-12-15-audit-fixes-sprint.md`](reports/2026-12-15-audit-fixes-sprint.md) — 全面审核问题修复冲刺（FRS-39–FRS-52）验证报告
+- [`reports/2026-12-16-experiment-integrity-sprint.md`](reports/2026-12-16-experiment-integrity-sprint.md) — 端到端实验完整性与观测因果性冲刺（FRS-53–FRS-61 与 FRS-40/41 残余）验证报告
 
 ## 其他文档
 

@@ -29,6 +29,15 @@ enum class MissionRuleType : std::uint8_t {
     kCollision = 5,
 };
 
+/// Zone observation recovery semantics after localization re-acquisition
+/// (FRS-61). Unknown -> Inside is conservative by default because official
+/// rules are unconfirmed; experiments may opt into treating recovery as a new
+/// observation/entry trigger.
+enum class MissionRecoveryPolicy : std::uint8_t {
+    kSuppress = 1,
+    kTrigger = 2,
+};
+
 /// Versioned experimental mission rule (docs/03_WORLD.md). Not official scoring.
 struct MissionRule
 {
@@ -40,6 +49,9 @@ struct MissionRule
     DurationNs duration_ns = 0;
     std::string event_label;
     bool repeat = false;
+    /// Semantics for zone transitions observed immediately after an invalid
+    /// localization interval (Unknown state): suppress or trigger enter rules.
+    MissionRecoveryPolicy recovery_policy = MissionRecoveryPolicy::kSuppress;
 };
 
 struct MissionDefinition
@@ -105,6 +117,7 @@ class MissionEngine
     struct RuleState
     {
         bool prev_inside = false;
+        bool prev_known = true;
         bool inside = false;
         std::optional<TimeNs> inside_since;
         bool completed = false;

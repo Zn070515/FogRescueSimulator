@@ -7,6 +7,7 @@
 #include <deque>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <system_error>
@@ -196,6 +197,8 @@ struct ExperimentFrameStore::Impl
     bool main_failed_ = false;
     std::string main_error_;
     FrameStoreStats published_stats_{};
+    std::map<std::uint64_t, FrameStoreReceipt> receipts_;
+    std::vector<std::uint64_t> pending_evicted_indices_;
 
     explicit Impl(FrameStoreConfig input) : config(std::move(input))
     {
@@ -272,7 +275,7 @@ struct ExperimentFrameStore::Impl
     void publish_locked()
     {
         published_stats_ = stats;
-        published_stats_.frames_stored += accepted_in_flight_;
+        published_stats_.frames_queued = accepted_in_flight_;
         published_stats_.frames_dropped_budget += main_dropped_budget_;
         published_stats_.frames_dropped_io += main_dropped_io_;
         published_stats_.frames_dropped_queue += main_dropped_queue_;
@@ -280,6 +283,42 @@ struct ExperimentFrameStore::Impl
         published_stats_.error = !error.empty() ? error : main_error_;
         published_stats_.current_bytes = current_bytes;
         published_stats_.active_records = static_cast<std::uint64_t>(active.size());
+    }
+
+    void record_receipt_locked(std::uint64_t record_index, FrameStoreStoreResult const& result)
+    {
+        FrameStoreReceipt& receipt = receipts_[record_index];
+        receipt.record_index = record_index;
+        switch (result.status) {
+            case FrameStoreStoreStatus::kStored:
+                receipt.state = FrameStoreRecordState::kCommitted;
+                receipt.ref = result.ref;
+                receipt.error.clear();
+                break;
+            case FrameStoreStoreStatus::kDroppedBudget:
+                receipt.state = FrameStoreRecordState::kDroppedBudget;
+                receipt.error = "frame store budget exceeded";
+                break;
+            case FrameStoreStoreStatus::kDroppedIo:
+                receipt.state = FrameStoreRecordState::kDroppedIo;
+                receipt.error = error.empty() ? "frame store I/O failure" : error;
+                break;
+            case FrameStoreStoreStatus::kDroppedQueue:
+                receipt.state = FrameStoreRecordState::kDroppedQueue;
+                receipt.error = "frame store queue full";
+                break;
+            default:
+                receipt.state = FrameStoreRecordState::kQueued;
+                break;
+        }
+        for (const std::uint64_t evicted_index : pending_evicted_indices_) {
+            auto iter = receipts_.find(evicted_index);
+            if (iter != receipts_.end()) {
+                iter->second.state = FrameStoreRecordState::kEvicted;
+                iter->second.error = "evicted by bounded frame store budget";
+            }
+        }
+        pending_evicted_indices_.clear();
     }
 
     void writer_loop()
@@ -311,7 +350,7 @@ struct ExperimentFrameStore::Impl
                 if (accepted_in_flight_ > 0U) {
                     --accepted_in_flight_;
                 }
-                (void)result;
+                record_receipt_locked(job->record_index, result);
                 working_ = false;
                 publish_locked();
                 idle_cv_.notify_all();
@@ -348,6 +387,9 @@ struct ExperimentFrameStore::Impl
             const FrameStoreStoreResult result = store_live(frame, index);
             if (result.status == FrameStoreStoreStatus::kStored) {
                 next_record_index = index + 1U;
+                record_receipt_locked(index, result);
+            } else {
+                pending_evicted_indices_.clear();
             }
             publish_locked();
             return result;
@@ -412,14 +454,20 @@ struct ExperimentFrameStore::Impl
         queued_payload_bytes_ += raw_bytes;
         reserved_budget_bytes_ += estimated_bytes;
         ++accepted_in_flight_;
-        ++published_stats_.frames_stored;
-        cv_.notify_one();
         FrameStoreRecordRef ref;
         ref.file = file_name;
         ref.record_index = record_index;
         ref.payload_bytes = raw_bytes;
+        ref.stored_bytes = 0U;
         ref.crc32 = 0U;  // computed by background writer; see frame_store.hpp
-        return FrameStoreStoreResult{FrameStoreStoreStatus::kStored, std::move(ref)};
+        FrameStoreReceipt receipt;
+        receipt.record_index = record_index;
+        receipt.state = FrameStoreRecordState::kQueued;
+        receipt.ref = ref;
+        receipts_[record_index] = std::move(receipt);
+        published_stats_.frames_queued = accepted_in_flight_;
+        cv_.notify_one();
+        return FrameStoreStoreResult{FrameStoreStoreStatus::kQueued, std::move(ref)};
     }
 
     auto flush_public() -> bool
@@ -634,6 +682,7 @@ struct ExperimentFrameStore::Impl
         ref.file = file_name;
         ref.record_index = record_index;
         ref.payload_bytes = raw_bytes;
+        ref.stored_bytes = stored_bytes;
         ref.crc32 = raw_crc32;
         return FrameStoreStoreResult{FrameStoreStoreStatus::kStored, std::move(ref)};
     }
@@ -788,6 +837,7 @@ struct ExperimentFrameStore::Impl
             }
             const std::size_t evict_count = active.size() - survivors.size();
             for (std::size_t i = 0; i < evict_count; ++i) {
+                pending_evicted_indices_.push_back(active.front().record_index);
                 current_bytes -= active.front().total_bytes;
                 active.pop_front();
             }
@@ -855,6 +905,29 @@ auto ExperimentFrameStore::stats() const noexcept -> FrameStoreStats
 {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex_);
     return impl_->published_stats_;
+}
+
+auto ExperimentFrameStore::receipt(std::uint64_t record_index) const
+    -> std::optional<FrameStoreReceipt>
+{
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex_);
+    const auto it = impl_->receipts_.find(record_index);
+    if (it == impl_->receipts_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+auto ExperimentFrameStore::receipts() const -> std::vector<FrameStoreReceipt>
+{
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex_);
+    std::vector<FrameStoreReceipt> out;
+    out.reserve(impl_->receipts_.size());
+    for (const auto& [index, receipt] : impl_->receipts_) {
+        (void)index;
+        out.push_back(receipt);
+    }
+    return out;
 }
 
 struct FrameStoreReader::Impl

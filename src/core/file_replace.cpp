@@ -1,5 +1,6 @@
 #include "fogrescue/core/file_replace.hpp"
 
+#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
@@ -18,6 +19,18 @@ auto replace_file_safely(std::filesystem::path const& temp_path,
                          std::filesystem::path const& target_path, std::error_code& error) -> bool
 {
     error.clear();
+    std::error_code status_error;
+    const auto target_status = std::filesystem::status(target_path, status_error);
+    if (!status_error && std::filesystem::is_directory(target_status)) {
+        error = std::make_error_code(std::errc::is_a_directory);
+        return false;
+    }
+    status_error.clear();
+    const auto temp_status = std::filesystem::status(temp_path, status_error);
+    if (!status_error && std::filesystem::is_directory(temp_status)) {
+        error = std::make_error_code(std::errc::is_a_directory);
+        return false;
+    }
 #ifdef _WIN32
     const std::wstring temp_text = temp_path.wstring();
     const std::wstring target_text = target_path.wstring();

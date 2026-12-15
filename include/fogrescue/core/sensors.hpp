@@ -16,6 +16,8 @@ namespace fogrescue::core {
 /// Experimental IMU sample in vehicle body axes (x forward, y left, z up).
 struct ImuSample
 {
+    /// Runtime-assigned measurement ID for Observation Tape traceability.
+    std::uint64_t sample_id = 0;
     TimeNs sample_time_ns = 0;
     TimeNs delivery_time_ns = 0;
     bool valid = false;
@@ -28,6 +30,7 @@ struct ImuSample
 /// Experimental wheel encoder sample. Quantization uses ticks_per_meter.
 struct EncoderSample
 {
+    std::uint64_t sample_id = 0;
     TimeNs sample_time_ns = 0;
     TimeNs delivery_time_ns = 0;
     bool valid = false;
@@ -53,6 +56,7 @@ struct RangeDetection
 struct RangeSensorSample
 {
     std::string sensor_id;
+    std::uint64_t sample_id = 0;
     RangeSensorKind kind = RangeSensorKind::kTof;
     TimeNs sample_time_ns = 0;
     TimeNs delivery_time_ns = 0;

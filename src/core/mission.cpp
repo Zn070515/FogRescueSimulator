@@ -198,7 +198,7 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
         const Json& item = require_object(rules_value[i], path);
         require_allowed_keys(item,
                              {"id", "type", "zone_entity_id", "target_entity_id", "duration_ns",
-                              "event_label", "repeat"},
+                              "event_label", "repeat", "on_recovery"},
                              path);
         MissionRule rule;
         rule.id = require_nonempty_string(item, "id", path);
@@ -256,6 +256,20 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
                 throw error_at(path + ".repeat", "expected boolean");
             }
             rule.repeat = repeat_it->get<bool>();
+        }
+        const auto recovery_it = item.find("on_recovery");
+        if (recovery_it != item.end()) {
+            if (!recovery_it->is_string()) {
+                throw error_at(path + ".on_recovery", "expected string 'suppress' or 'trigger'");
+            }
+            const std::string value = recovery_it->get<std::string>();
+            if (value == "suppress") {
+                rule.recovery_policy = MissionRecoveryPolicy::kSuppress;
+            } else if (value == "trigger") {
+                rule.recovery_policy = MissionRecoveryPolicy::kTrigger;
+            } else {
+                throw error_at(path + ".on_recovery", "expected 'suppress' or 'trigger'");
+            }
         }
         definition.rules.push_back(std::move(rule));
     }
@@ -342,6 +356,7 @@ void MissionEngine::reset(TimeNs start_ns)
     dropped_events_ = 0;
     for (auto& rule : rules_) {
         rule.state = RuleState{};
+        rule.state.prev_known = true;
         if (rule.rule.type == MissionRuleType::kTimeout) {
             if (rule.rule.duration_ns > 0 &&
                 start_ns > std::numeric_limits<TimeNs>::max() - rule.rule.duration_ns) {
@@ -384,14 +399,23 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
                     break;
                 }
                 if (!virtual_pose_valid) {
-                    // Virtual observation unavailable: break zone continuity so
-                    // recovery starts from a fresh evaluation instead of
-                    // inventing enter/exit transitions during the gap.
-                    state.prev_inside = false;
+                    // Virtual observation unavailable: enter Unknown state so
+                    // recovery semantics are explicit/configurable (FRS-61).
+                    state.prev_known = false;
                     break;
                 }
                 const MissionZoneGeometry& zone = *rule.zone;
                 const bool inside = inside_zone(zone, pose);
+                if (!state.prev_known) {
+                    if (rule.rule.recovery_policy == MissionRecoveryPolicy::kTrigger &&
+                        rule.rule.type == MissionRuleType::kEnterZone && inside &&
+                        (!state.completed || rule.rule.repeat)) {
+                        emit(rule);
+                    }
+                    state.prev_known = true;
+                    state.prev_inside = inside;
+                    break;
+                }
                 if (rule.rule.type == MissionRuleType::kEnterZone) {
                     if (!state.prev_inside && inside && (!state.completed || rule.rule.repeat)) {
                         emit(rule);

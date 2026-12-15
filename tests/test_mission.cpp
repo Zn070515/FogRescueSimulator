@@ -493,6 +493,51 @@ void test_invalid_virtual_pose_rules()
     FOGRE_CHECK(exit_engine.update(100'000'000, inside, {}, true).empty());
     FOGRE_CHECK(exit_engine.update(200'000'000, outside, {}, false).empty());
     FOGRE_CHECK(exit_engine.update(300'000'000, outside, {}, true).empty());
+
+    // FRS-61: recovery from Unknown defaults to suppress for repeat enter rules,
+    // but is configurable to trigger when experiments opt in.
+    MissionDefinition recovery_definition;
+    recovery_definition.schema_version = 1;
+    recovery_definition.id = "recovery_semantics";
+    recovery_definition.status = "experimental_not_official";
+    MissionRule repeat_enter;
+    repeat_enter.id = "repeat_enter";
+    repeat_enter.type = MissionRuleType::kEnterZone;
+    repeat_enter.zone_entity_id = "zone";
+    repeat_enter.repeat = true;
+    recovery_definition.rules.push_back(repeat_enter);
+    MissionEngine suppress_engine(scene, recovery_definition);
+    suppress_engine.reset(0);
+    FOGRE_CHECK(suppress_engine.update(100'000'000, outside, {}, true).empty());
+    FOGRE_CHECK(suppress_engine.update(200'000'000, inside, {}, true).size() == 1U);
+    FOGRE_CHECK(suppress_engine.update(300'000'000, inside, {}, false).empty());
+    FOGRE_CHECK(suppress_engine.update(400'000'000, inside, {}, true).empty());
+
+    recovery_definition.rules.front().recovery_policy =
+        fogrescue::core::MissionRecoveryPolicy::kTrigger;
+    MissionEngine trigger_engine(scene, recovery_definition);
+    trigger_engine.reset(0);
+    FOGRE_CHECK(trigger_engine.update(100'000'000, outside, {}, true).empty());
+    FOGRE_CHECK(trigger_engine.update(200'000'000, inside, {}, true).size() == 1U);
+    FOGRE_CHECK(trigger_engine.update(300'000'000, inside, {}, false).empty());
+    FOGRE_CHECK(trigger_engine.update(400'000'000, inside, {}, true).size() == 1U);
+
+    const MissionDefinition parsed_trigger = load_mission_from_json(
+        R"json({"schema_version":1,"id":"m","status":"experimental",
+            "rules":[{"id":"e","type":"enter_zone","zone_entity_id":"zone",
+                      "repeat":true,"on_recovery":"trigger"}]})json",
+        &scene);
+    FOGRE_CHECK(parsed_trigger.rules.size() == 1U);
+    if (parsed_trigger.rules.size() == 1U) {
+        FOGRE_CHECK(parsed_trigger.rules[0].recovery_policy ==
+                    fogrescue::core::MissionRecoveryPolicy::kTrigger);
+    }
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(
+            R"json({"schema_version":1,"id":"m","status":"experimental",
+                "rules":[{"id":"e","type":"enter_zone","zone_entity_id":"zone",
+                          "on_recovery":"always"}]})json");
+    }));
 }
 
 }  // namespace
