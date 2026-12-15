@@ -85,6 +85,13 @@ struct WorkbenchSessionConfig
     std::optional<core::LocalizationConfig> localization;
     std::optional<core::CollisionConfig> collisions;
     std::optional<core::TargetTimingConfig> target_timing;
+    /// Optional versioned experimental mission definition.
+    std::optional<core::MissionDefinition> mission;
+    /// Explicit PhysicalFrame -> VirtualFrame mapping used when localization
+    /// measurements drive competition display/vehicle camera rendering.
+    core::PhysicalToVirtualTransform vehicle_pose_transform{};
+    /// Allow sensor samples to trigger algorithm steps without a camera frame.
+    bool sensor_triggered_algorithm = false;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless
@@ -149,6 +156,7 @@ class WorkbenchSession
 
    private:
     void submit_due_frames();
+    void sync_measured_vehicle_pose();
     void validate_scene_assets() const;
     void record_active_algorithm_event(std::string const& kind, std::string const& id);
 

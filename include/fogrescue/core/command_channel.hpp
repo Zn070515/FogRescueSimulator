@@ -84,6 +84,10 @@ class CommandChannel
     /// Clears pending commands and counters (for session reset).
     void clear() noexcept;
 
+    /// Drops queued commands from a previous controller epoch without touching
+    /// channel counters or delivered-sequence tracking.
+    void discard_pending() noexcept;
+
    private:
     struct Queued
     {

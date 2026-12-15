@@ -51,7 +51,9 @@ fogrescue_add_test(test_entity_dynamics test_entity_dynamics.cpp core.entity_dyn
 fogrescue_add_test(test_sensors test_sensors.cpp core.sensors)
 fogrescue_add_test(test_localization test_localization.cpp core.localization)
 fogrescue_add_test(test_collision test_collision.cpp core.collision)
+fogrescue_add_test(test_geometry test_geometry.cpp core.geometry)
 fogrescue_add_test(test_target_timing test_target_timing.cpp core.target_timing)
+fogrescue_add_test(test_runtime_control test_runtime_control.cpp core.runtime_control)
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
 fogrescue_add_test(test_onnx_model test_onnx_model.cpp core.onnx_model)
@@ -123,8 +125,11 @@ target_include_directories(fogrescue_test_plugin_bad_abi PRIVATE ${PROJECT_SOURC
 add_library(fogrescue_test_plugin_noentry SHARED plugins/test_plugin_noentry.c)
 target_include_directories(fogrescue_test_plugin_noentry PRIVATE ${PROJECT_SOURCE_DIR}/include)
 
+add_library(fogrescue_test_plugin_v2 SHARED plugins/test_plugin_v2.c)
+target_include_directories(fogrescue_test_plugin_v2 PRIVATE ${PROJECT_SOURCE_DIR}/include)
+
 foreach(plugin_target fogrescue_test_plugin_a fogrescue_test_plugin_b
-        fogrescue_test_plugin_bad_abi fogrescue_test_plugin_noentry)
+        fogrescue_test_plugin_bad_abi fogrescue_test_plugin_noentry fogrescue_test_plugin_v2)
     if(MSVC)
         target_compile_options(${plugin_target} PRIVATE /W4 /utf-8)
     else()
@@ -138,12 +143,14 @@ target_compile_definitions(test_dynamic_algorithm PRIVATE
     FOGRE_PLUGIN_B_PATH="$<TARGET_FILE:fogrescue_test_plugin_b>"
     FOGRE_PLUGIN_BAD_ABI_PATH="$<TARGET_FILE:fogrescue_test_plugin_bad_abi>"
     FOGRE_PLUGIN_NOENTRY_PATH="$<TARGET_FILE:fogrescue_test_plugin_noentry>"
+    FOGRE_PLUGIN_V2_PATH="$<TARGET_FILE:fogrescue_test_plugin_v2>"
 )
 add_dependencies(test_dynamic_algorithm
     fogrescue_test_plugin_a
     fogrescue_test_plugin_b
     fogrescue_test_plugin_bad_abi
     fogrescue_test_plugin_noentry
+    fogrescue_test_plugin_v2
 )
 set_tests_properties(core.dynamic_algorithm PROPERTIES TIMEOUT 120 LABELS "core;integration;plugin")
 

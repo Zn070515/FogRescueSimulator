@@ -121,12 +121,15 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
+    bool sensor_triggered_algorithm = false;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
     bool collisions_enabled = false;
+    std::filesystem::path mission_path;
     double target_service_ms = 0.0;
     bool target_realtime = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
+    std::vector<fogrescue::core::EntityPathSpec> entity_paths;
 };
 
 struct TimelineEntry
@@ -303,10 +306,13 @@ CliOptions parse_args(int argc, char** argv)
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
-            "[--algorithm-mode=sync|async] [--sensors=on|off] [--range-fog=<1/m>] "
+            "[--algorithm-mode=sync|async] [--sensors=on|off] [--sensor-triggered=on|off] "
+            "[--range-fog=<1/m>] "
             "[--localization=on|off] "
-            "[--collisions=on|off] [--target-service-ms=<ms>] [--target-realtime] "
-            "[--entity-velocity=<id>=<vx>,<vy>]");
+            "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
+            "[--target-realtime] "
+            "[--entity-velocity=<id>=<vx>,<vy>] "
+            "[--entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>[,...]]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -391,6 +397,15 @@ CliOptions parse_args(int argc, char** argv)
             } else {
                 throw std::invalid_argument("--sensors must be on or off");
             }
+        } else if (arg.rfind("--sensor-triggered=", 0) == 0) {
+            const std::string value = arg.substr(19U);
+            if (value == "on") {
+                options.sensor_triggered_algorithm = true;
+            } else if (value == "off") {
+                options.sensor_triggered_algorithm = false;
+            } else {
+                throw std::invalid_argument("--sensor-triggered must be on or off");
+            }
         } else if (arg.rfind("--localization=", 0) == 0) {
             const std::string value = arg.substr(15U);
             if (value == "on") {
@@ -419,6 +434,11 @@ CliOptions parse_args(int argc, char** argv)
             } else {
                 throw std::invalid_argument("--collisions must be on or off");
             }
+        } else if (arg.rfind("--mission=", 0) == 0) {
+            options.mission_path = arg.substr(10U);
+            if (options.mission_path.empty()) {
+                throw std::invalid_argument("--mission requires a JSON file path");
+            }
         } else if (arg.rfind("--entity-velocity=", 0) == 0) {
             const std::string value = arg.substr(18U);
             const auto equals = value.find('=');
@@ -431,6 +451,44 @@ CliOptions parse_args(int argc, char** argv)
                 parse_double(value.substr(equals + 1U, comma - equals - 1U), "entity velocity x");
             const double vy = parse_double(value.substr(comma + 1U), "entity velocity y");
             options.entity_velocities.emplace_back(value.substr(0, equals), std::make_pair(vx, vy));
+        } else if (arg.rfind("--entity-path=", 0) == 0) {
+            const std::string value = arg.substr(14U);
+            const auto equals = value.find('=');
+            if (equals == std::string::npos || equals == 0U || equals + 1U >= value.size()) {
+                throw std::invalid_argument(
+                    "expected --entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>...");
+            }
+            fogrescue::core::EntityPathSpec spec;
+            spec.entity_id = value.substr(0, equals);
+            std::vector<std::string> fields;
+            std::size_t start = equals + 1U;
+            while (start <= value.size()) {
+                const auto comma = value.find(',', start);
+                if (comma == std::string::npos) {
+                    fields.push_back(value.substr(start));
+                    break;
+                }
+                fields.push_back(value.substr(start, comma - start));
+                start = comma + 1U;
+            }
+            if (fields.size() < 6U || (fields.size() - 2U) % 2U != 0U) {
+                throw std::invalid_argument(
+                    "--entity-path requires speed, mode and at least two x,y waypoints");
+            }
+            spec.speed_mps = parse_double(fields[0], "entity path speed");
+            if (fields[1] == "loop") {
+                spec.mode = fogrescue::core::EntityPathMode::kLoop;
+            } else if (fields[1] == "pingpong") {
+                spec.mode = fogrescue::core::EntityPathMode::kPingPong;
+            } else {
+                throw std::invalid_argument("--entity-path mode must be loop or pingpong");
+            }
+            for (std::size_t idx = 2U; idx + 1U < fields.size(); idx += 2U) {
+                const double x = parse_double(fields[idx], "entity path waypoint x");
+                const double y = parse_double(fields[idx + 1U], "entity path waypoint y");
+                spec.waypoints.push_back(fogrescue::core::Vec3{x, y, 0.0});
+            }
+            options.entity_paths.push_back(std::move(spec));
         } else if (arg.rfind("--", 0) == 0) {
             throw std::invalid_argument("unknown option: " + arg);
         } else {
@@ -450,6 +508,9 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.range_fog_extinction > 0.0 && !options.sensors_enabled) {
         throw std::invalid_argument("--range-fog requires --sensors=on");
+    }
+    if (options.sensor_triggered_algorithm && !options.sensors_enabled) {
+        throw std::invalid_argument("--sensor-triggered=on requires --sensors=on");
     }
     if (options.auto_steps < 0 &&
         (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
@@ -2392,7 +2453,7 @@ auto build_session_config(CliOptions const& options,
         options.algorithm_mode == "async"
             ? fogrescue::core::AlgorithmExecutionMode::kAsynchronousWorker
             : fogrescue::core::AlgorithmExecutionMode::kDeterministicSynchronous;
-    if (!options.entity_velocities.empty()) {
+    if (!options.entity_velocities.empty() || !options.entity_paths.empty()) {
         fogrescue::core::EntityDynamicsConfig dynamics;
         for (auto const& item : options.entity_velocities) {
             fogrescue::core::EntityMotionSpec spec;
@@ -2400,8 +2461,10 @@ auto build_session_config(CliOptions const& options,
             spec.velocity_mps = fogrescue::core::Vec3{item.second.first, item.second.second, 0.0};
             dynamics.motions.push_back(std::move(spec));
         }
+        dynamics.paths = options.entity_paths;
         config.entity_dynamics = std::move(dynamics);
     }
+    config.sensor_triggered_algorithm = options.sensor_triggered_algorithm;
     if (options.target_service_ms > 0.0) {
         fogrescue::core::TargetTimingConfig target_timing;
         target_timing.enabled = true;
@@ -2473,10 +2536,14 @@ auto build_session_config(CliOptions const& options,
         radar.dropout_probability = 0.05;
         sensors.range_sensors.push_back(radar);
         if (options.range_fog_extinction > 0.0) {
-            sensors.range_fog.enabled = true;
-            sensors.range_fog.extinction_per_m = options.range_fog_extinction;
+            sensors.atmospheric_fog.enabled = true;
+            sensors.atmospheric_fog.extinction_per_m = options.range_fog_extinction;
         }
         config.sensors = std::move(sensors);
+    }
+    if (!options.mission_path.empty()) {
+        config.mission =
+            fogrescue::core::load_mission_from_file(options.mission_path, config.scene.get());
     }
     return config;
 }

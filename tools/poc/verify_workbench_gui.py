@@ -146,11 +146,12 @@ def main() -> int:
 
     if args.expect_range_fog is not None:
         sensors = state.get("sensors") or {}
-        check(sensors.get("range_fog_enabled") is True, "range fog attenuation enabled in state")
+        check(sensors.get("atmospheric_fog_enabled") is True,
+              "atmospheric fog attenuation enabled in state")
         check(
-            abs(float(sensors.get("range_fog_extinction_per_m", -1.0)) - args.expect_range_fog)
-            < 1e-9,
-            f"range fog extinction matches {args.expect_range_fog}",
+            abs(float(sensors.get("atmospheric_fog_extinction_per_m", -1.0)) -
+                args.expect_range_fog) < 1e-9,
+            f"atmospheric fog extinction matches {args.expect_range_fog}",
         )
 
     if args.expect_target_service_ms is not None:

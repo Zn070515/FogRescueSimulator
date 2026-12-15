@@ -131,4 +131,9 @@ void CommandChannel::clear() noexcept
     last_delivered_sequence_ = 0;
 }
 
+void CommandChannel::discard_pending() noexcept
+{
+    queue_.clear();
+}
+
 }  // namespace fogrescue::core

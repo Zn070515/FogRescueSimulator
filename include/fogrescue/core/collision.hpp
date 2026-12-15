@@ -33,6 +33,8 @@ struct EntityCollisionEvent
 
 /// Experimental/UNCALIBRATED vehicle collision envelope. Circle approximation
 /// and vehicle radius are engineering assumptions, not measured vehicle geometry.
+/// Entity shapes are queried with their real 2D footprint (oriented box /
+/// cylinder) through the shared geometry query service.
 struct CollisionConfig
 {
     bool enabled = false;
@@ -62,11 +64,9 @@ class CollisionDetector
    private:
     struct TrackedEntity
     {
-        std::string entity_id;
-        WorldLayer layer = WorldLayer::kPhysical;
-        EntityKind kind = EntityKind::kRealObstacle;
+        EntityDefinition definition;
         Vec3 static_position_m{};
-        double radius_m = 0.0;
+        double static_yaw_rad = 0.0;
         InteractionKind interaction = InteractionKind::kPhysical;
         bool was_overlapping = false;
     };

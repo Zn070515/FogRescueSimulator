@@ -407,6 +407,9 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
         telemetry.last_target_completion_time_ns = last.target_completion_time_ns;
         telemetry.last_target_deadline_missed = last.target_deadline_missed;
     }
+    telemetry.sensor_triggered_algorithm_steps = runtime_.sensor_triggered_algorithm_steps();
+    telemetry.control_handoffs = runtime_.control_handoffs();
+    telemetry.epoch_discarded_results = runtime_.epoch_discarded_results();
     return telemetry;
 }
 

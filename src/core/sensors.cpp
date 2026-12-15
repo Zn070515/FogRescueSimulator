@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "fogrescue/core/fog.hpp"
+#include "fogrescue/core/geometry.hpp"
 
 namespace fogrescue::core {
 namespace {
@@ -50,8 +50,12 @@ void validate_config(SensorSuiteConfig const& config)
     if (config.imu.period_ns <= 0 || config.encoder.period_ns <= 0) {
         throw std::invalid_argument("sensor sample periods must be positive");
     }
-    if (!finite(config.range_fog.extinction_per_m) || config.range_fog.extinction_per_m < 0.0) {
-        throw std::invalid_argument("invalid range fog extinction configuration");
+    if (config.max_sample_age_ns < 0) {
+        throw std::invalid_argument("sensor max_sample_age_ns must be non-negative");
+    }
+    if (!finite(config.atmospheric_fog.extinction_per_m) ||
+        config.atmospheric_fog.extinction_per_m < 0.0) {
+        throw std::invalid_argument("invalid atmospheric fog extinction configuration");
     }
     if (!finite(config.encoder.ticks_per_meter) || config.encoder.ticks_per_meter <= 0.0 ||
         !finite(config.encoder.track_width_m) || config.encoder.track_width_m < 0.0 ||
@@ -75,9 +79,8 @@ void validate_config(SensorSuiteConfig const& config)
 
 struct EntityWorldPose
 {
-    double x = 0.0;
-    double y = 0.0;
-    double radius = 0.0;
+    Vec3 position_m{};
+    double yaw_rad = 0.0;
     bool active = true;
 };
 
@@ -85,44 +88,25 @@ auto entity_world_pose(WorldSnapshot const& snapshot, EntityDefinition const& en
     -> EntityWorldPose
 {
     EntityWorldPose pose;
-    pose.x = entity.placement.position_m.x;
-    pose.y = entity.placement.position_m.y;
-    pose.radius = std::max(entity.extent_x_m, entity.extent_y_m) * 0.5;
+    pose.position_m = entity.placement.position_m;
+    pose.yaw_rad = entity.placement.yaw_rad;
     for (auto const& state : snapshot->physical.entity_states) {
         if (state.entity_id == entity.id) {
-            pose.x = state.position_m.x;
-            pose.y = state.position_m.y;
+            pose.position_m = state.position_m;
+            pose.yaw_rad = state.yaw_rad;
             pose.active = state.active;
             return pose;
         }
     }
     for (auto const& state : snapshot->virtual_world.entity_states) {
         if (state.entity_id == entity.id) {
-            pose.x = state.position_m.x;
-            pose.y = state.position_m.y;
+            pose.position_m = state.position_m;
+            pose.yaw_rad = state.yaw_rad;
             pose.active = state.active;
             return pose;
         }
     }
     return pose;
-}
-
-auto ray_circle_range(double origin_x, double origin_y, double dir_x, double dir_y, double center_x,
-                      double center_y, double radius) noexcept -> double
-{
-    const double oc_x = origin_x - center_x;
-    const double oc_y = origin_y - center_y;
-    const double b = oc_x * dir_x + oc_y * dir_y;
-    const double c = oc_x * oc_x + oc_y * oc_y - radius * radius;
-    if (c <= 0.0) {
-        return 0.0;  // sensor origin inside obstacle bounding circle
-    }
-    const double discriminant = b * b - c;
-    if (discriminant < 0.0) {
-        return -1.0;
-    }
-    const double t = -b - std::sqrt(discriminant);
-    return t >= 0.0 ? t : -1.0;
 }
 
 }  // namespace
@@ -152,10 +136,12 @@ SensorSuite::SensorSuite(SensorSuiteConfig config, SceneDefinition const& scene,
 
 void SensorSuite::reset(TimeNs start_ns)
 {
+    reset_time_ns_ = start_ns;
     next_imu_ns_ = start_ns;
     next_encoder_ns_ = start_ns;
     for (auto& state : range_states_) {
         state.next_sample_ns = start_ns;
+        state.cached.reset();
     }
     previous_pose_.reset();
     previous_time_ns_ = start_ns;
@@ -167,8 +153,12 @@ void SensorSuite::reset(TimeNs start_ns)
     last_encoder_time_ns_ = start_ns;
     left_distance_total_m_ = 0.0;
     right_distance_total_m_ = 0.0;
+    last_sampled_left_distance_m_ = 0.0;
+    last_sampled_right_distance_m_ = 0.0;
     left_ticks_ = 0;
     right_ticks_ = 0;
+    cached_imu_.reset();
+    cached_encoder_.reset();
     if (gyro_ou_.has_value()) {
         gyro_ou_->reset(0.0);
     }
@@ -193,20 +183,27 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
 
     double speed_mps = 0.0;
     double yaw_rate_radps = 0.0;
-    double accel_forward_mps2 = 0.0;
     if (previous_pose_.has_value() && now > previous_time_ns_) {
         const double dt_s = static_cast<double>(now - previous_time_ns_) / 1.0e9;
         const double mid_yaw =
             previous_pose_->yaw_rad + 0.5 * angle_difference(pose.yaw_rad, previous_pose_->yaw_rad);
         const double dx = pose.x_m - previous_pose_->x_m;
         const double dy = pose.y_m - previous_pose_->y_m;
-        speed_mps = (dx * std::cos(mid_yaw) + dy * std::sin(mid_yaw)) / dt_s;
-        yaw_rate_radps = angle_difference(pose.yaw_rad, previous_pose_->yaw_rad) / dt_s;
-        accel_forward_mps2 = (speed_mps - previous_speed_mps_) / dt_s;
+        const double forward_m = dx * std::cos(mid_yaw) + dy * std::sin(mid_yaw);
+        const double delta_yaw = angle_difference(pose.yaw_rad, previous_pose_->yaw_rad);
+        speed_mps = forward_m / dt_s;
+        yaw_rate_radps = delta_yaw / dt_s;
         last_dt_s_ = dt_s;
+        // Integrate actual per-physics-step wheel travel. Encoder sampling
+        // frequency affects delivery/quantization cadence, not travelled distance.
+        const double half_track_delta = 0.5 * config_.encoder.track_width_m * delta_yaw;
+        left_distance_total_m_ += forward_m - half_track_delta;
+        right_distance_total_m_ += forward_m + half_track_delta;
     } else {
         last_dt_s_ = 0.0;
     }
+    const double accel_forward_mps2 =
+        last_dt_s_ > 0.0 ? (speed_mps - previous_speed_mps_) / last_dt_s_ : 0.0;
 
     if (config_.imu.enabled && now >= next_imu_ns_) {
         advance_periodic_schedule(next_imu_ns_, config_.imu.period_ns, now);
@@ -218,6 +215,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
             use_gyro_ou_ && gyro_ou_.has_value() ? gyro_ou_->sample(sample_dt_ns) : 0.0;
         ImuSample sample;
         sample.sample_time_ns = now;
+        sample.delivery_time_ns = now;
         sample.valid = true;
         sample.accel_forward_mps2 =
             accel_forward_mps2 +
@@ -231,28 +229,30 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         sample.gyro_yaw_radps =
             yaw_rate_radps + config_.imu.gyro_bias_radps + ou_bias +
             sample_gaussian(imu_gyro_stream_, config_.imu.gyro_noise_sigma_radps);
-        output.imu = sample;
+        cached_imu_ = sample;
+        output.imu_fresh = true;
     }
 
     if (config_.encoder.enabled && now >= next_encoder_ns_) {
         advance_periodic_schedule(next_encoder_ns_, config_.encoder.period_ns, now);
         const double dt_s = has_encoder_sample_
                                 ? static_cast<double>(now - last_encoder_time_ns_) / 1.0e9
-                                : last_dt_s_;
+                                : static_cast<double>(now - reset_time_ns_) / 1.0e9;
         last_encoder_time_ns_ = now;
         has_encoder_sample_ = true;
-        const double left_speed_ideal =
-            speed_mps - yaw_rate_radps * config_.encoder.track_width_m * 0.5;
-        const double right_speed_ideal =
-            speed_mps + yaw_rate_radps * config_.encoder.track_width_m * 0.5;
-        left_distance_total_m_ += left_speed_ideal * dt_s;
-        right_distance_total_m_ += right_speed_ideal * dt_s;
         left_ticks_ = static_cast<std::int64_t>(
             std::llround(left_distance_total_m_ * config_.encoder.ticks_per_meter));
         right_ticks_ = static_cast<std::int64_t>(
             std::llround(right_distance_total_m_ * config_.encoder.ticks_per_meter));
+        const double left_speed_ideal =
+            dt_s > 0.0 ? (left_distance_total_m_ - last_sampled_left_distance_m_) / dt_s : 0.0;
+        const double right_speed_ideal =
+            dt_s > 0.0 ? (right_distance_total_m_ - last_sampled_right_distance_m_) / dt_s : 0.0;
+        last_sampled_left_distance_m_ = left_distance_total_m_;
+        last_sampled_right_distance_m_ = right_distance_total_m_;
         EncoderSample sample;
         sample.sample_time_ns = now;
+        sample.delivery_time_ns = now;
         sample.valid = true;
         sample.left_ticks = left_ticks_;
         sample.right_ticks = right_ticks_;
@@ -265,7 +265,8 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         sample.right_speed_mps =
             right_speed_ideal +
             sample_gaussian(encoder_stream_, config_.encoder.speed_noise_sigma_mps);
-        output.encoder = sample;
+        cached_encoder_ = sample;
+        output.encoder_fresh = true;
     }
 
     for (auto& state : range_states_) {
@@ -277,6 +278,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         sample.sensor_id = state.config.id;
         sample.kind = state.config.kind;
         sample.sample_time_ns = now;
+        sample.delivery_time_ns = now;
         sample.valid = true;
 
         const double cos_yaw = std::cos(pose.yaw_rad);
@@ -285,6 +287,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
             pose.x_m + cos_yaw * state.config.mount_forward_m - sin_yaw * state.config.mount_left_m;
         const double origin_y =
             pose.y_m + sin_yaw * state.config.mount_forward_m + cos_yaw * state.config.mount_left_m;
+        const double origin_z = state.config.mount_height_m;
         const double center_angle = pose.yaw_rad + state.config.beam_angle_rad;
 
         const int beam_count = state.config.beam_count;
@@ -304,33 +307,27 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
                     continue;
                 }
                 const EntityWorldPose entity_pose = entity_world_pose(snapshot, entity);
-                if (!entity_pose.active || entity_pose.radius <= 0.0) {
+                if (!entity_pose.active) {
                     continue;
                 }
-                const double range =
-                    ray_circle_range(origin_x, origin_y, dir_x, dir_y, entity_pose.x, entity_pose.y,
-                                     entity_pose.radius);
-                if (range >= 0.0 && range <= state.config.max_range_m && range < best_range) {
-                    best_range = range;
+                const auto hit = ray_entity_hit_distance(
+                    entity, entity_pose.position_m, entity_pose.yaw_rad, origin_x, origin_y,
+                    origin_z, dir_x, dir_y, state.config.max_range_m);
+                if (hit.has_value() && *hit < best_range) {
+                    best_range = *hit;
                 }
             }
             if (!std::isfinite(best_range)) {
                 continue;
             }
-            if (config_.range_fog.enabled && config_.range_fog.extinction_per_m > 0.0) {
-                const Vec3 fog_origin{origin_x, origin_y, state.config.mount_height_m};
-                const Vec3 fog_target{origin_x + dir_x * best_range, origin_y + dir_y * best_range,
-                                      state.config.mount_height_m};
-                const double fog_path = fog_zone_path_length(fog_origin, fog_target, *scene_);
-                if (fog_path > 0.0) {
-                    const double transmittance =
-                        std::exp(-config_.range_fog.extinction_per_m * fog_path);
-                    if (transmittance <= 0.0) {
-                        continue;
-                    }
-                    if (transmittance < 1.0 && state.stream->next_uniform01() >= transmittance) {
-                        continue;
-                    }
+            if (config_.atmospheric_fog.enabled && config_.atmospheric_fog.extinction_per_m > 0.0) {
+                const double transmittance =
+                    std::exp(-config_.atmospheric_fog.extinction_per_m * best_range);
+                if (transmittance <= 0.0) {
+                    continue;
+                }
+                if (transmittance < 1.0 && state.stream->next_uniform01() >= transmittance) {
+                    continue;
                 }
             }
             if (state.config.dropout_probability > 0.0 &&
@@ -344,13 +341,40 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
                 offset + sample_gaussian(state.stream, state.config.bearing_noise_sigma_rad);
             sample.detections.push_back(detection);
         }
+        state.cached = sample;
+        output.range_fresh = true;
+    }
+
+    const auto stale = [&](TimeNs sample_time_ns) noexcept {
+        return config_.max_sample_age_ns > 0 && now - sample_time_ns > config_.max_sample_age_ns;
+    };
+    if (cached_imu_.has_value()) {
+        output.imu = *cached_imu_;
+        if (stale(output.imu->sample_time_ns)) {
+            output.imu->valid = false;
+        }
+    }
+    if (cached_encoder_.has_value()) {
+        output.encoder = *cached_encoder_;
+        if (stale(output.encoder->sample_time_ns)) {
+            output.encoder->valid = false;
+        }
+    }
+    output.range_sensors.reserve(range_states_.size());
+    for (auto const& state : range_states_) {
+        if (!state.cached.has_value()) {
+            continue;
+        }
+        RangeSensorSample sample = *state.cached;
+        if (stale(sample.sample_time_ns)) {
+            sample.valid = false;
+        }
         output.range_sensors.push_back(std::move(sample));
     }
 
     previous_pose_ = pose;
     previous_time_ns_ = now;
     previous_speed_mps_ = speed_mps;
-    (void)accel_forward_mps2;
     return output;
 }
 

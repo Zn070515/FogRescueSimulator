@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -16,6 +17,28 @@ struct Pose2D
     double y_m = 0.0;
     double yaw_rad = 0.0;
 };
+
+/// Explicit PhysicalFrame -> VirtualFrame coordinate mapping (docs/03_WORLD.md).
+/// The default is the identity mapping; official competition scale/offset is
+/// intentionally not assumed.
+struct PhysicalToVirtualTransform
+{
+    double scale = 1.0;
+    double yaw_rad = 0.0;
+    double offset_x_m = 0.0;
+    double offset_y_m = 0.0;
+};
+
+inline auto map_physical_pose_to_virtual(Pose2D const& physical,
+                                         PhysicalToVirtualTransform const& transform) noexcept
+    -> Pose2D
+{
+    const double c = std::cos(transform.yaw_rad);
+    const double s = std::sin(transform.yaw_rad);
+    return Pose2D{transform.scale * (c * physical.x_m - s * physical.y_m) + transform.offset_x_m,
+                  transform.scale * (s * physical.x_m + c * physical.y_m) + transform.offset_y_m,
+                  physical.yaw_rad + transform.yaw_rad};
+}
 
 /// Runtime state overriding the static SceneDefinition placement for one entity.
 /// `position_m` follows the scene convention (bottom-center reference point, Z up).

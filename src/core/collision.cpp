@@ -1,9 +1,10 @@
 #include "fogrescue/core/collision.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
+
+#include "fogrescue/core/geometry.hpp"
 
 namespace fogrescue::core {
 namespace {
@@ -38,16 +39,14 @@ CollisionDetector::CollisionDetector(SceneDefinition const& scene, CollisionConf
         if (!physical && !virtual_task) {
             continue;
         }
-        const double radius = std::max(entity.extent_x_m, entity.extent_y_m) * 0.5;
-        if (!(radius > 0.0) || !std::isfinite(radius)) {
+        if (!std::isfinite(entity.extent_x_m) || entity.extent_x_m <= 0.0 ||
+            !std::isfinite(entity.extent_y_m) || entity.extent_y_m <= 0.0) {
             continue;
         }
         TrackedEntity tracked;
-        tracked.entity_id = entity.id;
-        tracked.layer = entity.layer;
-        tracked.kind = entity.kind;
+        tracked.definition = entity;
         tracked.static_position_m = entity.placement.position_m;
-        tracked.radius_m = radius;
+        tracked.static_yaw_rad = entity.placement.yaw_rad;
         tracked.interaction = physical ? InteractionKind::kPhysical : InteractionKind::kVirtualTask;
         entities_.push_back(std::move(tracked));
     }
@@ -71,33 +70,34 @@ auto CollisionDetector::update(TimeNs time_ns, Pose2D const& vehicle_pose,
     }
     for (auto& entity : entities_) {
         EntityRuntimeState const* runtime_state =
-            entity.layer == WorldLayer::kPhysical ? find_state(physical_entities, entity.entity_id)
-                                                  : find_state(virtual_entities, entity.entity_id);
+            entity.definition.layer == WorldLayer::kPhysical
+                ? find_state(physical_entities, entity.definition.id)
+                : find_state(virtual_entities, entity.definition.id);
         const Vec3 position =
             runtime_state != nullptr ? runtime_state->position_m : entity.static_position_m;
+        const double yaw_rad =
+            runtime_state != nullptr ? runtime_state->yaw_rad : entity.static_yaw_rad;
         const bool active = runtime_state != nullptr ? runtime_state->active : true;
         if (!active) {
             entity.was_overlapping = false;
             continue;
         }
-        const double dx = position.x - vehicle_pose.x_m;
-        const double dy = position.y - vehicle_pose.y_m;
-        const double distance = std::sqrt(dx * dx + dy * dy);
-        const double threshold = config_.vehicle_radius_m + entity.radius_m;
-        const bool overlapping = distance < threshold;
-        if (overlapping && !entity.was_overlapping) {
+        const CircleEntityOverlap overlap =
+            circle_vs_entity_xy(entity.definition, position, yaw_rad, vehicle_pose.x_m,
+                                vehicle_pose.y_m, config_.vehicle_radius_m);
+        if (overlap.overlapping && !entity.was_overlapping) {
             EntityCollisionEvent event;
             event.time_ns = time_ns;
-            event.entity_id = entity.entity_id;
-            event.layer = entity.layer;
-            event.kind = entity.kind;
+            event.entity_id = entity.definition.id;
+            event.layer = entity.definition.layer;
+            event.kind = entity.definition.kind;
             event.interaction = entity.interaction;
-            event.penetration_m = threshold - distance;
+            event.penetration_m = overlap.penetration_m;
             event.vehicle_position_m = Vec3{vehicle_pose.x_m, vehicle_pose.y_m, 0.0};
             event.entity_position_m = position;
             events.push_back(std::move(event));
         }
-        entity.was_overlapping = overlapping;
+        entity.was_overlapping = overlap.overlapping;
     }
     return events;
 }

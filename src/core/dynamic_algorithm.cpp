@@ -114,9 +114,36 @@ auto load_plugin(std::filesystem::path const& path) -> LoadedPlugin
     LoadedPlugin loaded;
     loaded.library = std::make_unique<SharedLibraryHandle>(path);
 
+    void const* v2_symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME_V2);
+    if (v2_symbol != nullptr) {
+        const auto entry = symbol_as<fogre_algorithm_get_ops_v2_fn>(v2_symbol);
+        fogre_algorithm_ops_v2_t ops{};
+        fogre_status_t status = FOGRE_ALG_ERROR;
+        try {
+            status = entry(&ops);
+        } catch (std::exception const& error) {
+            throw std::runtime_error(std::string("algorithm plugin v2 entry threw: ") +
+                                     error.what());
+        } catch (...) {
+            throw std::runtime_error("algorithm plugin v2 entry threw an exception");
+        }
+        if (status != FOGRE_ALG_OK) {
+            throw std::runtime_error("algorithm plugin v2 entry returned error for '" +
+                                     path.string() + "'");
+        }
+        try {
+            loaded.adapter = std::make_unique<CAlgorithmAdapter>(ops);
+        } catch (std::exception const& error) {
+            throw std::runtime_error(std::string("invalid algorithm plugin '") + path.string() +
+                                     "': " + error.what());
+        }
+        return loaded;
+    }
+
     void const* symbol = loaded.library->get_symbol(FOGRE_ALGORITHM_ENTRY_NAME);
     if (symbol == nullptr) {
         throw std::runtime_error("algorithm library '" + path.string() + "' does not export " +
+                                 FOGRE_ALGORITHM_ENTRY_NAME_V2 + " or " +
                                  FOGRE_ALGORITHM_ENTRY_NAME);
     }
     const auto entry = symbol_as<fogre_algorithm_get_ops_v1_fn>(symbol);

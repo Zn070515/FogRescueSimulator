@@ -451,7 +451,7 @@ auto probe_runtime() -> Json
     tof.range_noise_sigma_m = 0.005;
     tof.bearing_noise_sigma_rad = 0.001;
     sensors.range_sensors.push_back(tof);
-    sensors.range_fog = RangeFogConfig{false, 0.0};
+    sensors.atmospheric_fog = AtmosphericFogConfig{false, 0.0};
 
     LocalizationConfig localization;
     localization.enabled = true;

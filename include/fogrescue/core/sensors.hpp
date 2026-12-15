@@ -17,6 +17,7 @@ namespace fogrescue::core {
 struct ImuSample
 {
     TimeNs sample_time_ns = 0;
+    TimeNs delivery_time_ns = 0;
     bool valid = false;
     double accel_forward_mps2 = 0.0;
     double accel_left_mps2 = 0.0;
@@ -28,13 +29,14 @@ struct ImuSample
 struct EncoderSample
 {
     TimeNs sample_time_ns = 0;
+    TimeNs delivery_time_ns = 0;
     bool valid = false;
     double left_distance_m = 0.0;
     double right_distance_m = 0.0;
     double left_speed_mps = 0.0;
     double right_speed_mps = 0.0;
-    std::int64_t left_ticks = 0;
-    std::int64_t right_ticks = 0;
+    int64_t left_ticks = 0;
+    int64_t right_ticks = 0;
 };
 
 enum class RangeSensorKind : std::uint8_t {
@@ -53,6 +55,7 @@ struct RangeSensorSample
     std::string sensor_id;
     RangeSensorKind kind = RangeSensorKind::kTof;
     TimeNs sample_time_ns = 0;
+    TimeNs delivery_time_ns = 0;
     bool valid = false;
     std::vector<RangeDetection> detections;
 };
@@ -98,20 +101,28 @@ struct RangeSensorConfig
     double dropout_probability = 0.0;
 };
 
-/// Experimental/UNCALIBRATED fog attenuation for range sensors: each detected
-/// ray's return probability is exp(-extinction_per_m * path_inside_fog_m).
-struct RangeFogConfig
+/// Experimental PHYSICAL atmospheric propagation attenuation for range sensors.
+/// Each detected ray's return probability is exp(-extinction_per_m * path_m).
+/// Virtual scene fog zones (`EntityKind::kFogZone`) are visual/competition
+/// semantics and intentionally do NOT feed this physical model.
+struct AtmosphericFogConfig
 {
     bool enabled = false;
     double extinction_per_m = 0.0;
 };
+
+/// Backwards-compatible type alias; `atmospheric_fog` is the canonical field.
+using RangeFogConfig = AtmosphericFogConfig;
 
 struct SensorSuiteConfig
 {
     ImuSensorConfig imu{};
     EncoderSensorConfig encoder{};
     std::vector<RangeSensorConfig> range_sensors;
-    RangeFogConfig range_fog{};
+    AtmosphericFogConfig atmospheric_fog{};
+    /// When > 0, cached samples older than this relative to the update time are
+    /// marked invalid instead of being offered as current measurements.
+    DurationNs max_sample_age_ns = 0;
 };
 
 struct SensorSuiteOutput
@@ -119,12 +130,21 @@ struct SensorSuiteOutput
     std::optional<ImuSample> imu;
     std::optional<EncoderSample> encoder;
     std::vector<RangeSensorSample> range_sensors;
+    /// True when a new sample for that device group was produced by this update.
+    bool imu_fresh = false;
+    bool encoder_fresh = false;
+    bool range_fresh = false;
 };
 
 /// Experimental sensor simulation suite. Derives ideal measurements from the
 /// authoritative pose trajectory/snapshot (no ground truth labels are exposed)
 /// and applies configured white/Gaussian noise, fixed/OU bias, encoder
-/// quantization and ray-circle range sensing over `sensor_visible` entities.
+/// quantization and range sensing over `sensor_visible` entities using the
+/// shared entity geometry query service.
+///
+/// Latest valid samples are cached per device; update() always returns the
+/// latest cached sample (with its original sample/delivery timestamps) so
+/// physical steps between sensor sampling instants do not clear device state.
 class SensorSuite
 {
    public:
@@ -132,8 +152,8 @@ class SensorSuite
 
     void reset(TimeNs start_ns = 0);
 
-    /// Updates from the latest immutable world snapshot; returns any samples
-    /// that became due at the snapshot simulation time.
+    /// Advances internal physics-step integration, produces any samples due at
+    /// the snapshot simulation time and returns the latest cached samples.
     auto update(WorldSnapshot const& snapshot) -> SensorSuiteOutput;
 
     auto config() const noexcept -> SensorSuiteConfig const&;
@@ -144,6 +164,7 @@ class SensorSuite
         RangeSensorConfig config;
         TimeNs next_sample_ns = 0;
         RandomStream* stream = nullptr;
+        std::optional<RangeSensorSample> cached;
     };
 
     auto sample_gaussian(RandomStream* stream, double sigma) -> double;
@@ -158,6 +179,7 @@ class SensorSuite
     bool use_gyro_ou_ = false;
     std::vector<RangeRuntimeState> range_states_;
 
+    TimeNs reset_time_ns_ = 0;
     TimeNs next_imu_ns_ = 0;
     TimeNs next_encoder_ns_ = 0;
     std::optional<Pose2D> previous_pose_;
@@ -170,8 +192,12 @@ class SensorSuite
     bool has_encoder_sample_ = false;
     double left_distance_total_m_ = 0.0;
     double right_distance_total_m_ = 0.0;
+    double last_sampled_left_distance_m_ = 0.0;
+    double last_sampled_right_distance_m_ = 0.0;
     std::int64_t left_ticks_ = 0;
     std::int64_t right_ticks_ = 0;
+    std::optional<ImuSample> cached_imu_;
+    std::optional<EncoderSample> cached_encoder_;
 };
 
 }  // namespace fogrescue::core

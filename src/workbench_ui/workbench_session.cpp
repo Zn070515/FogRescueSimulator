@@ -132,6 +132,9 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     renderer_config.capture.k1 = config_.capture_k1;
     renderer_config.capture.k2 = config_.capture_k2;
     renderer_config.qr_assets = config_.qr_assets;
+    renderer_config.use_measured_vehicle_pose =
+        config_.localization.has_value() && config_.localization->enabled;
+    renderer_config.vehicle_pose_transform = config_.vehicle_pose_transform;
     renderer_ = std::make_unique<render::WorldRenderer>(renderer_config);
 
     core::WorkbenchConfig workbench_config;
@@ -153,6 +156,11 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.localization = config_.localization;
     workbench_config.runtime.collisions = config_.collisions;
     workbench_config.runtime.target_timing = config_.target_timing;
+    workbench_config.runtime.mission = config_.mission;
+    workbench_config.runtime.sensor_triggered_algorithm = config_.sensor_triggered_algorithm;
+    workbench_config.runtime.algorithm_epoch_provider = [this]() {
+        return algorithm_slot_->switch_count();
+    };
     workbench_config.log.max_events = 2048;
     workbench_config.record_frame_pixels = false;
     workbench_config.metadata.scenario_id = scene.id;
@@ -191,6 +199,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     }
 
     // Initial display refresh + capture at t = 0.
+    sync_measured_vehicle_pose();
     submit_due_frames();
 }
 
@@ -387,6 +396,21 @@ void WorkbenchSession::submit_due_frames()
     }
 }
 
+void WorkbenchSession::sync_measured_vehicle_pose()
+{
+    if (!config_.localization.has_value() || !config_.localization->enabled) {
+        return;
+    }
+    const auto* sample = runtime().latest_localization();
+    if (sample == nullptr || !sample->valid) {
+        return;
+    }
+    const core::Pose2D physical{sample->x_m, sample->y_m, sample->yaw_rad};
+    const core::Pose2D virtual_pose =
+        core::map_physical_pose_to_virtual(physical, config_.vehicle_pose_transform);
+    renderer_->record_measured_vehicle_pose(sample->sample_time_ns, virtual_pose);
+}
+
 auto WorkbenchSession::advance_one_physics_step() -> bool
 {
     if (runtime().is_paused()) {
@@ -395,6 +419,7 @@ auto WorkbenchSession::advance_one_physics_step() -> bool
     if (!controller_->run_step()) {
         return false;
     }
+    sync_measured_vehicle_pose();
     submit_due_frames();
     return true;
 }
@@ -406,6 +431,7 @@ auto WorkbenchSession::step_once() -> bool
         controller_->pause();
     }
     const bool stepped = controller_->step_once();
+    sync_measured_vehicle_pose();
     submit_due_frames();
     return stepped;
 }
@@ -415,6 +441,7 @@ void WorkbenchSession::reset_session()
     const bool was_paused = runtime().is_paused();
     controller_->reset(0);
     source_->reset();
+    renderer_->clear_measured_vehicle_poses();
     for (auto& slot : view_cache_) {
         slot.reset();
     }
@@ -425,6 +452,7 @@ void WorkbenchSession::reset_session()
     } else {
         controller_->resume();
     }
+    sync_measured_vehicle_pose();
     submit_due_frames();
 }
 
@@ -637,6 +665,9 @@ auto WorkbenchSession::export_state_json() const -> std::string
         telemetry_json["last_target_completion_time_ns"] = *t.last_target_completion_time_ns;
     }
     telemetry_json["last_target_deadline_missed"] = t.last_target_deadline_missed;
+    telemetry_json["sensor_triggered_algorithm_steps"] = t.sensor_triggered_algorithm_steps;
+    telemetry_json["control_handoffs"] = t.control_handoffs;
+    telemetry_json["epoch_discarded_results"] = t.epoch_discarded_results;
     root["telemetry"] = std::move(telemetry_json);
 
     if (latest_captured_frame_.has_value()) {
@@ -736,6 +767,12 @@ auto WorkbenchSession::export_state_json() const -> std::string
         d["height"] = display->height;
         d["world_time_ns"] = display->world_time_ns;
         d["frame_id"] = display->frame_id;
+        d["measured_pose_used"] = display->measured_pose_used;
+        d["pose_sample_time_ns"] = display->pose_sample_time_ns;
+        d["pose_transform_identity"] = config_.vehicle_pose_transform.scale == 1.0 &&
+                                       config_.vehicle_pose_transform.yaw_rad == 0.0 &&
+                                       config_.vehicle_pose_transform.offset_x_m == 0.0 &&
+                                       config_.vehicle_pose_transform.offset_y_m == 0.0;
         root["latest_display"] = std::move(d);
     } else {
         root["latest_display"] = nullptr;
@@ -818,10 +855,10 @@ auto WorkbenchSession::export_state_json() const -> std::string
             ranges.push_back(std::move(item));
         }
         sensors["range_sensors"] = std::move(ranges);
-        sensors["range_fog_enabled"] =
-            config_.sensors.has_value() && config_.sensors->range_fog.enabled;
-        sensors["range_fog_extinction_per_m"] =
-            config_.sensors.has_value() ? config_.sensors->range_fog.extinction_per_m : 0.0;
+        sensors["atmospheric_fog_enabled"] =
+            config_.sensors.has_value() && config_.sensors->atmospheric_fog.enabled;
+        sensors["atmospheric_fog_extinction_per_m"] =
+            config_.sensors.has_value() ? config_.sensors->atmospheric_fog.extinction_per_m : 0.0;
         root["sensors"] = std::move(sensors);
     }
     root["collision_events_recorded"] = runtime().collision_event_count();

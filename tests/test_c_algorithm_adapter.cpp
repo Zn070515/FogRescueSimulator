@@ -157,6 +157,87 @@ fogre_algorithm_ops_t make_ops(CAlgState* state)
     return ops;
 }
 
+struct CAlgV2State
+{
+    int init_count = 0;
+    int reset_count = 0;
+    int shutdown_count = 0;
+    int step_count = 0;
+    int has_frame = 0;
+    int has_imu = 0;
+    int has_encoder = 0;
+    std::size_t range_count = 0;
+    std::string sensor_id;
+    int range_kind = 0;
+    int range_valid = 0;
+    double detection_range = 0.0;
+    std::int64_t imu_sample_time = 0;
+    std::int64_t encoder_ticks = 0;
+};
+
+fogre_status_t c_v2_on_init(void* user_data)
+{
+    ++static_cast<CAlgV2State*>(user_data)->init_count;
+    return FOGRE_ALG_OK;
+}
+
+fogre_status_t c_v2_on_step(void* user_data, fogre_observation_view_v2_t const* observation,
+                            std::int64_t, fogre_command_t* command, fogre_debug_sink_t* sink)
+{
+    auto* state = static_cast<CAlgV2State*>(user_data);
+    ++state->step_count;
+    state->has_frame = observation->has_frame;
+    state->has_imu = observation->has_imu;
+    state->has_encoder = observation->has_encoder;
+    state->range_count = observation->range_sensor_count;
+    if (observation->has_imu != 0) {
+        state->imu_sample_time = observation->imu.sample_time_ns;
+    }
+    if (observation->has_encoder != 0) {
+        state->encoder_ticks = observation->encoder.left_ticks;
+    }
+    if (observation->range_sensor_count > 0 && observation->range_sensors != nullptr) {
+        const fogre_range_sensor_sample_t& range = observation->range_sensors[0];
+        state->sensor_id = range.sensor_id != nullptr ? range.sensor_id : "";
+        state->range_kind = range.kind;
+        state->range_valid = range.valid;
+        if (range.detection_count > 0 && range.detections != nullptr) {
+            state->detection_range = range.detections[0].range_m;
+        }
+    }
+    if (sink != nullptr && sink->emit_text != nullptr) {
+        sink->emit_text(sink->user_data, "c_v2:step");
+    }
+    command->has_command = 1;
+    command->speed_mps = 0.3;
+    command->steering_kind = FOGRE_STEERING_FRONT_WHEEL_RAD;
+    command->steering_value = 0.2;
+    return FOGRE_ALG_OK;
+}
+
+void c_v2_on_reset(void* user_data)
+{
+    ++static_cast<CAlgV2State*>(user_data)->reset_count;
+}
+
+void c_v2_on_shutdown(void* user_data)
+{
+    ++static_cast<CAlgV2State*>(user_data)->shutdown_count;
+}
+
+fogre_algorithm_ops_v2_t make_ops_v2(CAlgV2State* state)
+{
+    fogre_algorithm_ops_v2_t ops{};
+    ops.struct_size = sizeof(ops);
+    ops.abi_version = FOGRE_ALGORITHM_ABI_VERSION_V2;
+    ops.user_data = state;
+    ops.on_init = c_v2_on_init;
+    ops.on_step = c_v2_on_step;
+    ops.on_reset = c_v2_on_reset;
+    ops.on_shutdown = c_v2_on_shutdown;
+    return ops;
+}
+
 }  // namespace
 
 int main()
@@ -381,6 +462,74 @@ int main()
             }
         }
         FOGRE_CHECK(state.shutdown_count == 1);
+    }
+
+    // C ABI v2 multi-sensor translation, including frame-less sensor-only steps.
+    {
+        CAlgV2State state;
+        auto ops = make_ops_v2(&state);
+        CAlgorithmAdapter adapter(ops);
+        FOGRE_CHECK(adapter.is_v2());
+        FOGRE_CHECK(adapter.on_init() == AlgorithmStatus::kOk);
+        FOGRE_CHECK(state.init_count == 1);
+
+        ObservationBundle bundle;
+        bundle.session_generation = 9;
+        fogrescue::core::ImuSample imu;
+        imu.valid = true;
+        imu.sample_time_ns = 1234;
+        imu.delivery_time_ns = 1300;
+        bundle.imu = imu;
+        fogrescue::core::EncoderSample encoder;
+        encoder.valid = true;
+        encoder.left_ticks = 55;
+        bundle.encoder = encoder;
+        fogrescue::core::RangeSensorSample range;
+        range.sensor_id = "tof_front";
+        range.kind = fogrescue::core::RangeSensorKind::kTof;
+        range.valid = true;
+        range.sample_time_ns = 1200;
+        range.detections.push_back(fogrescue::core::RangeDetection{1.5, 0.1});
+        bundle.range_sensors.push_back(range);
+
+        auto result = adapter.on_step(bundle, 1500);
+        FOGRE_CHECK(result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(state.step_count == 1);
+        FOGRE_CHECK(state.has_frame == 0);
+        FOGRE_CHECK(state.has_imu == 1);
+        FOGRE_CHECK(state.has_encoder == 1);
+        FOGRE_CHECK(state.range_count == 1);
+        FOGRE_CHECK(state.sensor_id == "tof_front");
+        FOGRE_CHECK(state.range_kind == FOGRE_RANGE_SENSOR_TOF);
+        FOGRE_CHECK(state.range_valid == 1);
+        FOGRE_CHECK_NEAR(state.detection_range, 1.5, 1e-12);
+        FOGRE_CHECK(state.imu_sample_time == 1234);
+        FOGRE_CHECK(state.encoder_ticks == 55);
+        FOGRE_CHECK(result.command.has_value());
+        if (result.command) {
+            FOGRE_CHECK(result.command->speed_mps == 0.3);
+            FOGRE_CHECK(result.command->steering_value == 0.2);
+        }
+        FOGRE_CHECK(result.debug.session_generation == 9);
+        FOGRE_CHECK(result.debug.texts.size() == 1);
+
+        adapter.on_reset();
+        adapter.on_shutdown();
+        FOGRE_CHECK(state.reset_count == 1);
+        FOGRE_CHECK(state.shutdown_count == 1);
+
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV2State bad_state;
+            auto bad = make_ops_v2(&bad_state);
+            bad.abi_version = 99;
+            CAlgorithmAdapter rejected(bad);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            CAlgV2State bad_state;
+            auto bad = make_ops_v2(&bad_state);
+            bad.struct_size = sizeof(bad) - 1;
+            CAlgorithmAdapter rejected(bad);
+        }));
     }
 
     return fogrescue::test::summary("test_c_algorithm_adapter");

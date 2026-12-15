@@ -13,6 +13,7 @@
 #include "fogrescue/core/runtime.hpp"
 #include "fogrescue/core/sensors.hpp"
 
+using fogrescue::core::AtmosphericFogConfig;
 using fogrescue::core::EncoderSensorConfig;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityKind;
@@ -23,7 +24,6 @@ using fogrescue::core::ImuSensorConfig;
 using fogrescue::core::ObservationBundle;
 using fogrescue::core::ObservationSource;
 using fogrescue::core::PixelFormat;
-using fogrescue::core::RangeFogConfig;
 using fogrescue::core::RangeSensorConfig;
 using fogrescue::core::RangeSensorKind;
 using fogrescue::core::RangeSensorSample;
@@ -206,14 +206,15 @@ int main()
         FOGRE_CHECK(again.imu.has_value());
     }
 
-    // Fog attenuation: path through fog zones reduces return probability.
+    // Virtual fog zones are competition/visual semantics and must not attenuate
+    // physical range sensors by default; explicit physical atmospheric fog does.
     {
         auto fog_scene = make_scene();
         fog_scene->entities.push_back(make_entity("fog_zone_1", WorldLayer::kVirtual,
                                                   EntityKind::kFogZone, Vec3{1.0, 1.0, 0.0},
                                                   Vec3{0.4, 2.0, 1.5}, false));
         SensorSuiteConfig clear_config = make_sensor_config();
-        clear_config.range_fog = RangeFogConfig{false, 2.0};
+        clear_config.atmospheric_fog = AtmosphericFogConfig{false, 2.0};
         RngRegistry clear_rng(55);
         SensorSuite clear_suite(clear_config, *fog_scene, clear_rng);
         const SensorSuiteOutput clear_out = clear_suite.update(snap0);
@@ -223,7 +224,7 @@ int main()
         }
 
         SensorSuiteConfig opaque_config = clear_config;
-        opaque_config.range_fog = RangeFogConfig{true, 1000.0};
+        opaque_config.atmospheric_fog = AtmosphericFogConfig{true, 1000.0};
         RngRegistry opaque_rng(55);
         SensorSuite opaque_suite(opaque_config, *fog_scene, opaque_rng);
         const SensorSuiteOutput opaque_out = opaque_suite.update(snap0);
@@ -232,10 +233,10 @@ int main()
             FOGRE_CHECK(opaque_out.range_sensors[0].detections.empty());
         }
 
-        // Path through zone x=[0.8,1.2] is 0.4m; choose extinction for 50% return.
+        // Ray hits barrel at range 1.6m; choose extinction for 50% return.
         SensorSuiteConfig half_config = clear_config;
-        const double half_extinction = std::log(2.0) / 0.4;
-        half_config.range_fog = RangeFogConfig{true, half_extinction};
+        const double half_extinction = std::log(2.0) / 1.6;
+        half_config.atmospheric_fog = AtmosphericFogConfig{true, half_extinction};
         int detected = 0;
         constexpr int kTrials = 400;
         for (int i = 0; i < kTrials; ++i) {
@@ -250,7 +251,7 @@ int main()
         FOGRE_CHECK(ratio > 0.40 && ratio < 0.60);
 
         SensorSuiteConfig invalid_config = clear_config;
-        invalid_config.range_fog = RangeFogConfig{true, -1.0};
+        invalid_config.atmospheric_fog = AtmosphericFogConfig{true, -1.0};
         bool threw = false;
         try {
             RngRegistry rng(1);
@@ -319,6 +320,92 @@ int main()
         if (out.range_sensors.size() == 1) {
             FOGRE_CHECK(out.range_sensors[0].detections.empty());
         }
+    }
+
+    // Encoder integrates true per-physics-step wheel travel: sampling frequency
+    // affects delivery/quantization cadence, not accumulated distance.
+    {
+        auto encoder_config = [](fogrescue::core::DurationNs period_ns) {
+            SensorSuiteConfig config;
+            config.imu.enabled = false;
+            config.encoder.enabled = true;
+            config.encoder.period_ns = period_ns;
+            config.encoder.ticks_per_meter = 10000.0;
+            config.range_sensors.clear();
+            return config;
+        };
+        // Intermittent motion: 2.5mm in the first step, then stationary for the
+        // next step; an encoder sampled at 5ms must report 2.5mm rather than 0.
+        {
+            SensorSuiteConfig config = encoder_config(5'000'000);
+            RngRegistry rng(7);
+            SensorSuite suite(config, *scene, rng);
+            FOGRE_CHECK(suite.update(make_snapshot(scene, 0, 0.0, 1.0, 0.0)).encoder_fresh);
+            const auto mid = suite.update(make_snapshot(scene, 2'500'000, 0.0025, 1.0, 0.0));
+            FOGRE_CHECK(!mid.encoder_fresh);
+            FOGRE_CHECK(mid.encoder.has_value());
+            const auto end = suite.update(make_snapshot(scene, 5'000'000, 0.0025, 1.0, 0.0));
+            FOGRE_CHECK(end.encoder_fresh);
+            FOGRE_CHECK(end.encoder.has_value());
+            if (end.encoder.has_value()) {
+                FOGRE_CHECK(end.encoder->left_ticks == 25);
+                FOGRE_CHECK(end.encoder->right_ticks == 25);
+                FOGRE_CHECK_NEAR(end.encoder->left_distance_m, 0.0025, 1e-12);
+            }
+        }
+        // Same motion sampled at 5ms vs 10ms yields the same distance at t=10ms.
+        {
+            SensorSuiteConfig fast = encoder_config(5'000'000);
+            SensorSuiteConfig slow = encoder_config(10'000'000);
+            RngRegistry fast_rng(8);
+            RngRegistry slow_rng(8);
+            SensorSuite fast_suite(fast, *scene, fast_rng);
+            SensorSuite slow_suite(slow, *scene, slow_rng);
+            SensorSuiteOutput fast_out;
+            SensorSuiteOutput slow_out;
+            for (int i = 0; i <= 4; ++i) {
+                const TimeNs now = static_cast<TimeNs>(i) * 2'500'000;
+                const WorldSnapshot snap =
+                    make_snapshot(scene, now, 0.001 * static_cast<double>(i), 1.0, 0.0);
+                fast_out = fast_suite.update(snap);
+                slow_out = slow_suite.update(snap);
+            }
+            FOGRE_CHECK(fast_out.encoder.has_value());
+            FOGRE_CHECK(slow_out.encoder.has_value());
+            if (fast_out.encoder.has_value() && slow_out.encoder.has_value()) {
+                FOGRE_CHECK(fast_out.encoder->left_ticks == slow_out.encoder->left_ticks);
+                FOGRE_CHECK_NEAR(fast_out.encoder->left_distance_m, 0.004, 1e-12);
+                FOGRE_CHECK_NEAR(slow_out.encoder->left_distance_m, 0.004, 1e-12);
+            }
+        }
+    }
+
+    // Latest-sample cache persists between sampling instants and honours expiry.
+    {
+        SensorSuiteConfig config = make_sensor_config();
+        config.imu.period_ns = 100'000'000;
+        config.range_sensors[0].period_ns = 100'000'000;
+        config.encoder.period_ns = 100'000'000;
+        config.max_sample_age_ns = 15'000'000;
+        RngRegistry rng(12);
+        SensorSuite suite(config, *scene, rng);
+        const auto first = suite.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+        FOGRE_CHECK(first.imu_fresh && first.encoder_fresh && first.range_fresh);
+        FOGRE_CHECK(first.imu.has_value() && first.encoder.has_value());
+        FOGRE_CHECK(first.range_sensors.size() == 1);
+        const auto between = suite.update(make_snapshot(scene, 2'500'000, 0.1, 1.0, 0.0));
+        FOGRE_CHECK(!between.imu_fresh && !between.encoder_fresh && !between.range_fresh);
+        FOGRE_CHECK(between.imu.has_value() && between.encoder.has_value());
+        FOGRE_CHECK(between.range_sensors.size() == 1);
+        if (between.imu.has_value()) {
+            FOGRE_CHECK(between.imu->valid);
+            FOGRE_CHECK(between.imu->sample_time_ns == 0);
+        }
+        const auto expired = suite.update(make_snapshot(scene, 20'000'000, 0.1, 1.0, 0.0));
+        FOGRE_CHECK(!expired.imu_fresh && !expired.encoder_fresh && !expired.range_fresh);
+        FOGRE_CHECK(expired.imu.has_value() && !expired.imu->valid);
+        FOGRE_CHECK(expired.encoder.has_value() && !expired.encoder->valid);
+        FOGRE_CHECK(expired.range_sensors.size() == 1 && !expired.range_sensors[0].valid);
     }
 
     // Runtime attaches sensor readings to ObservationBundle and clears on reset.

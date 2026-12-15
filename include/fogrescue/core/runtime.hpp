@@ -112,6 +112,16 @@ struct RuntimeEventCallbacks
     std::function<void(EntityCollisionEvent const&)> on_collision;
 };
 
+enum class ControlHandoffBehavior : std::uint8_t {
+    /// On controller epoch change, discard pending old commands and apply an
+    /// explicit zero-speed/zero-steering command (never implicitly inherit the
+    /// previous controller's motion output).
+    kStop = 1,
+    /// On controller epoch change, discard pending old commands but keep the
+    /// currently active command (explicit experimental hold/sample-and-hold).
+    kHold = 2,
+};
+
 struct RuntimeConfig
 {
     SessionConfig session{};
@@ -136,6 +146,17 @@ struct RuntimeConfig
     std::optional<CollisionConfig> collisions;
     /// Optional experimental target-compute timing service model.
     std::optional<TargetTimingConfig> target_timing;
+    /// When true, a due sensor sample may trigger an algorithm step with no
+    /// camera frame (multi-rate contract; visual delivery is not the only clock).
+    bool sensor_triggered_algorithm = false;
+    /// Off-board localization coordinates are not assumed available to on-board
+    /// competition algorithms unless rules/config explicitly allow it.
+    bool expose_localization_to_algorithm = false;
+    /// Optional controller epoch source (e.g. AlgorithmSlot switch count). When
+    /// the value changes, stale results/queued commands from the previous epoch
+    /// are discarded and the configured control handoff behavior is applied.
+    std::function<std::uint64_t()> algorithm_epoch_provider;
+    ControlHandoffBehavior control_handoff = ControlHandoffBehavior::kStop;
     RuntimeHistoryConfig history{};
 };
 
@@ -224,6 +245,13 @@ class SimulationRuntime
     auto dropped_algorithm_jobs() const noexcept -> std::uint64_t;
     auto algorithm_timings() const noexcept -> std::vector<AlgorithmTimingRecord> const&;
 
+    /// Controller epoch / control-ownership telemetry.
+    auto algorithm_epoch() const noexcept -> std::uint64_t;
+    auto control_handoffs() const noexcept -> std::uint64_t;
+    auto epoch_discarded_results() const noexcept -> std::uint64_t;
+    /// Number of algorithm steps triggered by sensor samples without a frame.
+    auto sensor_triggered_algorithm_steps() const noexcept -> std::uint64_t;
+
     /// Observation pipeline queue/counter telemetry (workbench W4).
     auto observation_pending_count() const noexcept -> std::size_t;
     auto observation_rejected_full_count() const noexcept -> std::uint64_t;
@@ -247,9 +275,11 @@ class SimulationRuntime
     void rebuild_io();
     void submit_command(AlgorithmCommandIntent const& intent, TimeNs issued_time_ns);
     void record_error(std::string message);
+    void sync_algorithm_epoch(TimeNs now_ns);
+    void execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns);
     void handle_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                  std::uint64_t wall_duration_ns, TimeNs result_ready_time_ns,
-                                 bool stale);
+                                 bool stale, std::uint64_t epoch);
     void drain_target_timing(TimeNs now_ns);
     void apply_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                 std::uint64_t wall_duration_ns, TimeNs application_time_ns,
@@ -266,6 +296,7 @@ class SimulationRuntime
     std::unique_ptr<SensorSuite> sensor_suite_;
     SensorSuiteOutput latest_sensor_output_;
     bool has_sensor_output_ = false;
+    bool sensor_fresh_this_step_ = false;
     std::unique_ptr<LocalizationPipeline> localization_pipeline_;
     LocalizationSample latest_localization_;
     bool has_localization_ = false;
@@ -295,6 +326,10 @@ class SimulationRuntime
     std::uint64_t next_command_sequence_ = 1;
     std::uint64_t stale_algorithm_results_ = 0;
     std::uint64_t dropped_algorithm_jobs_ = 0;
+    std::uint64_t algorithm_epoch_ = 0;
+    std::uint64_t control_handoffs_ = 0;
+    std::uint64_t epoch_discarded_results_ = 0;
+    std::uint64_t sensor_triggered_algorithm_steps_ = 0;
     bool init_failed_ = false;
     bool shutdown_called_ = false;
 };

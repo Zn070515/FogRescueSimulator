@@ -64,6 +64,7 @@ struct SimulationRuntime::Worker
         ObservationBundle observation;
         TimeNs observation_time_ns = 0;
         std::uint64_t generation = 0;
+        std::uint64_t epoch = 0;
     };
 
     struct Completed
@@ -114,6 +115,12 @@ struct SimulationRuntime::Worker
     {
         std::lock_guard<std::mutex> lock(mutex_);
         completed_.clear();
+    }
+
+    void discard_pending()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_.reset();
     }
 
     /// Drops pending work and blocks until the in-flight algorithm call (if any)
@@ -201,6 +208,7 @@ struct SimulationRuntime::TargetTimingState
         AlgorithmResult result;
         std::uint64_t wall_duration_ns = 0;
         bool stale = false;
+        std::uint64_t epoch = 0;
     };
 
     explicit TargetTimingState(TargetTimingConfig config) : scheduler(config) {}
@@ -217,6 +225,9 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
 {
     if (!config_.session.scene) {
         throw std::invalid_argument("SimulationRuntime requires a non-null scene");
+    }
+    if (config_.algorithm_epoch_provider) {
+        algorithm_epoch_ = config_.algorithm_epoch_provider();
     }
     rebuild_io();
     if (config_.mission.has_value()) {
@@ -399,6 +410,7 @@ auto SimulationRuntime::step_physics() -> bool
         record_error("simulation time overflow");
         return false;
     }
+    sync_algorithm_epoch(step_start);
     const TimeNs step_target = step_start + step_ns;
 
     // Transaction: integrate [t, t+dt) with the command effective at t, then
@@ -439,6 +451,11 @@ auto SimulationRuntime::step_physics() -> bool
     if (sensor_suite_ != nullptr) {
         latest_sensor_output_ = sensor_suite_->update(session_.current_snapshot());
         has_sensor_output_ = true;
+        sensor_fresh_this_step_ = latest_sensor_output_.imu_fresh ||
+                                  latest_sensor_output_.encoder_fresh ||
+                                  latest_sensor_output_.range_fresh;
+    } else {
+        sensor_fresh_this_step_ = false;
     }
     if (localization_pipeline_ != nullptr) {
         const WorldSnapshot snapshot = session_.current_snapshot();
@@ -504,47 +521,43 @@ auto SimulationRuntime::step_physics() -> bool
             bundle.encoder = latest_sensor_output_.encoder;
             bundle.range_sensors = latest_sensor_output_.range_sensors;
         }
-        if (has_localization_) {
+        if (has_localization_ && config_.expose_localization_to_algorithm) {
             bundle.localization = latest_localization_;
         }
+        execute_algorithm_bundle(bundle, now);
+    }
 
-        if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
-            worker_ != nullptr) {
-            Worker::Job job;
-            job.observation = bundle;
-            job.observation_time_ns = now;
-            job.generation = generation;
-            if (worker_->submit(std::move(job))) {
-                ++dropped_algorithm_jobs_;
-            }
-            continue;
+    const bool delivered_frame = !delivered.empty();
+    if (config_.sensor_triggered_algorithm && !delivered_frame && !init_failed_ &&
+        sensor_suite_ != nullptr && sensor_fresh_this_step_) {
+        ObservationBundle bundle;
+        bundle.session_generation = generation;
+        if (has_sensor_output_) {
+            bundle.imu = latest_sensor_output_.imu;
+            bundle.encoder = latest_sensor_output_.encoder;
+            bundle.range_sensors = latest_sensor_output_.range_sensors;
         }
-
-        const auto started = std::chrono::steady_clock::now();
-        AlgorithmResult result;
-        try {
-            result = algorithm_->on_step(bundle, now);
-        } catch (std::exception const& error) {
-            result =
-                make_exception_result(bundle, std::string("algorithm exception: ") + error.what());
-        } catch (...) {
-            result = make_exception_result(bundle, "algorithm exception: unknown");
+        if (has_localization_ && config_.expose_localization_to_algorithm) {
+            bundle.localization = latest_localization_;
         }
-        const auto finished = std::chrono::steady_clock::now();
-        handle_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now,
-                                false);
+        ++sensor_triggered_algorithm_steps_;
+        execute_algorithm_bundle(bundle, now);
     }
 
     if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
         worker_ != nullptr) {
         auto completed = worker_->take_completed();
         for (auto& item : completed) {
-            const bool stale = item.job.generation != generation;
+            bool stale = item.job.generation != generation;
+            if (item.job.epoch != algorithm_epoch_) {
+                ++epoch_discarded_results_;
+                stale = true;
+            }
             if (stale) {
                 ++stale_algorithm_results_;
             }
             handle_algorithm_result(item.job.observation, std::move(item.result),
-                                    item.wall_duration_ns, now, stale);
+                                    item.wall_duration_ns, now, stale, item.job.epoch);
         }
     }
 
@@ -663,6 +676,11 @@ void SimulationRuntime::reset(TimeNs start_ns)
     next_command_sequence_ = 1;
     stale_algorithm_results_ = 0;
     dropped_algorithm_jobs_ = 0;
+    algorithm_epoch_ = config_.algorithm_epoch_provider ? config_.algorithm_epoch_provider() : 0U;
+    control_handoffs_ = 0;
+    epoch_discarded_results_ = 0;
+    sensor_triggered_algorithm_steps_ = 0;
+    sensor_fresh_this_step_ = false;
 }
 
 auto SimulationRuntime::delivered_observations() const noexcept
@@ -735,6 +753,26 @@ auto SimulationRuntime::algorithm_timings() const noexcept
     -> std::vector<AlgorithmTimingRecord> const&
 {
     return algorithm_timings_;
+}
+
+auto SimulationRuntime::algorithm_epoch() const noexcept -> std::uint64_t
+{
+    return algorithm_epoch_;
+}
+
+auto SimulationRuntime::control_handoffs() const noexcept -> std::uint64_t
+{
+    return control_handoffs_;
+}
+
+auto SimulationRuntime::epoch_discarded_results() const noexcept -> std::uint64_t
+{
+    return epoch_discarded_results_;
+}
+
+auto SimulationRuntime::sensor_triggered_algorithm_steps() const noexcept -> std::uint64_t
+{
+    return sensor_triggered_algorithm_steps_;
 }
 
 auto SimulationRuntime::observation_pending_count() const noexcept -> std::size_t
@@ -834,10 +872,82 @@ void SimulationRuntime::record_error(std::string message)
     }
 }
 
+void SimulationRuntime::sync_algorithm_epoch(TimeNs now_ns)
+{
+    if (!config_.algorithm_epoch_provider) {
+        return;
+    }
+    const std::uint64_t observed = config_.algorithm_epoch_provider();
+    if (observed == algorithm_epoch_) {
+        return;
+    }
+    algorithm_epoch_ = observed;
+    ++control_handoffs_;
+    if (worker_ != nullptr) {
+        worker_->discard_pending();
+        worker_->clear_completed();
+    }
+    if (target_timing_ != nullptr) {
+        target_timing_->pending.clear();
+        target_timing_->scheduler.reset(now_ns);
+    }
+    if (command_channel_ != nullptr) {
+        command_channel_->discard_pending();
+    }
+    if (config_.control_handoff == ControlHandoffBehavior::kStop) {
+        if (vehicle_ != nullptr) {
+            AppliedCommand stop;
+            stop.steering_kind = SteeringKind::kFrontWheelRad;
+            stop.command_sequence = next_command_sequence_++;
+            stop.session_generation = session_.generation();
+            stop.issued_time_ns = now_ns;
+            stop.target_effective_time_ns = now_ns;
+            stop.actual_effective_time_ns = now_ns;
+            stop.original_speed_mps = 0.0;
+            stop.original_steering_value = 0.0;
+            stop.effective_speed_mps = 0.0;
+            stop.effective_steering_value = 0.0;
+            active_vehicle_command_ = stop;
+        } else {
+            active_vehicle_command_.reset();
+        }
+    }
+}
+
+void SimulationRuntime::execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns)
+{
+    if (config_.algorithm_mode == AlgorithmExecutionMode::kAsynchronousWorker &&
+        worker_ != nullptr) {
+        Worker::Job job;
+        job.observation = bundle;
+        job.observation_time_ns = now_ns;
+        job.generation = session_.generation();
+        job.epoch = algorithm_epoch_;
+        if (worker_->submit(std::move(job))) {
+            ++dropped_algorithm_jobs_;
+        }
+        return;
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    AlgorithmResult result;
+    try {
+        result = algorithm_->on_step(bundle, now_ns);
+    } catch (std::exception const& error) {
+        result = make_exception_result(bundle, std::string("algorithm exception: ") + error.what());
+    } catch (...) {
+        result = make_exception_result(bundle, "algorithm exception: unknown");
+    }
+    const auto finished = std::chrono::steady_clock::now();
+    handle_algorithm_result(bundle, std::move(result), elapsed_ns(started, finished), now_ns, false,
+                            algorithm_epoch_);
+}
+
 void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
                                                 AlgorithmResult result,
                                                 std::uint64_t wall_duration_ns,
-                                                TimeNs result_ready_time_ns, bool stale)
+                                                TimeNs result_ready_time_ns, bool stale,
+                                                std::uint64_t epoch)
 {
     if (target_timing_ == nullptr) {
         apply_algorithm_result(bundle, std::move(result), wall_duration_ns, result_ready_time_ns,
@@ -854,6 +964,7 @@ void SimulationRuntime::handle_algorithm_result(ObservationBundle const& bundle,
     payload.result = std::move(result);
     payload.wall_duration_ns = wall_duration_ns;
     payload.stale = stale;
+    payload.epoch = epoch;
     target_timing_->pending[scheduled.job_id] = std::move(payload);
 }
 
@@ -870,12 +981,17 @@ void SimulationRuntime::drain_target_timing(TimeNs now_ns)
         }
         TargetTimingState::PendingResult payload = std::move(it->second);
         target_timing_->pending.erase(it);
+        bool stale = payload.stale;
+        if (payload.epoch != algorithm_epoch_) {
+            ++epoch_discarded_results_;
+            stale = true;
+        }
         const bool deadline_missed =
             config_.target_timing.has_value() && config_.target_timing->realtime &&
             payload.wall_duration_ns >
                 static_cast<std::uint64_t>(config_.target_timing->service_time_ns);
         apply_algorithm_result(payload.bundle, std::move(payload.result), payload.wall_duration_ns,
-                               now_ns, payload.stale, completion, deadline_missed);
+                               now_ns, stale, completion, deadline_missed);
     }
 }
 

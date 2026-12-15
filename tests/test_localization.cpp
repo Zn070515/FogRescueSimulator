@@ -333,23 +333,32 @@ int main()
         FOGRE_CHECK(runtime.submit_frame(make_frame()) == FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());
         FOGRE_CHECK(algorithm.calls == 1);
-        FOGRE_CHECK(algorithm.saw_localization);
-        FOGRE_CHECK(algorithm.last.valid);
-        FOGRE_CHECK_NEAR(algorithm.last.x_m, 10.0, 1e-9);
+        // Off-board localization is not exposed to on-board algorithms by default.
+        FOGRE_CHECK(!algorithm.saw_localization);
         FOGRE_CHECK(runtime.latest_localization() != nullptr);
         if (runtime.latest_localization() != nullptr) {
+            FOGRE_CHECK(runtime.latest_localization()->valid);
             FOGRE_CHECK_NEAR(runtime.latest_localization()->x_m, 10.0, 1e-9);
         }
         FOGRE_CHECK_NEAR(runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0, 1e-12);
-        FOGRE_CHECK(std::fabs(runtime.current_snapshot()->physical.vehicle_pose.x_m -
-                              algorithm.last.x_m) > 1.0);
         runtime.reset(0);
         FOGRE_CHECK(runtime.latest_localization() == nullptr);
         FOGRE_CHECK(runtime.submit_frame(make_frame(2, runtime.generation())) ==
                     FrameSubmissionResult::kAccepted);
         FOGRE_CHECK(runtime.step_physics());
-        FOGRE_CHECK(algorithm.saw_localization);
+        FOGRE_CHECK(!algorithm.saw_localization);
         FOGRE_CHECK(runtime.latest_localization() != nullptr);
+
+        // Explicit experimental opt-in exposes the measurement (never truth) to algorithms.
+        runtime_config.expose_localization_to_algorithm = true;
+        SimulationRuntime exposed_runtime(runtime_config, algorithm);
+        FOGRE_CHECK(exposed_runtime.submit_frame(make_frame(3, exposed_runtime.generation())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(exposed_runtime.step_physics());
+        FOGRE_CHECK(algorithm.saw_localization);
+        FOGRE_CHECK(algorithm.last.valid);
+        FOGRE_CHECK_NEAR(algorithm.last.x_m, 10.0, 1e-9);
+        FOGRE_CHECK_NEAR(exposed_runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0, 1e-12);
     }
 
     return fogrescue::test::summary("test_localization");

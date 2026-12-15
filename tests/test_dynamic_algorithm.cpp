@@ -29,6 +29,7 @@ const std::filesystem::path kPluginAPath = FOGRE_PLUGIN_A_PATH;
 const std::filesystem::path kPluginBPath = FOGRE_PLUGIN_B_PATH;
 const std::filesystem::path kPluginBadAbiPath = FOGRE_PLUGIN_BAD_ABI_PATH;
 const std::filesystem::path kPluginNoEntryPath = FOGRE_PLUGIN_NOENTRY_PATH;
+const std::filesystem::path kPluginV2Path = FOGRE_PLUGIN_V2_PATH;
 
 template <typename Fn>
 bool throws_exception(Fn&& fn)
@@ -123,6 +124,45 @@ int main()
         algorithm.on_reset();
         algorithm.on_shutdown();
         algorithm.on_shutdown();  // idempotent
+    }
+
+    // C ABI v2 plugin: sensor observations reach plugins and frame-less sensor
+    // steps are delivered through the shared library entry point.
+    {
+        DynamicAlgorithm algorithm(kPluginV2Path);
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+        ObservationBundle bundle;
+        bundle.session_generation = 3;
+        fogrescue::core::ImuSample imu;
+        imu.valid = true;
+        imu.sample_time_ns = 100;
+        imu.delivery_time_ns = 120;
+        imu.accel_forward_mps2 = 0.5;
+        bundle.imu = imu;
+        fogrescue::core::EncoderSample encoder;
+        encoder.valid = true;
+        encoder.left_ticks = 7;
+        bundle.encoder = encoder;
+        fogrescue::core::RangeSensorSample range;
+        range.sensor_id = "tof_front";
+        range.kind = fogrescue::core::RangeSensorKind::kTof;
+        range.valid = true;
+        range.detections.push_back(fogrescue::core::RangeDetection{1.25, 0.0});
+        bundle.range_sensors.push_back(range);
+        const auto result = algorithm.on_step(bundle, 200);
+        FOGRE_CHECK(result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(result.command.has_value());
+        if (result.command) {
+            FOGRE_CHECK(result.command->speed_mps == 0.6);
+            FOGRE_CHECK(result.command->steering_value == 0.05);
+        }
+        FOGRE_CHECK(result.debug.texts.size() == 1);
+        if (result.debug.texts.size() == 1) {
+            FOGRE_CHECK(result.debug.texts[0].find("v2 step=1 frame=0 imu=1 enc=1 ranges=1") !=
+                        std::string::npos);
+        }
+        algorithm.on_reset();
+        algorithm.on_shutdown();
     }
 
     // End-to-end runtime integration and hot reload while paused.

@@ -78,6 +78,13 @@ void validate_config(RendererConfig const& config)
             throw RenderInitError("renderer QR asset entries must have non-empty label and path");
         }
     }
+    if (!finite(config.vehicle_pose_transform.scale) ||
+        !(config.vehicle_pose_transform.scale > 0.0) ||
+        !finite(config.vehicle_pose_transform.yaw_rad) ||
+        !finite(config.vehicle_pose_transform.offset_x_m) ||
+        !finite(config.vehicle_pose_transform.offset_y_m)) {
+        throw RenderInitError("renderer physical-to-virtual pose transform is invalid");
+    }
 }
 
 auto to_render(core::Vec3 world) -> Vector3
@@ -212,6 +219,12 @@ struct WorldRenderer::Impl
         core::RgbImage8 image{};
     };
 
+    struct MeasuredPose
+    {
+        core::TimeNs time_ns = 0;
+        core::Pose2D pose{};
+    };
+
     RendererConfig config{};
     bool window_ready = false;
     RenderTexture2D target{};
@@ -219,7 +232,46 @@ struct WorldRenderer::Impl
     std::map<std::string, Model, std::less<>> qr_models;
     std::deque<DisplayFrame> display_history;
     std::size_t max_display_history = 4U;
+    std::deque<MeasuredPose> measured_poses;
+    std::size_t max_measured_poses = 4096U;
     std::array<std::optional<RenderedImage>, 4U> latest_views{};
+
+    void record_measured_pose(core::TimeNs sample_time_ns, core::Pose2D pose)
+    {
+        if (!finite_pose(pose)) {
+            throw std::invalid_argument("measured vehicle pose must be finite");
+        }
+        if (!measured_poses.empty() && sample_time_ns < measured_poses.back().time_ns) {
+            auto it = std::lower_bound(measured_poses.begin(), measured_poses.end(), sample_time_ns,
+                                       [](MeasuredPose const& entry, core::TimeNs time_ns) {
+                                           return entry.time_ns < time_ns;
+                                       });
+            if (it != measured_poses.end() && it->time_ns == sample_time_ns) {
+                it->pose = pose;
+            } else {
+                measured_poses.insert(it, MeasuredPose{sample_time_ns, pose});
+            }
+        } else if (!measured_poses.empty() && measured_poses.back().time_ns == sample_time_ns) {
+            measured_poses.back().pose = pose;
+        } else {
+            measured_poses.push_back(MeasuredPose{sample_time_ns, pose});
+        }
+        while (measured_poses.size() > max_measured_poses) {
+            measured_poses.pop_front();
+        }
+    }
+
+    auto measured_pose_at_or_before(core::TimeNs event_time_ns) const -> MeasuredPose const*
+    {
+        MeasuredPose const* result = nullptr;
+        for (auto const& entry : measured_poses) {
+            if (entry.time_ns > event_time_ns) {
+                break;
+            }
+            result = &entry;
+        }
+        return result;
+    }
 
     ~Impl()
     {
@@ -239,6 +291,11 @@ struct WorldRenderer::Impl
             CloseWindow();
             window_ready = false;
         }
+    }
+
+    auto finite_pose(core::Pose2D const& pose) noexcept -> bool
+    {
+        return finite(pose.x_m) && finite(pose.y_m) && finite(pose.yaw_rad);
     }
 
     void initialize(RendererConfig input)
@@ -412,6 +469,18 @@ struct WorldRenderer::Impl
         if (!snapshot || !snapshot->scene) {
             throw std::invalid_argument("render snapshot/scene must not be null");
         }
+        core::Pose2D vehicle_pose = snapshot->physical.vehicle_pose;
+        bool measured_pose_used = false;
+        core::TimeNs pose_sample_time_ns = 0;
+        const bool competition_camera =
+            view == core::ViewKind::kCompetitionDisplay || view == core::ViewKind::kVehicleCamera;
+        if (config.use_measured_vehicle_pose && competition_camera) {
+            if (MeasuredPose const* measured = measured_pose_at_or_before(time_ns)) {
+                vehicle_pose = measured->pose;
+                measured_pose_used = true;
+                pose_sample_time_ns = measured->time_ns;
+            }
+        }
         core::CameraPose const camera_pose = [&]() -> core::CameraPose {
             switch (view) {
                 case core::ViewKind::kDeveloper:
@@ -420,8 +489,7 @@ struct WorldRenderer::Impl
                     return config.referee_camera;
                 case core::ViewKind::kCompetitionDisplay:
                 case core::ViewKind::kVehicleCamera:
-                    return core::camera_pose_from_vehicle_pose(snapshot->physical.vehicle_pose,
-                                                               config.vehicle_camera);
+                    return core::camera_pose_from_vehicle_pose(vehicle_pose, config.vehicle_camera);
             }
             throw std::invalid_argument("unknown render view kind");
         }();
@@ -522,6 +590,8 @@ struct WorldRenderer::Impl
         rendered.debug_overlay = core::view_allows_debug_overlay(view);
         rendered.algorithm_input_allowed = core::view_is_algorithm_input(view);
         rendered.optics_calibrated = false;
+        rendered.measured_pose_used = measured_pose_used;
+        rendered.pose_sample_time_ns = pose_sample_time_ns;
         rendered.frame_id = frame_id;
 
         if (view == core::ViewKind::kCompetitionDisplay) {
@@ -630,6 +700,22 @@ auto WorldRenderer::latest_display_image() const noexcept -> RenderedImage const
 auto WorldRenderer::display_history_size() const noexcept -> std::size_t
 {
     return impl_->display_history.size();
+}
+
+void WorldRenderer::record_measured_vehicle_pose(core::TimeNs sample_time_ns,
+                                                 core::Pose2D virtual_pose)
+{
+    impl_->record_measured_pose(sample_time_ns, virtual_pose);
+}
+
+void WorldRenderer::clear_measured_vehicle_poses() noexcept
+{
+    impl_->measured_poses.clear();
+}
+
+auto WorldRenderer::measured_pose_history_size() const noexcept -> std::size_t
+{
+    return impl_->measured_poses.size();
 }
 
 void WorldRenderer::write_rgb8_png(std::filesystem::path const& path, int width, int height,

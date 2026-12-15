@@ -29,3 +29,4 @@
 | [014](014-model-profile-v2-detection-tflite-algorithm.md) | ModelProfile v2 检测/letterbox 与 TfliteModelAlgorithm | Accepted | 2026-12-14 | v2 检测 Profile、letterbox 映射、YOLO 网格解码/逐类 NMS、int8/float32 TFLite 算法适配与真实推理 |
 | [015](015-vehicle-boundary-and-experimental-mission-engine.md) | W6 车辆边界占位与 W7 实验任务事件引擎 | Accepted | 2026-12-14 | IVehicleModel + TestPoseProvider/TestVehicleStub（未标定标记）、运行时位姿集成、版本化实验任务事件规则 |
 | [016](016-world-integration-and-transaction.md) | 世界集成冲刺：步进事务因果性、世界语义与有界事件流 | Accepted | 2026-12-14 | 交易式步进顺序、虚拟/物理世界归属与交互属性、任务/位姿驱动渲染相机、有界历史+流式回调、控制/噪声/时间/量化边界与热重载互斥 |
+| [029](029-world-observation-fidelity-sprint3.md) | World & Observation Fidelity Sprint III | Accepted | 2026-12-15 | 定位入虚拟相机/显示、传感器缓存与编码器积分、多速率调度与 C ABI v2、统一几何查询、物理雾解耦、算法 epoch/控制权、工作台任务/路径配置 |

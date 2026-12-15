@@ -247,5 +247,69 @@ int main()
         FOGRE_CHECK(renderer.display_history_size() == 0);
     }
 
+    // Localization measurement drives competition display/vehicle camera pose
+    // with causal zero-order hold; developer view keeps ground truth.
+    {
+        auto scene = make_scene();
+        // Reference render of a snapshot whose true pose equals the measured pose.
+        std::vector<std::uint8_t> reference_pixels;
+        {
+            RendererConfig truth_config = make_config();
+            WorldRenderer truth_renderer(truth_config);
+            const WorldSnapshot measured_snapshot = make_snapshot(scene, 0, 2.2, 1.2, 0.3);
+            const auto reference = truth_renderer.render_view(
+                measured_snapshot, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            reference_pixels = reference.pixels;
+        }
+
+        RendererConfig config = make_config();
+        config.use_measured_vehicle_pose = true;
+        WorldRenderer renderer(config);
+        const WorldSnapshot truth = make_snapshot(scene, 0, 0.15, 1.2, 0.0);
+        // No measurement recorded yet: documented fallback to snapshot pose.
+        const auto fallback =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+        FOGRE_CHECK(!fallback.measured_pose_used);
+
+        const fogrescue::core::Pose2D measured_pose{2.2, 1.2, 0.3};
+        renderer.record_measured_vehicle_pose(0, measured_pose);
+        FOGRE_CHECK(renderer.measured_pose_history_size() == 1U);
+        const auto at_zero =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+        FOGRE_CHECK(at_zero.measured_pose_used);
+        FOGRE_CHECK(at_zero.pose_sample_time_ns == 0);
+        FOGRE_CHECK(at_zero.camera_pose.position_m.x != fallback.camera_pose.position_m.x ||
+                    at_zero.camera_pose.position_m.y != fallback.camera_pose.position_m.y);
+        FOGRE_CHECK(at_zero.pixels != fallback.pixels);
+        FOGRE_CHECK(at_zero.pixels == reference_pixels);
+
+        // A later measurement must not leak into an earlier render event time.
+        renderer.record_measured_vehicle_pose(10'000'000, fogrescue::core::Pose2D{0.5, 1.2, 0.0});
+        const auto before_measurement =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 5'000'000);
+        FOGRE_CHECK(before_measurement.measured_pose_used);
+        FOGRE_CHECK(before_measurement.pose_sample_time_ns == 0);
+        FOGRE_CHECK(before_measurement.pixels == at_zero.pixels);
+        const auto after_measurement =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 10'000'000);
+        FOGRE_CHECK(after_measurement.pose_sample_time_ns == 10'000'000);
+        FOGRE_CHECK(after_measurement.pixels != at_zero.pixels);
+
+        // Vehicle camera uses measured pose; developer view still uses truth.
+        const auto vehicle =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kVehicleCamera, 5'000'000);
+        FOGRE_CHECK(vehicle.measured_pose_used);
+        FOGRE_CHECK(vehicle.pixels != fallback.pixels);
+        const auto developer =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kDeveloper, 5'000'000);
+        FOGRE_CHECK(!developer.measured_pose_used);
+
+        renderer.clear_measured_vehicle_poses();
+        FOGRE_CHECK(renderer.measured_pose_history_size() == 0U);
+        const auto cleared =
+            renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 5'000'000);
+        FOGRE_CHECK(!cleared.measured_pose_used);
+    }
+
     return fogrescue::test::summary("test_render_observation_source");
 }

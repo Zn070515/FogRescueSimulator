@@ -42,6 +42,8 @@ struct RenderedImage
     bool debug_overlay = false;
     bool algorithm_input_allowed = false;
     bool optics_calibrated = false;
+    bool measured_pose_used = false;
+    core::TimeNs pose_sample_time_ns = 0;
     std::uint64_t frame_id = 0;
 
     auto byte_size() const noexcept -> std::size_t
@@ -85,6 +87,14 @@ struct RendererConfig
     /// renderer will not call InitWindow/CloseWindow or alter window config.
     /// The caller must destroy the renderer before closing its window.
     bool use_existing_window = false;
+
+    /// Experimental end-to-end off-board localization chain (docs/03_WORLD.md,
+    /// docs/04_TIME_AND_FIDELITY.md): when true, competition display and vehicle
+    /// camera views render using the latest recorded localization measurement
+    /// mapped into VirtualFrame at or before the render event time (zero-order
+    /// hold, never a future measurement). Developer/referee views keep ground truth.
+    bool use_measured_vehicle_pose = false;
+    core::PhysicalToVirtualTransform vehicle_pose_transform{};
 };
 
 /// Optional formal renderer. Consumes immutable WorldSnapshot values only and
@@ -125,6 +135,14 @@ class WorldRenderer
     auto latest_view_image(core::ViewKind view) const noexcept -> RenderedImage const*;
     auto latest_display_image() const noexcept -> RenderedImage const*;
     auto display_history_size() const noexcept -> std::size_t;
+
+    /// Records an off-board localization measurement (already mapped into
+    /// VirtualFrame) for time-ordered zero-order-hold lookup by competition
+    /// display/vehicle camera render events. Invalid (dropped) samples are
+    /// ignored. History is bounded; timestamps earlier than render events only.
+    void record_measured_vehicle_pose(core::TimeNs sample_time_ns, core::Pose2D virtual_pose);
+    void clear_measured_vehicle_poses() noexcept;
+    auto measured_pose_history_size() const noexcept -> std::size_t;
 
     /// Convenience save helpers (PNG via raylib image writer).
     static void write_rgb8_png(std::filesystem::path const& path, int width, int height,

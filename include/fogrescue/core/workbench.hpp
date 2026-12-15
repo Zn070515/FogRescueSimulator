@@ -85,6 +85,9 @@ struct WorkbenchTelemetry
     std::optional<DurationNs> last_target_service_time_ns;
     std::optional<TimeNs> last_target_completion_time_ns;
     bool last_target_deadline_missed = false;
+    std::uint64_t sensor_triggered_algorithm_steps = 0;
+    std::uint64_t control_handoffs = 0;
+    std::uint64_t epoch_discarded_results = 0;
 };
 
 /// Headless W4 workbench controller: run/pause/single-step, parameter-change

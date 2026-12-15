@@ -111,6 +111,97 @@ typedef struct fogre_algorithm_ops
  */
 typedef fogre_status_t (*fogre_algorithm_get_ops_v1_fn)(fogre_algorithm_ops_t* out_ops);
 
+/*
+ * FogRescue Simulator algorithm C ABI (version 2, multi-sensor extension).
+ *
+ * v2 keeps the v1 entry point available for compatibility and adds a
+ * sensor-aware entry point. Plugins may export only v1 or only v2; the loader
+ * prefers v2 when present. Sensor observations are still compliant measurements
+ * (never ground-truth labels or map topology) and may be delivered without a
+ * camera frame when sensor-triggered scheduling is enabled.
+ */
+
+#define FOGRE_ALGORITHM_ABI_VERSION_V2 2u
+#define FOGRE_ALGORITHM_ENTRY_NAME_V2 "fogre_algorithm_get_ops_v2"
+
+typedef enum fogre_range_sensor_kind {
+    FOGRE_RANGE_SENSOR_RADAR = 1,
+    FOGRE_RANGE_SENSOR_TOF = 2
+} fogre_range_sensor_kind_t;
+
+typedef struct fogre_imu_sample
+{
+    int32_t valid; /* 0 or 1 */
+    int64_t sample_time_ns;
+    int64_t delivery_time_ns;
+    double accel_forward_mps2;
+    double accel_left_mps2;
+    double accel_up_mps2;
+    double gyro_yaw_radps;
+} fogre_imu_sample_t;
+
+typedef struct fogre_encoder_sample
+{
+    int32_t valid; /* 0 or 1 */
+    int64_t sample_time_ns;
+    int64_t delivery_time_ns;
+    double left_distance_m;
+    double right_distance_m;
+    double left_speed_mps;
+    double right_speed_mps;
+    int64_t left_ticks;
+    int64_t right_ticks;
+} fogre_encoder_sample_t;
+
+typedef struct fogre_range_detection
+{
+    double range_m;
+    double bearing_rad;
+} fogre_range_detection_t;
+
+typedef struct fogre_range_sensor_sample
+{
+    int32_t kind;  /* fogre_range_sensor_kind_t */
+    int32_t valid; /* 0 or 1 */
+    int64_t sample_time_ns;
+    int64_t delivery_time_ns;
+    const char* sensor_id;                     /* null-terminated UTF-8, valid for this callback */
+    const fogre_range_detection_t* detections; /* valid for this callback */
+    size_t detection_count;
+} fogre_range_sensor_sample_t;
+
+typedef struct fogre_observation_view_v2
+{
+    uint64_t session_generation;
+    int32_t has_frame; /* 0 or 1; frame fields zeroed when 0 */
+    fogre_frame_view_t frame;
+    int32_t has_imu;
+    fogre_imu_sample_t imu;
+    int32_t has_encoder;
+    fogre_encoder_sample_t encoder;
+    size_t range_sensor_count;
+    const fogre_range_sensor_sample_t* range_sensors; /* may be NULL when count is 0 */
+} fogre_observation_view_v2_t;
+
+typedef struct fogre_algorithm_ops_v2
+{
+    size_t struct_size;   /* must equal sizeof(fogre_algorithm_ops_v2_t) */
+    uint32_t abi_version; /* must equal FOGRE_ALGORITHM_ABI_VERSION_V2 */
+    void* user_data;
+    fogre_status_t (*on_init)(void* user_data);
+    fogre_status_t (*on_step)(void* user_data, const fogre_observation_view_v2_t* observation,
+                              int64_t sim_time_ns, fogre_command_t* out_command,
+                              fogre_debug_sink_t* debug_sink);
+    void (*on_reset)(void* user_data);
+    void (*on_shutdown)(void* user_data);
+} fogre_algorithm_ops_v2_t;
+
+/* Optional v2 shared-library entry symbol:
+ *   FOGRE_ALGORITHM_API fogre_status_t fogre_algorithm_get_ops_v2(
+ *       fogre_algorithm_ops_v2_t* out_ops);
+ */
+typedef fogre_status_t (*fogre_algorithm_get_ops_v2_fn)(fogre_algorithm_ops_v2_t* out_ops);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
