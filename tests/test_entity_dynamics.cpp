@@ -451,6 +451,9 @@ int main()
         bad.behaviors[0].speed_mps = 0.0;
         FOGRE_CHECK(rejects(bad));
         bad = base;
+        bad.behaviors[0].path_mode = static_cast<EntityPathMode>(99);
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
         bad.behaviors[0].waypoints[1] = bad.behaviors[0].waypoints[0];
         FOGRE_CHECK(rejects(bad));
         bad = base;

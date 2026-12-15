@@ -535,6 +535,19 @@ int main()
             (void)load_resimulation_plan(bad);
         }));
 
+        // Wrong-typed entity_dynamics arrays are rejected rather than silently
+        // reconstructed as empty behavior/path lists.
+        const auto bad_dynamics_dir = temp_dir / "bad_dynamics";
+        std::filesystem::create_directories(bad_dynamics_dir);
+        Json bad_dynamics_log = base_log;
+        bad_dynamics_log["metadata"]["run_config"]["entity_dynamics"]["behaviors"] = "bad";
+        write_text(bad_dynamics_dir / "experiment.json", bad_dynamics_log.dump());
+        FOGRE_CHECK(throws_resimulation_error([&] {
+            ResimulationOptions bad;
+            bad.experiment_path = bad_dynamics_dir / "experiment.json";
+            (void)load_resimulation_plan(bad);
+        }));
+
         // Unknown generation is rejected.
         FOGRE_CHECK(throws_resimulation_error([&] {
             ResimulationOptions bad;

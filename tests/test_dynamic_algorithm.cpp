@@ -313,6 +313,30 @@ int main()
         FOGRE_CHECK(runtime.effective_commands().empty());
     }
 
+    // Hot reload updates the lock-free task-kind capability snapshot: v2 only
+    // observation, v3 advertises its mask, reverting to v2 restores observation-only.
+    {
+        DynamicAlgorithm algorithm(kPluginV2Path);
+        FOGRE_CHECK(algorithm.on_init() == AlgorithmStatus::kOk);
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(algorithm.reload(kPluginV3Path));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(algorithm.reload(kPluginV2Path));
+        FOGRE_CHECK(algorithm.accepts_task_kind(AlgorithmTaskKind::kObservation));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kControl));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kEmergency));
+        FOGRE_CHECK(!algorithm.reload(kPluginBadAbiPath));
+        FOGRE_CHECK(!algorithm.accepts_task_kind(AlgorithmTaskKind::kDecision));
+        algorithm.on_shutdown();
+    }
+
     // Concurrent on_step calls from an async worker and hot reload must not
     // race library unloading or use freed plugin state.
     {

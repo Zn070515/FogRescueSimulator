@@ -111,6 +111,7 @@
 - [`reports/2026-12-15-experimental-kinematic-test-vehicle.md`](reports/2026-12-15-experimental-kinematic-test-vehicle.md) — 实验性运动学测试车辆与重仿真重建验证报告
 - [`reports/2026-12-15-c-abi-v3-multirate-tasks.md`](reports/2026-12-15-c-abi-v3-multirate-tasks.md) — C ABI v3 多速率任务类型与示例插件验证报告
 - [`reports/2026-12-15-entity-behaviors.md`](reports/2026-12-15-entity-behaviors.md) — 实验性动态实体行为（停留/让行）验证报告
+- [`reports/2026-12-15-review-entity-abi-resimulation.md`](reports/2026-12-15-review-entity-abi-resimulation.md) — 实体行为 / C ABI v3 / 重仿真 / 生命周期审阅补充报告
 
 ## 其他文档
 

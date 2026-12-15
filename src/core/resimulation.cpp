@@ -354,6 +354,11 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         return std::nullopt;
     }
     EntityDynamicsConfig config;
+    for (char const* key : {"motions", "paths", "behaviors"}) {
+        if (dynamics.contains(key) && !dynamics.at(key).is_array()) {
+            fail(context + ": entity_dynamics." + key + " must be an array");
+        }
+    }
     for (const Json& item : array_or(dynamics, "motions")) {
         if (!item.is_object()) {
             fail(context + ": entity_dynamics.motions entries must be objects");
@@ -397,9 +402,14 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         } else {
             fail(context + ": unsupported entity behavior '" + behavior_kind + "'");
         }
-        behavior.path_mode = string_or(item, "path_mode", "loop") == "pingpong"
-                                 ? EntityPathMode::kPingPong
-                                 : EntityPathMode::kLoop;
+        const std::string behavior_path_mode = string_or(item, "path_mode", "loop");
+        if (behavior_path_mode == "pingpong") {
+            behavior.path_mode = EntityPathMode::kPingPong;
+        } else if (behavior_path_mode == "loop") {
+            behavior.path_mode = EntityPathMode::kLoop;
+        } else {
+            fail(context + ": unsupported entity behavior path_mode '" + behavior_path_mode + "'");
+        }
         behavior.speed_mps = number_or(item, "speed_mps", 0.0);
         behavior.start_delay_s = number_or(item, "start_delay_s", 0.0);
         behavior.yield_distance_m = number_or(item, "yield_distance_m", 0.0);

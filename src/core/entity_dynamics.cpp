@@ -107,6 +107,9 @@ auto validate_behavior_spec(EntityBehaviorSpec const& spec) -> double
         throw std::invalid_argument(
             "entity behavior delays/yield distance must be finite and non-negative");
     }
+    if (spec.path_mode != EntityPathMode::kLoop && spec.path_mode != EntityPathMode::kPingPong) {
+        throw std::invalid_argument("unknown entity behavior path_mode");
+    }
     if (spec.behavior == EntityBehaviorMode::kYieldToVehicle) {
         if (!(spec.yield_distance_m > 0.0)) {
             throw std::invalid_argument("yield_to_vehicle behavior requires yield_distance_m > 0");

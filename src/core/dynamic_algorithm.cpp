@@ -1,5 +1,6 @@
 #include "fogrescue/core/dynamic_algorithm.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -101,6 +102,29 @@ auto symbol_as(void const* symbol) noexcept -> FunctionPointer
     static_assert(sizeof(function) == sizeof(symbol));
     std::memcpy(&function, &symbol, sizeof(function));
     return function;
+}
+
+auto task_kind_bit(AlgorithmTaskKind kind) noexcept -> std::uint32_t
+{
+    switch (kind) {
+        case AlgorithmTaskKind::kObservation:
+            return FOGRE_TASK_KIND_BIT_OBSERVATION;
+        case AlgorithmTaskKind::kDecision:
+            return FOGRE_TASK_KIND_BIT_DECISION;
+        case AlgorithmTaskKind::kControl:
+            return FOGRE_TASK_KIND_BIT_CONTROL;
+        case AlgorithmTaskKind::kEmergency:
+            return FOGRE_TASK_KIND_BIT_EMERGENCY;
+    }
+    return 0U;
+}
+
+auto adapter_task_mask(CAlgorithmAdapter const& adapter) noexcept -> std::uint32_t
+{
+    if (adapter.is_v3()) {
+        return adapter.ops_v3().accepted_task_kinds;
+    }
+    return FOGRE_TASK_KIND_BIT_OBSERVATION;
 }
 
 struct LoadedPlugin
@@ -213,6 +237,9 @@ struct DynamicAlgorithm::Impl
     bool initialized = false;
     bool shutdown_called = false;
     mutable std::mutex mutex;
+    // Capability snapshot readable without waiting for an in-flight plugin
+    // on_step (async worker holds mutex while plugin code runs).
+    std::atomic<std::uint32_t> task_kind_mask{FOGRE_TASK_KIND_BIT_OBSERVATION};
 
     void shutdown_current() noexcept
     {
@@ -237,6 +264,7 @@ DynamicAlgorithm::DynamicAlgorithm(std::filesystem::path library_path)
     impl_->path = std::move(library_path);
     impl_->library = std::move(loaded.library);
     impl_->adapter = std::move(loaded.adapter);
+    impl_->task_kind_mask.store(adapter_task_mask(*impl_->adapter), std::memory_order_release);
 }
 
 DynamicAlgorithm::~DynamicAlgorithm() = default;
@@ -285,11 +313,12 @@ auto DynamicAlgorithm::on_shutdown() -> void
 
 auto DynamicAlgorithm::accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool
 {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->adapter == nullptr) {
+    const std::uint32_t bit = task_kind_bit(kind);
+    if (bit == 0U) {
         return false;
     }
-    return impl_->adapter->accepts_task_kind(kind);
+    const std::uint32_t mask = impl_->task_kind_mask.load(std::memory_order_acquire);
+    return (mask & bit) != 0U;
 }
 
 auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool
@@ -313,6 +342,7 @@ auto DynamicAlgorithm::reload(std::filesystem::path const& library_path) -> bool
         impl_->adapter = std::move(candidate.adapter);
         impl_->path = library_path;
         impl_->shutdown_called = false;
+        impl_->task_kind_mask.store(adapter_task_mask(*impl_->adapter), std::memory_order_release);
         return true;
     } catch (...) {
         return false;
