@@ -58,6 +58,7 @@
 - [`adr/037-experimental-kinematic-test-vehicle.md`](adr/037-experimental-kinematic-test-vehicle.md) — 实验性阿克曼/自行车运动学测试车辆（显式未标定参数、CLI/Manifest/重仿真集成）
 - [`adr/038-c-abi-v3-multirate-task-kinds.md`](adr/038-c-abi-v3-multirate-task-kinds.md) — C ABI v3 多速率任务类型契约（任务感知视图/ops、位掩码能力、兼容加载、多速率插件与示例）
 - [`adr/039-experimental-entity-behaviors.md`](adr/039-experimental-entity-behaviors.md) — 实验性动态实体行为（dwell_patrol/yield_to_vehicle、逐步行为引擎、Manifest/重仿真集成）
+- [`adr/040-offline-resimulation-rerender.md`](adr/040-offline-resimulation-rerender.md) — 基于确定性重仿真的离线任意视角重渲染（观察者快照回调、`fogrescue_rerender`）
 
 ## 验证报告
 
@@ -112,6 +113,7 @@
 - [`reports/2026-12-15-c-abi-v3-multirate-tasks.md`](reports/2026-12-15-c-abi-v3-multirate-tasks.md) — C ABI v3 多速率任务类型与示例插件验证报告
 - [`reports/2026-12-15-entity-behaviors.md`](reports/2026-12-15-entity-behaviors.md) — 实验性动态实体行为（停留/让行）验证报告
 - [`reports/2026-12-15-review-entity-abi-resimulation.md`](reports/2026-12-15-review-entity-abi-resimulation.md) — 实体行为 / C ABI v3 / 重仿真 / 生命周期审阅补充报告
+- [`reports/2026-12-15-offline-rerender.md`](reports/2026-12-15-offline-rerender.md) — 离线确定性重仿真观察者与任意视角重渲染验证报告
 
 ## 其他文档
 

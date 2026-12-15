@@ -1200,7 +1200,8 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 }
 
 auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
-                      std::string const& algorithm_id) -> ResimulationResult
+                      std::string const& algorithm_id, ResimulationStepObserver const& observer)
+    -> ResimulationResult
 {
     ResimulationResult result;
     result.original_generation = plan.original_generation;
@@ -1246,6 +1247,9 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
         }
         controller.resume();
         result.generated_generation = controller.runtime().generation();
+        if (observer) {
+            observer(controller.runtime().now_ns(), controller.runtime().current_snapshot());
+        }
 
         const DurationNs step_ns = plan.workbench_config.runtime.session.physics_step_ns;
         std::uint64_t steps_taken = 0;
@@ -1273,6 +1277,10 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                     return false;
                 }
                 ++steps_taken;
+                if (observer) {
+                    observer(controller.runtime().now_ns(),
+                             controller.runtime().current_snapshot());
+                }
             }
             return true;
         };

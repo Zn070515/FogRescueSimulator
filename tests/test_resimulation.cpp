@@ -67,6 +67,7 @@ using fogrescue::core::TimeNs;
 using fogrescue::core::Vec3;
 using fogrescue::core::WorkbenchConfig;
 using fogrescue::core::WorkbenchController;
+using fogrescue::core::WorldSnapshot;
 
 namespace {
 
@@ -402,7 +403,25 @@ int main()
     // Same algorithm re-execution must reproduce deterministic normalized events.
     {
         DemoVisionAlgorithm algorithm(demo_config);
-        const ResimulationResult result = run_resimulation(plan, algorithm, "DemoVisionAlgorithm");
+        std::vector<TimeNs> observed_times;
+        std::vector<WorldSnapshot> observed_snapshots;
+        const ResimulationResult result =
+            run_resimulation(plan, algorithm, "DemoVisionAlgorithm",
+                             [&](TimeNs time_ns, WorldSnapshot const& snapshot) {
+                                 observed_times.push_back(time_ns);
+                                 observed_snapshots.push_back(snapshot);
+                             });
+        FOGRE_CHECK(observed_times.size() > 10U);
+        FOGRE_CHECK(observed_times.front() == 0);
+        FOGRE_CHECK(observed_times.back() == 1'000'000'000);
+        for (std::size_t i = 1; i < observed_times.size(); ++i) {
+            FOGRE_CHECK(observed_times[i] >= observed_times[i - 1U]);
+        }
+        FOGRE_CHECK(!observed_snapshots.empty() && observed_snapshots.back() != nullptr);
+        if (!observed_snapshots.empty() && observed_snapshots.back() != nullptr) {
+            FOGRE_CHECK(observed_snapshots.back()->scene != nullptr);
+            FOGRE_CHECK(observed_snapshots.back()->simulation_time_ns == observed_times.back());
+        }
         FOGRE_CHECK(result.ok);
         if (!result.ok) {
             FOGRE_CHECK(result.error.empty());

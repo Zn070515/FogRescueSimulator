@@ -35,8 +35,9 @@
 - **离线确定性重仿真与算法替换分支**：新增 `core/resimulation` 与 `fogrescue_resim` CLI（默认构建并安装到 Developer Preview `bin/`）：从 Manifest 重建场景/运行时/传感器/定位/碰撞/任务/多速率/目标时序/`TestVehicleStub` 或 `ExperimentalKinematicVehicleModel` 参数与初始位姿等配置，按原始提交时间注入录制帧（FGFS 侧车或旧内联 Base64，不合成像素），在全新确定性同步运行时上重执行并归一化对比事件（剔除挂钟耗时/代际/像素存储字段），支持同算法复现验证（`--require-match`）以及替换为 Demo/C ABI 插件/ONNX/TFLite 模型的分支实验；日志不完整/异步/中途参数变更或算法切换/已交付帧缺像素/非尾随缺帧均显式拒绝，末尾未观测 pending 帧后缀跳过并告警；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 与 `docs/adr/036-offline-resimulation-and-branch-execution.md`；
 - **实验性阿克曼/自行车运动学测试车辆（显式未标定参数）**：新增 `ExperimentalKinematicVehicleModel`（精确圆弧积分、前轮角/舵机显式映射/偏航率三种 `SteeringKind` 语义、速度与前轮角限幅、采样保持、NaN 安全、reset；`model_id=ExperimentalKinematicVehicleModel` 且 `UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL`），无任何实车假设默认值，必须显式提供 `--wheelbase-m --max-front-wheel-rad --max-speed-mps [--servo-to-wheel-rad]` 并 opt-in `--vehicle-model=kinematic_test`；默认仍为 `TestVehicleStub`；参数写入 Manifest `vehicle.parameters` 并可由 `fogrescue_resim` 重建；该模型仅用于转向/轨迹/任务交互测试，不代表实车动力学预测或 A12 标定；详见 ADR-037；
 - **实验性动态实体行为（停留巡逻/遇车让行）**：`EntityBehaviorSpec` 新增 `dwell_patrol`（支持起始延迟、逐路点停留与 loop/pingpong 路径）与 `yield_to_vehicle`（车辆进入配置半径时暂停，离开并延迟后恢复）；严格 JSON 加载器与示例 `config/behaviors/exp_intersection_pedestrians.json`；`EntityDynamicsEngine::update_step(time, dt, authoritative_vehicle_pose)` 在固定物理步确定性推进（旧纯函数 `update(time)` 保持原 motion/path 语义），Runtime 将行为实体状态原子提交快照供碰撞/任务判定；Manifest 记录并由 `fogrescue_resim` 重建；CLI `--entity-behaviors=<json>`；详见 ADR-039；
+- **离线任意视角重渲染**：`run_resimulation()` 新增 `ResimulationStepObserver(time, WorldSnapshot const&)` 回调（初始状态与每物理步后），新增 `fogrescue_rerender` 工具（`FOGRE_BUILD_RENDERER=ON` 时构建/安装）：从 Manifest 重建 renderer 视图/显示/双视角/车辆相机/雾参数，按请求 `--time-ms` 选取不晚于请求的最近重仿真快照（零阶保持），对 developer/referee/competition/vehicle 任意视图输出 PNG 与 `rerender_report.json`（标注 `pose_source=virtual_ground_truth`、`optics_calibrated=false`、`vehicle_calibrated=false`）；缺 QR 资源/不可重仿真日志显式报错；新增 `tools/poc/verify_rerender.py`；详见 ADR-040；
 
-**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步（当前仅两类脚本化实验行为，无意图规划/社交避让/实体-实体物理碰撞）；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、视频编码压缩、任意时刻世界状态快照重建/重渲染与分支状态保存（当前重仿真基于录制输入帧与确定性同步运行时，不重新渲染，异步/中途变更不支持）；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆动力学/轮胎/转向机构参数与闭环标定（A11/A12 保持 BLOCKED/未标定；运动学测试模型未使用实车测量参数，不可作为实车预测）；正式官方任务规则/评分/HIL 适配。
+**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步（当前仅两类脚本化实验行为，无意图规划/社交避让/实体-实体物理碰撞）；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、视频编码压缩、非确定性/异步实验的任意时刻状态重建与分支状态保存（离线重渲染当前仅基于确定性重仿真 + Virtual GT 位姿，不重放定位噪声/拍屏曝光/滚动快门，异步/中途变更不支持）；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆动力学/轮胎/转向机构参数与闭环标定（A11/A12 保持 BLOCKED/未标定；运动学测试模型未使用实车测量参数，不可作为实车预测）；正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -106,6 +107,11 @@ uv run --extra poc python tools/poc/verify_replay_workspace.py build/frame_store
 # 离线确定性重仿真：同算法复现验证 / 替换 C ABI 插件分支
 build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/frame_store_out/experiment.json --algorithm=demo --out=build/resim_out.json --report=build/resim_report.json --require-match
 build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/frame_store_out/experiment.json --algorithm=plugin --plugin=build/render-poc/examples/fogrescue_example_cv_road_centering.dll --out=build/resim_branch.json --report=build/resim_branch_report.json
+
+# 离线任意视角重渲染（需构建渲染器；QR 资源按场景提供）
+cmake --build build/render-poc --target fogrescue_rerender
+build/render-poc/src/renderer/fogrescue_rerender.exe build/frame_store_out/experiment.json --out-dir=build/rerender_out --time-ms=100,250 --view=referee,vehicle,competition --algorithm=demo "ES1-142-B-P4=build/render_poc/qr.png"
+uv run --extra poc python tools/poc/verify_rerender.py build/rerender_out --expect-view referee --expect-view vehicle --expect-view competition --expect-min-renders 6
 
 # 实验性运动学测试车辆（未标定；参数必须显式提供）
 build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/kinematic_run "ES1-142-B-P4=build/render_poc/qr.png" --vehicle-model=kinematic_test --wheelbase-m=0.4 --max-front-wheel-rad=0.5 --max-speed-mps=1.2 --frame-store=on --frame-store-stride=1 --auto-steps=120 --hidden --screenshot=build/kinematic_run/workbench.png

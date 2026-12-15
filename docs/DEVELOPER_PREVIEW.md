@@ -147,6 +147,15 @@ build/windows-msvc-debug/poc/resim/fogrescue_resim.exe build/resim_run/rec/exper
 - 输入帧：仅重放原 `accepted` frame_submit；像素从 FGFS 侧车引用（校验 record_index/元数据/CRC）或旧内联 Base64 读取，不合成像素；末尾无观测的 pending 帧后缀会被跳过并告警，且其 frame_submit 不参与基线对比。
 - 对比：按 `(sim_time_ns, sequence)` 归一化比较 frame_submit/observation/debug_output/algorithm_timing/effective_command/mission_event/collision/error，剔除 generation、像素存储字段、frame_submit.delivery_time_ns、wall_duration_ns、target_deadline_missed；报告含 matched/mismatched 与前 10 条差异。
 - 显式不支持：异步 worker 模式、日志丢事件、中途 parameter_change、运行中算法切换、非 accepted 帧提交、已交付帧缺像素（如 stride>1 或预算淘汰导致）、非尾随缺帧、非 `TestVehicleStub`/`ExperimentalKinematicVehicleModel` 车辆；重仿真不重新渲染拍屏/光学链路，也不保存任意时刻世界状态快照。
+- 任意视角离线重渲染（需 `FOGRE_BUILD_RENDERER=ON` 构建 `fogrescue_rerender`）：
+
+```powershell
+cmake --build build/render-poc --target fogrescue_rerender
+build/render-poc/src/renderer/fogrescue_rerender.exe build/resim_run/rec/experiment.json --out-dir=build/rerender_run --time-ms=100,250 --view=referee,vehicle,competition --algorithm=demo "ES1-142-B-P4=build/render_poc/qr.png"
+uv run --extra poc python tools/poc/verify_rerender.py build/rerender_run --expect-view referee --expect-view vehicle --expect-view competition --expect-min-renders 6
+```
+
+该工具重放同一可重仿真实验并按请求时间选择最近快照（不晚于请求时间），从 Manifest 重建视图/显示/双视角/车辆相机/雾参数后直接渲染 PNG 与 `rerender_report.json`；使用 Virtual Ground Truth 位姿，不重放定位噪声和拍屏光学链路，所有光学/车辆参数仍未标定。
 
 ## 8. 实验性运动学测试车辆（未标定，参数必须显式）
 
@@ -192,5 +201,7 @@ uv run python tools/lint_cpp.py
 - 动态行人支持脚本路径与两类实验行为（dwell_patrol / yield_to_vehicle），但不含完整行为机、意图规划/社交避让、信号灯规则或实体-实体物理碰撞；yield 距离为参考点平面距离。
 - C ABI v1/v2/v3 仍为实验性草案；无场外定位传输、长度化字符串、沙箱隔离或插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务对重写 `accepts_task_kind()` 的进程内 C++ 算法与声明任务位的 ABI v3 插件开放，v1/v2 插件保持 observation-only。
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案。
-- 重仿真仅支持确定性同步运行与录制帧输入（非重新渲染）；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；不支持任意时刻世界状态快照重建、重渲染或分支状态保存；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
+- 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
+- 离线重渲染工具 `fogrescue_rerender`（`FOGRE_BUILD_RENDERER=ON` 时构建）可基于确定性重仿真 + 录制输入帧，按请求时间（零阶保持最近快照）以 developer/referee/competition/vehicle 任意视角输出 PNG；它使用 Virtual Ground Truth 位姿与权威实体状态，不重放定位噪声/丢包、拍屏曝光/滚动快门/畸变或录制时显示刷新时序，`competition` 输出是直接渲染的虚拟显示画面而非拍屏观测帧；需要外部 QR 纹理，不包含在默认 core-only 包中；详见 ADR-040 与 `verify_rerender.py`。
+- 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或视频编码压缩。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

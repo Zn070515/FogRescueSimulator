@@ -40,3 +40,4 @@
 | [037](037-experimental-kinematic-test-vehicle.md) | 实验性阿克曼/自行车运动学测试车辆模型 | Accepted | 2026-12-15 | 显式未标定参数、前轮/舵机映射/偏航率语义、精确圆弧积分、Manifest 参数、CLI/GUI/重仿真集成与未标定标记 |
 | [038](038-c-abi-v3-multirate-task-kinds.md) | C ABI v3 多速率任务类型契约 | Accepted | 2026-12-15 | v3 任务感知入口/视图/ops、accepted_task_kinds 掩码、v3→v2→v1 兼容加载、多速率插件调度与 v3 示例 |
 | [039](039-experimental-entity-behaviors.md) | 实验性动态实体行为（停留与让行） | Accepted | 2026-12-15 | EntityBehaviorSpec（dwell_patrol/yield_to_vehicle）、严格 JSON 加载、逐步行为引擎、Runtime/Manifest/重仿真/CLI 集成 |
+| [040](040-offline-resimulation-rerender.md) | 基于确定性重仿真的离线任意视角重渲染 | Accepted | 2026-12-15 | ResimulationStepObserver、fogrescue_rerender 工具、Manifest renderer 重建、按时间零阶保持快照渲染多视角 PNG 与验证脚本 |

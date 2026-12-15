@@ -44,3 +44,17 @@ if(MSVC)
 else()
     target_compile_options(fogrescue_render_stage_demo PRIVATE -Wall -Wextra -Wpedantic ${FOGRE_GCC_EXTRA_WARNINGS})
 endif()
+
+# Offline deterministic re-simulation + arbitrary-view PNG re-render tool.
+add_executable(fogrescue_rerender
+    ${PROJECT_SOURCE_DIR}/poc/resim_rerender/main.cpp
+)
+target_link_libraries(fogrescue_rerender PRIVATE FogRescue::Render FogRescue::Core FogRescue::Algorithms)
+target_include_directories(fogrescue_rerender PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+if(MSVC)
+    target_compile_options(fogrescue_rerender PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogrescue_rerender PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+install(TARGETS fogrescue_rerender RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

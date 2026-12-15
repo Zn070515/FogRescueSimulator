@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -120,6 +121,12 @@ struct ResimulationResult
 /// unreconstructable inputs.
 auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationPlan;
 
+/// Optional observer invoked at the initial simulation state and after every
+/// physics step during re-simulation with (simulation_time_ns, immutable snapshot).
+/// Snapshots are shared immutable WorldState objects; callers must not mutate
+/// world state through them.
+using ResimulationStepObserver = std::function<void(TimeNs, WorldSnapshot const&)>;
+
 /// Re-executes the plan with the supplied algorithm (the caller decides which
 /// algorithm/config is used, enabling "same algorithm" reproduction or
 /// "replace algorithm on the same experiment" counterfactual branches) and
@@ -127,6 +134,7 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 /// Only deterministic synchronous runtime behavior is compared; wall-clock
 /// timing fields and realtime deadline misses are excluded.
 auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
-                      std::string const& algorithm_id = {}) -> ResimulationResult;
+                      std::string const& algorithm_id = {},
+                      ResimulationStepObserver const& observer = {}) -> ResimulationResult;
 
 }  // namespace fogrescue::core
