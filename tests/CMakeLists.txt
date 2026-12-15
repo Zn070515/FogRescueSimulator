@@ -75,6 +75,11 @@ target_include_directories(test_video_export PRIVATE ${PROJECT_SOURCE_DIR}/poc/v
 target_compile_definitions(test_video_export PRIVATE
     FOGRE_FAKE_FFMPEG_PATH="$<TARGET_FILE:fogrescue_fake_ffmpeg>")
 add_dependencies(test_video_export fogrescue_fake_ffmpeg)
+if(CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+    # Under QEMU user-mode emulation an emulated binary cannot exec/spawn the
+    # target-arch helper binaries directly; skip only the subprocess assertions.
+    target_compile_definitions(test_video_export PRIVATE FOGRE_SKIP_SUBPROCESS_TESTS=1)
+endif()
 
 fogrescue_add_test(test_video_export_cli test_video_export_cli.cpp core.video_export_cli)
 target_include_directories(test_video_export_cli PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
@@ -83,7 +88,10 @@ target_compile_definitions(test_video_export_cli PRIVATE
     FOGRE_FAKE_FFMPEG_PATH="$<TARGET_FILE:fogrescue_fake_ffmpeg>")
 add_dependencies(test_video_export_cli fogrescue_video_export fogrescue_fake_ffmpeg)
 set_tests_properties(core.video_export_cli PROPERTIES TIMEOUT 120
-    LABELS "core;integration;video")
+    LABELS "core;integration;video" SKIP_RETURN_CODE 77)
+if(CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+    target_compile_definitions(test_video_export_cli PRIVATE FOGRE_SKIP_SUBPROCESS_TESTS=1)
+endif()
 fogrescue_add_test(test_frame_store test_frame_store.cpp core.frame_store)
 target_compile_definitions(test_frame_store PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_workbench_frame_store test_workbench_frame_store.cpp

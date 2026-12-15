@@ -3,6 +3,7 @@
 // output size (FRS-50) and FFmpeg failure/output lifecycle safety (FRS-52).
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include <sys/wait.h>
 #endif
 
+#ifndef FOGRE_SKIP_SUBPROCESS_TESTS
 namespace {
 
 using Json = nlohmann::json;
@@ -186,9 +188,14 @@ auto make_fixture(std::filesystem::path const& dir) -> Fixture
 }
 
 }  // namespace
+#endif
 
 int main()
 {
+#ifdef FOGRE_SKIP_SUBPROCESS_TESTS
+    std::printf("SKIP test_video_export_cli (cross emulator cannot spawn target subprocesses)\n");
+    return 77;
+#else
     const std::filesystem::path exporter = FOGRE_VIDEO_EXPORT_PATH;
     const std::filesystem::path fake_ffmpeg = FOGRE_FAKE_FFMPEG_PATH;
     const std::filesystem::path temp_dir =
@@ -294,4 +301,5 @@ int main()
     std::error_code ignored;
     std::filesystem::remove_all(temp_dir, ignored);
     return fogrescue::test::summary("test_video_export_cli");
+#endif
 }

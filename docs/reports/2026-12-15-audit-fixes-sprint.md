@@ -28,11 +28,14 @@
 | Windows MSVC Debug 全量构建 + CTest | PASS | `cmake --build --preset windows-msvc-debug` + `ctest --preset windows-msvc-debug`：49/49 passed |
 | Windows MSVC Release 全量构建 + CTest | PASS | `cmake --build --preset windows-msvc-release` + `ctest --preset windows-msvc-release`：49/49 passed |
 | 图形工作台 GUI 目标编译 | PASS | `cmake --build build/render-poc --target fogrescue_workbench_gui` 成功 |
+| WSL Ubuntu-24.04 ASan+UBSan | PASS | `tools/build-wsl.ps1 -Preset linux-gcc-sanitize`：49/49 passed（含 Linux POSIX H264Pipe 与视频导出 CLI 进程测试） |
+| WSL Ubuntu-24.04 ThreadSanitizer | PASS | `tools/build-wsl.ps1 -Preset linux-gcc-tsan`：49/49 passed，无 TSan 报告 |
+| WSL Ubuntu-24.04 clang-tidy | PASS | `tools/run_clang_tidy.py --build-dir build/linux-gcc-debug --paths src/core --paths src/algorithms`：42/42 clean |
+| WSL Ubuntu-24.04 LoongArch64 交叉 + QEMU | PASS | `tools/build-wsl.ps1 -Preset linux-loongarch64-cross`：44 passed，5 skipped（4 个模型运行库 + `core.video_export_cli` 交叉模拟器无法直接 exec 子进程故跳过），0 failed |
 | C++ 安全 lint / clang-format | PASS | `uv run python tools/lint_cpp.py`：177 文件 PASS，3 项 reviewed c-alloc |
 | Review 架构规则门禁 | PASS | `uv run --no-sync python tools/review/check_review_rules.py`：14 规则 PASS（1 reviewed exception） |
 | 文档链接与基线校验 | PASS | `uv run python tools/check_docs.py` PASS；`uv run python tools/verify_baseline.py` 15/15 PASS |
 | Python 外部 PNG zlib 校验 | PASS | 手动脚本创建 64×48 FGFS 侧车并导出：`poster.png` 2530B，`zlib.decompress` 解码与原始 RGB 逐字节一致，HTML 嵌入 base64 与 poster 相同 |
-| WSL ASan+UBSan / LoongArch64 QEMU | NOT RUN | 本轮 Windows 会话未运行跨平台/消毒器预设；POSIX `H264Pipe`/`file_replace` 路径仅代码审查 |
 | A11 实车闭环 / A12 真实性标定 | BLOCKED | 未标定状态保持不变，不假定车辆/舵机/官方规则参数 |
 
 ## 3. 复现命令（仓库根目录）
@@ -55,5 +58,5 @@ uv run python tools/verify_baseline.py
 - 异步帧存储仍写单一 FGFS v3 侧车文件；淘汰在后台 writer 内压缩重写存活记录，而非多段文件删除整段。
 - 固定输入重仿真对旧日志（无 `sensor_inputs`/`localization_input`）在配置了传感器时提供空传感器输入，保持“全固定、不掺新轨迹”语义；闭环重仿真的视觉生成需调用方提供 `ClosedLoopFrameProvider`，core-only `fogrescue_resim` 明确拒绝 `--mode=closed-loop`。
 - `--target-*-service-ms` 与 `late_result_policy` 仍是未标定工程配置；`kDrop` 会丢弃迟到结果（仍记录 TimingRecord）。
-- POSIX `H264Pipe`、`replace_file_safely` 路径未在本轮 Windows 环境实际执行；跨平台 CI 需要后续在 WSL/LoongArch 预设运行全量测试确认。
+- POSIX `H264Pipe`、`replace_file_safely` 路径已在 WSL Linux ASan+UBSan/TSan 中实际执行通过；LoongArch64/QEMU 下因用户态模拟器无法直接 exec 目标架构子进程，`core.video_export_cli` 与 `core.video_export` 的子进程段按设计跳过/仅跑编解码单元测试。
 - 未改动 `MANIFEST.json` 基线文档文件；新增 ADR/报告仅追加。

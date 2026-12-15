@@ -251,6 +251,7 @@ bool throws_png_error(Fn&& fn)
     }
 }
 
+#ifndef FOGRE_SKIP_SUBPROCESS_TESTS
 void set_fake_ffmpeg_mode(char const* mode)
 {
 #ifdef _WIN32
@@ -259,6 +260,7 @@ void set_fake_ffmpeg_mode(char const* mode)
     (void)setenv("FOGRE_FAKE_FFMPEG_MODE", mode, 1);
 #endif
 }
+#endif
 
 }  // namespace
 
@@ -356,6 +358,7 @@ int main()
         const std::vector<std::uint8_t> binary{0x00U, 0xFFU, 0x80U, 0x7FU, 0x01U};
         FOGRE_CHECK(base64_encode(binary) == "AP+AfwE=");
     }
+#ifndef FOGRE_SKIP_SUBPROCESS_TESTS
     // H264Pipe failure paths: broken pipe, hung child timeout, successful exit (FRS-52).
     {
         const std::filesystem::path fake_ffmpeg = FOGRE_FAKE_FFMPEG_PATH;
@@ -403,5 +406,6 @@ int main()
         set_fake_ffmpeg_mode("ok");
         std::filesystem::remove_all(temp_dir, ignored);
     }
+#endif
     return fogrescue::test::summary("test_video_export");
 }

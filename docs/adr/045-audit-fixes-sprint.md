@@ -70,5 +70,5 @@
 - 异步帧存储仍使用单一 FGFS 侧车文件，淘汰时在后台线程对存活记录做压缩重写（不再阻塞仿真，但仍有后台重写 IO）；未实现多段文件直接删除整段。
 - `--target-*` 服务时间仍为未标定工程假设，不代表 LoongArch 实测性能；`late_result_policy=drop` 仅丢弃迟到结果并保留 TimingRecord/deadline_missed。
 - 闭环重仿真核心 API 已与固定输入分支分离并有测试覆盖，但 core-only `fogrescue_resim` 不内置渲染观察器，需渲染工具/调用方提供 `ClosedLoopFrameProvider`。
-- H264Pipe POSIX `fork/exec` 路径未在本次 Windows 会话运行，仅通过代码审查；Windows 路径与失败/超时/空输出/覆盖保护已由进程级测试验证。
-- 本次验证覆盖 Windows MSVC Debug/Release、GUI 编译、lint/docs/baseline/review gates；WSL sanitizer 与 LoongArch/QEMU 本轮未运行。A11/A12 保持 BLOCKED。
+- H264Pipe POSIX `fork/exec` 路径已在 WSL ASan+UBSan/TSan 测试中实际运行；LoongArch64/QEMU 下用户态模拟器无法直接 exec 目标架构子进程，故 `core.video_export_cli` 以 skip（77）标记、编码器单元测试跳过子进程段，其余 44 项通过。
+- 本次验证覆盖 Windows MSVC Debug/Release、GUI 编译、WSL ASan+UBSan/TSan、LoongArch64/QEMU 交叉测试、clang-tidy、lint/docs/baseline/review gates；A11/A12 保持 BLOCKED。
