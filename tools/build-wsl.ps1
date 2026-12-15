@@ -18,7 +18,7 @@ Remove the preset's build directory before configuring.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("linux-gcc-debug", "linux-gcc-release", "linux-gcc-sanitize", "linux-gcc-tsan", "linux-gcc-ubsan-release", "linux-gcc-coverage")]
+    [ValidateSet("linux-gcc-debug", "linux-gcc-release", "linux-gcc-sanitize", "linux-gcc-tsan", "linux-gcc-ubsan-release", "linux-gcc-coverage", "linux-loongarch64-cross")]
     [string]$Preset = "linux-gcc-debug",
     [string]$Distro = "Ubuntu-24.04",
     [switch]$Clean

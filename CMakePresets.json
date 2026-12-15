@@ -149,6 +149,23 @@
         "CMAKE_SHARED_LINKER_FLAGS": "--coverage",
         "FOGRE_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+    {
+      "name": "linux-loongarch64-cross",
+      "displayName": "Linux LoongArch64 Cross Debug (Loongson K300/K301, Ninja)",
+      "description": "Cross-compile core/algorithms for LoongArch64 Linux and run tests via qemu-loongarch64-static.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/loongarch64-cross",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "toolchainFile": "${sourceDir}/cmake/toolchains/loongarch64-linux-gnu.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "FOGRE_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -183,6 +200,10 @@
     {
       "name": "linux-gcc-coverage",
       "configurePreset": "linux-gcc-coverage"
+    },
+    {
+      "name": "linux-loongarch64-cross",
+      "configurePreset": "linux-loongarch64-cross"
     }
   ],
   "testPresets": [
@@ -238,6 +259,13 @@
     {
       "name": "linux-gcc-coverage",
       "configurePreset": "linux-gcc-coverage",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-loongarch64-cross",
+      "configurePreset": "linux-loongarch64-cross",
       "output": {
         "outputOnFailure": true
       }

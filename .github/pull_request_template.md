@@ -22,6 +22,8 @@
 | TSan（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-tsan` | |
 | 优化 Release+UBSan（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-ubsan-release` | |
 | clang-tidy | `python3 tools/run_clang_tidy.py --build-dir build/linux-gcc-debug --paths src/core --paths src/algorithms` | |
+| LoongArch64 交叉编译/QEMU | `cmake --preset linux-loongarch64-cross && cmake --build --preset linux-loongarch64-cross && ctest --preset linux-loongarch64-cross --output-on-failure --no-tests=error` | |
+| 跨架构行为差异 | 分别运行 `fogre_behavior_probe` 后执行 `python3 tools/check_arch_behavior.py --native ... --target ...`（CI `loongarch64-cross` job 自动执行） | |
 | 解析器 fuzz 冒烟 | `ctest -R core.fuzz_smoke`；CI 运行 Clang libFuzzer 30s 冒烟 | |
 | 覆盖率门禁（Linux/WSL） | `pwsh -NoProfile -File tools/build-wsl.ps1 -Preset linux-gcc-coverage` + `python3 tools/check_coverage.py --build-dir build/linux-gcc-coverage --min-lines 80 --min-functions 85 --min-file-lines 70 ...` | |
 | 工具脚本自测 | `python tools/review/test_check_review_rules.py -v` + `python tools/test_check_coverage.py -v` | |

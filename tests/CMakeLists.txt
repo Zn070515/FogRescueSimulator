@@ -204,3 +204,16 @@ if(FOGRE_BUILD_FUZZERS)
         -Wall -Wextra -Wpedantic)
     target_link_options(fogre_fuzz_parsers PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()
+
+# Deterministic cross-architecture behavior probe (compared native vs LoongArch/QEMU).
+add_executable(fogre_behavior_probe behavior_probe.cpp)
+target_link_libraries(fogre_behavior_probe PRIVATE FogRescue::Core FogRescue::Algorithms)
+target_include_directories(fogre_behavior_probe PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+if(MSVC)
+    target_compile_options(fogre_behavior_probe PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(fogre_behavior_probe PRIVATE -Wall -Wextra -Wpedantic -Wconversion ${FOGRE_GCC_EXTRA_WARNINGS})
+endif()
+add_test(NAME core.behavior_probe COMMAND fogre_behavior_probe)
+set_tests_properties(core.behavior_probe PROPERTIES TIMEOUT 120
+    LABELS "core;unit;behavior")
