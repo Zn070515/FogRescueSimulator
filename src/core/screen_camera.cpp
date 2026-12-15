@@ -16,6 +16,25 @@ auto finite(double value) noexcept -> bool
     return std::isfinite(value);
 }
 
+void validate_dual_view(DualViewDisplayConfig const& dual)
+{
+    const auto corner = static_cast<std::uint8_t>(dual.corner);
+    if (corner < static_cast<std::uint8_t>(DualViewCorner::kTopLeft) ||
+        corner > static_cast<std::uint8_t>(DualViewCorner::kBottomRight)) {
+        throw std::invalid_argument("dual-view corner is invalid");
+    }
+    if (!finite(dual.inset_fraction) || !(dual.inset_fraction > 0.0) || dual.inset_fraction > 0.8) {
+        throw std::invalid_argument("dual-view inset_fraction must be in (0, 0.8]");
+    }
+    if (!finite(dual.margin_fraction) || dual.margin_fraction < 0.0 ||
+        dual.margin_fraction >= 0.25) {
+        throw std::invalid_argument("dual-view margin_fraction must be in [0, 0.25)");
+    }
+    if (dual.border_px < 0 || dual.border_px > 32) {
+        throw std::invalid_argument("dual-view border_px must be in [0, 32]");
+    }
+}
+
 void validate_display(DisplayConfig const& config)
 {
     if (config.width <= 0 || config.height <= 0) {
@@ -27,6 +46,7 @@ void validate_display(DisplayConfig const& config)
     if (config.refresh_phase_ns < 0) {
         throw std::invalid_argument("display refresh_phase_ns must be non-negative");
     }
+    validate_dual_view(config.dual_view);
 }
 
 void validate_source(RgbImage8 const& source)
@@ -187,6 +207,21 @@ auto DisplayRefreshSchedule::next_refresh_after(TimeNs time_ns) const noexcept -
     return config_.refresh_phase_ns + offset;
 }
 
+auto dual_view_corner_name(DualViewCorner corner) noexcept -> char const*
+{
+    switch (corner) {
+        case DualViewCorner::kTopLeft:
+            return "tl";
+        case DualViewCorner::kTopRight:
+            return "tr";
+        case DualViewCorner::kBottomLeft:
+            return "bl";
+        case DualViewCorner::kBottomRight:
+            return "br";
+    }
+    return "unknown";
+}
+
 auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display) -> RgbImage8
 {
     validate_display(display);
@@ -235,6 +270,105 @@ auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display
             output.pixels[offset] = clamp_channel(color[0]);
             output.pixels[offset + 1U] = clamp_channel(color[1]);
             output.pixels[offset + 2U] = clamp_channel(color[2]);
+        }
+    }
+    return output;
+}
+
+auto compose_dual_view_image(RgbImage8 const& main_source, RgbImage8 const& inset_source,
+                             DisplayConfig const& display) -> RgbImage8
+{
+    validate_display(display);
+    validate_source(main_source);
+    validate_source(inset_source);
+    if (!display.dual_view.enabled) {
+        return compose_display_image(main_source, display);
+    }
+    RgbImage8 output = compose_display_image(main_source, display);
+    const DualViewDisplayConfig& dual = display.dual_view;
+
+    const int min_dimension = std::min(display.width, display.height);
+    const int margin_px =
+        static_cast<int>(std::lround(static_cast<double>(min_dimension) * dual.margin_fraction));
+    const int available_w = display.width - 2 * margin_px;
+    const int available_h = display.height - 2 * margin_px;
+    if (available_w <= 0 || available_h <= 0) {
+        throw std::invalid_argument("dual-view margins leave no room for the inset");
+    }
+    int inset_w =
+        static_cast<int>(std::lround(static_cast<double>(display.width) * dual.inset_fraction));
+    inset_w = std::clamp(inset_w, 1, available_w);
+    const double inset_aspect =
+        static_cast<double>(inset_source.width) / static_cast<double>(inset_source.height);
+    int inset_h =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(inset_w) / inset_aspect)));
+    if (inset_h > available_h) {
+        inset_h = available_h;
+        inset_w =
+            std::clamp(static_cast<int>(std::lround(static_cast<double>(inset_h) * inset_aspect)),
+                       1, available_w);
+    }
+    int x0 = margin_px;
+    int y0 = margin_px;
+    switch (dual.corner) {
+        case DualViewCorner::kTopLeft:
+            break;
+        case DualViewCorner::kTopRight:
+            x0 = display.width - margin_px - inset_w;
+            break;
+        case DualViewCorner::kBottomLeft:
+            y0 = display.height - margin_px - inset_h;
+            break;
+        case DualViewCorner::kBottomRight:
+            x0 = display.width - margin_px - inset_w;
+            y0 = display.height - margin_px - inset_h;
+            break;
+    }
+
+    auto write_pixel = [&](int x, int y, std::array<std::uint8_t, 3> const& rgb) {
+        if (x < 0 || y < 0 || x >= output.width || y >= output.height) {
+            return;
+        }
+        const std::size_t offset =
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(output.width) +
+             static_cast<std::size_t>(x)) *
+            3U;
+        output.pixels[offset] = rgb[0];
+        output.pixels[offset + 1U] = rgb[1];
+        output.pixels[offset + 2U] = rgb[2];
+    };
+
+    if (dual.border_px > 0) {
+        const int bx0 = x0 - dual.border_px;
+        const int by0 = y0 - dual.border_px;
+        const int bx1 = x0 + inset_w - 1 + dual.border_px;
+        const int by1 = y0 + inset_h - 1 + dual.border_px;
+        for (int y = std::max(0, by0); y <= std::min(output.height - 1, by1); ++y) {
+            for (int x = std::max(0, bx0); x <= std::min(output.width - 1, bx1); ++x) {
+                if (x < x0 || x >= x0 + inset_w || y < y0 || y >= y0 + inset_h) {
+                    write_pixel(x, y, dual.border_rgb);
+                }
+            }
+        }
+    }
+
+    DisplayFrameView inset_view;
+    inset_view.width = inset_source.width;
+    inset_view.height = inset_source.height;
+    inset_view.pixels = inset_source.pixels.data();
+    for (int iy = 0; iy < inset_h; ++iy) {
+        for (int ix = 0; ix < inset_w; ++ix) {
+            const double sx = (static_cast<double>(ix) + 0.5) / static_cast<double>(inset_w) *
+                                  static_cast<double>(inset_source.width) -
+                              0.5;
+            const double sy = (static_cast<double>(iy) + 0.5) / static_cast<double>(inset_h) *
+                                  static_cast<double>(inset_source.height) -
+                              0.5;
+            const std::array<double, 3> sampled =
+                sample_bilinear(inset_view, sx, sy, display.background_rgb);
+            write_pixel(
+                x0 + ix, y0 + iy,
+                {clamp_channel(sampled[0]), clamp_channel(sampled[1]), clamp_channel(sampled[2])});
         }
     }
     return output;

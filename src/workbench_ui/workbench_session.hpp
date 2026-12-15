@@ -64,6 +64,9 @@ struct WorkbenchSessionConfig
     int capture_width = 720;
     int capture_height = 540;
     core::DurationNs display_refresh_interval_ns = 20'000'000;
+    /// Experimental dual-view display layout (default single view; official
+    /// dual-view protocol/layout has not been confirmed).
+    core::DualViewDisplayConfig display_dual_view{};
     core::DurationNs capture_period_ns = 20'000'000;
     core::TimeNs capture_exposure_ns = 10'000'000;
     core::TimeNs capture_line_time_ns = 30'000;

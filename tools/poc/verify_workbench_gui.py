@@ -34,6 +34,10 @@ def main() -> int:
     parser.add_argument("--expect-range-fog", type=float, default=None)
     parser.add_argument("--expect-target-service-ms", type=float, default=None)
     parser.add_argument("--expect-localization", action="store_true")
+    parser.add_argument("--expect-dual-view", action="store_true")
+    parser.add_argument("--expect-dual-view-corner", choices=["tr", "tl", "br", "bl"], default=None)
+    parser.add_argument("--expect-scene-id", default="demo_fog_rescue")
+    parser.add_argument("--expect-sensor-triggered", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -60,7 +64,10 @@ def main() -> int:
     state_path = out_dir / "workbench_state.json"
     check(state_path.is_file(), "workbench_state.json exists")
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
-    check(state.get("scene_id") == "demo_fog_rescue", "state scene_id matches demo_fog_rescue")
+    check(state.get("scene_id") == args.expect_scene_id,
+          f"state scene_id matches {args.expect_scene_id}")
+    check(state.get("scene_status") == "experimental_not_official",
+          "state scene status is experimental_not_official")
     check(state.get("algorithm_id") == "DemoVisionAlgorithm", "algorithm_id is DemoVisionAlgorithm")
     active_algorithm_id = state.get("active_algorithm_id", "DemoVisionAlgorithm")
     if args.expect_active_algorithm_id is not None:
@@ -78,6 +85,23 @@ def main() -> int:
     check(int(state.get("sim_time_ns", 0)) > 0, "state sim_time_ns advanced")
     check(state.get("healthy") is True, "state healthy is true")
 
+    if args.expect_dual_view:
+        display_state = state.get("display") or {}
+        check(display_state.get("layout") == "dual_experimental",
+              "display layout is dual_experimental")
+        check(display_state.get("dual_view_enabled") is True, "dual-view enabled in state")
+        check(display_state.get("dual_view_protocol") == "experimental_not_official",
+              "dual-view marked experimental_not_official")
+        if args.expect_dual_view_corner is not None:
+            check(display_state.get("dual_view_corner") == args.expect_dual_view_corner,
+                  f"dual-view corner = {args.expect_dual_view_corner}")
+        latest_display = state.get("latest_display") or {}
+        check(latest_display.get("dual_view_applied") is True,
+              "latest_display reports dual_view_applied")
+    elif args.expect_dual_view_corner is None:
+        display_state = state.get("display") or {}
+        check(display_state.get("layout") == "single", "display layout defaults to single")
+
     telemetry = state.get("telemetry", {})
     check(int(telemetry.get("delivered_observations", 0)) >= 1,
           "telemetry delivered_observations >= 1")
@@ -86,6 +110,9 @@ def main() -> int:
     check(int(telemetry.get("algorithm_errors", -1)) == 0, "telemetry algorithm_errors == 0")
     check(telemetry.get("recorded_events", 0) == state.get("event_count", -1),
           "telemetry recorded_events matches event_count")
+    if args.expect_sensor_triggered:
+        check(int(telemetry.get("sensor_triggered_algorithm_steps", 0)) > 0,
+              "sensor-triggered algorithm steps > 0")
 
     observation = state.get("latest_observation") or {}
     check(observation.get("source") == "screen_capture",
@@ -242,8 +269,8 @@ def main() -> int:
     )
     check(metadata.get("algorithm_id") == expected_metadata_algorithm_id,
           f"experiment metadata algorithm_id matches {expected_metadata_algorithm_id}")
-    check(metadata.get("scenario_id") == "demo_fog_rescue",
-          "experiment metadata scenario_id matches")
+    check(metadata.get("scenario_id") == args.expect_scene_id,
+          f"experiment metadata scenario_id matches {args.expect_scene_id}")
     check(metadata.get("vehicle", {}).get("calibrated") is False,
           "experiment metadata marks vehicle uncalibrated")
     run_config = metadata.get("run_config", {})

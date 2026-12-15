@@ -1,0 +1,127 @@
+# Developer Preview 运行说明（实验性、未标定）
+
+本说明面向希望提前接入传统 CV、小型神经网络与传感器融合算法的团队成员，介绍核心 C/C++ 库、C ABI 插件、示例算法、实验场景库、可分发 ZIP 包与已知限制。
+
+> **状态声明**：本项目当前为 **Developer Preview（实验性）**。所有车辆动力学、传感器噪声、雾区光学、拍屏相机、定位与任务判罚参数均未经过实车标定，且不是已确认的官方竞赛协议。`TestPoseProvider` / `TestVehicleStub` 为非物理替身；真实车辆闭环（A11）与真实性标定（A12）保持 **BLOCKED**。不要把示例算法的阈值/增益、场景中的几何或任务规则直接当作比赛规则。
+
+## 1. 包内容与目录
+
+`cpack`（或 `cmake --install`）产出的 Developer Preview 包含：
+
+```text
+FogRescueSimulator-DeveloperPreview-<version>-<platform>-<arch>/
+├── bin/                                    # C ABI v2 示例插件动态库（Windows .dll / Linux .so）
+├── include/fogrescue/                      # 核心 C++ 头文件与 C ABI 头文件
+│   └── c_api/fogrescue_algorithm.h
+├── lib/                                    # fogrescue_core / fogrescue_algorithms 静态库与 CMake 导出
+│   └── cmake/FogRescue/                    # find_package(FogRescue) 配置
+└── share/FogRescue/
+    ├── config/scenes/                      # 版本化实验场景 JSON（schema v1）
+    ├── config/missions/                    # 版本化实验任务事件规则
+    ├── config/models/                      # ModelProfile 示例（ONNX / TFLite）
+    ├── examples/algorithms/                # 示例 C 源码
+    └── docs/                               # README、插件契约、本说明
+```
+
+## 2. 从源码构建与测试
+
+```powershell
+# Windows Debug 构建 + 全部 CTest（默认包含核心库、示例插件与场景/配置 Pack 测试）
+pwsh -NoProfile -File tools/build.ps1
+
+# 图形化工作台（自动启用渲染器，需要网络拉取 raylib 5.5 与 OpenGL 环境）
+cmake -S . -B build/render-poc -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOGRE_BUILD_WORKBENCH_GUI=ON
+cmake --build build/render-poc --target fogrescue_workbench_gui
+```
+
+Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与配置 Pack 测试在默认构建中均会运行：
+
+- `core.screen_camera`：单/双视角显示合成、边框、角位置与非法配置拒绝。
+- `core.render_observation_source`：真实渲染器双视角进拍屏显示链路与定位失效策略。
+- `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
+- `core.sdk_examples`：通过公开 C ABI v2 动态加载并执行两个示例插件。
+
+## 3. 生成可分发 ZIP 包
+
+```powershell
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release
+cmake --build build/windows-msvc-release --target package
+# 产物位于 build/windows-msvc-release/FogRescueSimulator-DeveloperPreview-*.zip
+```
+
+在 Linux 下使用 `linux-gcc-release` 预设执行同样的 `--target package`。也可先用 `cmake --install <build-dir> --prefix <dir>` 检查安装树。包内静态库与导出配置支持 `find_package(FogRescue CONFIG REQUIRED)` 后链接 `FogRescue::Core` / `FogRescue::Algorithms`；模型推理运行库（ONNX Runtime / LiteRT）不随包分发，需由使用者按许可自行提供并设置 `FOGRE_ORT_LIBRARY` / `FOGRE_LITERT_LIBRARY`。
+
+## 4. C SDK 与示例算法
+
+C ABI 头文件：`include/fogrescue/c_api/fogrescue_algorithm.h`（v1 单帧 + v2 多传感器，宿主优先加载 v2）。运行契约见 [PLUGIN_CONTRACT.md](PLUGIN_CONTRACT.md)。
+
+示例源码位于 `examples/algorithms/`，默认构建为共享库：
+
+- `cv_road_centering.c` → `fogrescue_example_cv_road_centering`：纯 C 传统视觉示例，在合规 RGB 帧下用亮度/低饱和白色道路质心做比例转向，结合编码器差速、IMU 角速度与前置距离传感器限速；无帧时减速不伪造视觉结果。
+- `sensor_fusion_speed_guard.c` → `fogrescue_example_sensor_fusion_speed_guard`：无相机帧也可运行的传感器融合示例，融合编码器速度、IMU 偏航角速度与前置距离传感器做限速/阻尼转向，适合验证 `--sensor-triggered=on` 调度。
+
+示例中的阈值与增益仅为接口演示占位参数，必须按实车重新标定。推荐通过工作台加载示例（路径按本机构建目录调整）：
+
+```powershell
+# 生成场景所需 QR 贴图（示例标签）
+uv run --extra poc python tools/poc/generate_qr_asset.py build/qr_exp_cor.png EXP-COR-0002
+uv run --extra poc python tools/poc/generate_qr_asset.py build/qr_exp_int.png EXP-INT-0001
+
+# 传感器融合示例（无帧触发也可推进），并导出状态/实验供检查
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_fog_corridor.json build/sdk_fusion "EXP-COR-0002=build/qr_exp_cor.png" --active-algorithm=plugin --algorithm-plugin=build/render-poc/examples/fogrescue_example_sensor_fusion_speed_guard.dll --sensors=on --sensor-triggered=on --auto-steps=160 --screenshot=build/sdk_fusion/workbench.png --hidden
+
+# 视觉示例 + 十字路口/标牌/行人/雾区场景 + 实验任务
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/sdk_cv "EXP-INT-0001=build/qr_exp_int.png" --active-algorithm=plugin --algorithm-plugin=build/render-poc/examples/fogrescue_example_cv_road_centering.dll --sensors=on --mission=config/missions/exp_intersection_signs_experimental.json --auto-steps=160 --screenshot=build/sdk_cv/workbench.png --hidden
+```
+
+Linux 下动态库后缀为 `.so`。工作台状态 `workbench_state.json` 与实验日志会记录真实插件耗时、指令、DebugOutput 与资产哈希（Manifest v3）。
+
+## 5. 实验场景库与动态交通实体
+
+除 `demo_fog_rescue.json` 外，配置包提供两个版本化实验场景（均标记 `experimental_not_official`，几何与任务规则不代表官方赛题）：
+
+| 场景 | 主要元素 | 配套任务 | QR 标签 |
+|---|---|---|---|
+| `config/scenes/exp_intersection_signs.json` | 十字交叉道路、斑马线、停止线、3 个标牌（STOP/SPEED_30/FOG_ZONE_AHEAD）、二维码、雾区、物理桶、两名虚拟行人 | `config/missions/exp_intersection_signs_experimental.json` | `EXP-INT-0001` |
+| `config/scenes/exp_fog_corridor.json` | 雾区走廊、路肩、近/深双雾区、2 个标牌、二维码、物理路障/锥桶、两名虚拟行人 | `config/missions/exp_fog_corridor_experimental.json` | `EXP-COR-0002` |
+
+动态行人/实体路径通过命令行配置，例如：
+
+```powershell
+# 交叉口虚拟行人往返穿越（在保持相机与碰撞/任务规则下可观察实体状态变化）
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/scene_int "EXP-INT-0001=build/qr_exp_int.png" --mission=config/missions/exp_intersection_signs_experimental.json --entity-path=pedestrian_1=0.15,pingpong,3.25,2.55,3.25,1.35 --collisions=on --sensors=on --range-fog=0.4 --auto-steps=200 --hidden
+```
+
+场景语法严格校验，未知字段/非法层归属会拒绝加载；完整 schema 见 `docs/03_WORLD.md` 与 `include/fogrescue/core/scene.hpp`。
+
+## 6. 可配置双视角显示（实验性，默认关闭）
+
+为后续确认官方双视角规则预留了可配置能力，**不宣称官方协议**：
+
+- 核心组合：`DualViewDisplayConfig` + `compose_dual_view_image()` 在固定分辨率虚拟显示缓冲中合成主视角（车辆第一人称）与带边框的画中画副视角；默认 `enabled=false`，关闭时与原单视角逐像素等价。
+- 渲染器：`RendererConfig::display.dual_view` 开启后，`kCompetitionDisplay` 用 `dual_view_camera`（未指定时回退 `referee_camera`）渲染副视角并合成；`RenderedImage.dual_view_applied` 与状态/Manifest 显式记录。定位失效帧不叠加副视角。
+- 工作台 CLI：
+
+```powershell
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/dual_view "ES1-142-B-P4=build/render_poc/qr.png" --display-layout=dual --dual-view-corner=tr --dual-view-fraction=0.30 --dual-view-margin=0.02 --dual-view-border-px=2 --auto-steps=120 --screenshot=build/dual_view/workbench.png --hidden
+```
+
+`--display-layout` 支持 `single|dual`，角位置 `tr|tl|br|bl`，`inset_fraction ∈ (0, 0.8]`，`margin_fraction ∈ [0, 0.25)`，`border_px ∈ [0, 32]`。开启后副视角属于比赛显示缓冲，拍屏相机观测会看到该画中画；在官方规则确认前，不要将开启双视角的实验结果当作合规比赛输入或官方布局。
+
+## 7. 验证脚本与已知限制
+
+```powershell
+uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
+uv run python tools/check_docs.py
+uv run python tools/lint_cpp.py
+```
+
+已知限制（保持显式，不得隐式抹平）：
+
+- A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub` 与全部实验参数未标定。
+- 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
+- 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
+- C ABI v1/v2 仍为实验性草案；无沙箱隔离、无插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务仅对进程内 C++ 算法开放。
+- 模型推理需要外部 ONNX Runtime / LiteRT 运行库；长时连续视觉回放仍为有界 JSON base64 帧，未实现独立二进制帧存储。
+- 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

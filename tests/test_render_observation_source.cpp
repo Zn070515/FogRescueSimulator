@@ -32,6 +32,7 @@ using fogrescue::core::Vec3;
 using fogrescue::core::WorldSnapshot;
 using fogrescue::core::WorldState;
 using fogrescue::render::ObservationChainMode;
+using fogrescue::render::RenderedImage;
 using fogrescue::render::RendererConfig;
 using fogrescue::render::RenderObservationSource;
 using fogrescue::render::RenderObservationSourceConfig;
@@ -402,6 +403,54 @@ int main()
             FOGRE_CHECK(!mapped.measured_pose_used);
             // Mapped truth x = 0.15*2 + 0.5 = 0.8 -> vehicle camera offset x ~0.8.
             FOGRE_CHECK_NEAR(mapped.camera_pose.position_m.x, 0.8, 1e-3);
+        }
+        // Experimental dual-view display renders the configured secondary
+        // camera into a bordered corner inset inside the display buffer.
+        {
+            // raylib uses one global window/GL context, so renderer instances
+            // are created one at a time within separate scopes.
+            RenderedImage single;
+            {
+                RendererConfig single_config = make_config();
+                WorldRenderer single_renderer(single_config);
+                single = single_renderer.render_view(
+                    truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+                FOGRE_CHECK(!single.dual_view_applied);
+            }
+
+            RendererConfig dual_config = make_config();
+            dual_config.display.dual_view.enabled = true;
+            dual_config.display.dual_view.corner = fogrescue::core::DualViewCorner::kTopRight;
+            dual_config.display.dual_view.inset_fraction = 0.5;
+            dual_config.display.dual_view.margin_fraction = 0.125;
+            dual_config.display.dual_view.border_px = 1;
+            dual_config.display.dual_view.border_rgb = {10, 20, 30};
+            RenderedImage dual;
+            {
+                WorldRenderer dual_renderer(dual_config);
+                dual = dual_renderer.render_view(truth,
+                                                 fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            }
+            FOGRE_CHECK(dual.dual_view_applied);
+            FOGRE_CHECK(dual.width == single.width && dual.height == single.height);
+            FOGRE_CHECK(dual.pixels != single.pixels);
+            // Top-right inset: margin=3, inset 16x12, x0=13, y0=3, border=1.
+            const std::size_t border_pixel = (5U * 32U + 12U) * 3U;
+            FOGRE_CHECK(dual.pixels[border_pixel] == 10U && dual.pixels[border_pixel + 1U] == 20U &&
+                        dual.pixels[border_pixel + 2U] == 30U);
+
+            RendererConfig invalid_config = dual_config;
+            invalid_config.use_measured_vehicle_pose = true;
+            invalid_config.localization_pose_policy =
+                fogrescue::core::LocalizationPosePolicy::kInvalidDisplay;
+            RenderedImage invalid;
+            {
+                WorldRenderer invalid_renderer(invalid_config);
+                invalid = invalid_renderer.render_view(
+                    truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            }
+            FOGRE_CHECK(invalid.localization_pose_invalid);
+            FOGRE_CHECK(!invalid.dual_view_applied);
         }
     }
 

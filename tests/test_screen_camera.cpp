@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "check.hpp"
@@ -11,10 +12,14 @@
 
 using fogrescue::core::capture_screen_pixels;
 using fogrescue::core::compose_display_image;
+using fogrescue::core::compose_dual_view_image;
 using fogrescue::core::DisplayConfig;
 using fogrescue::core::DisplayFitMode;
 using fogrescue::core::DisplayFrameView;
 using fogrescue::core::DisplayRefreshSchedule;
+using fogrescue::core::dual_view_corner_name;
+using fogrescue::core::DualViewCorner;
+using fogrescue::core::DualViewDisplayConfig;
 using fogrescue::core::RgbImage8;
 using fogrescue::core::screen_capture_completed_time;
 using fogrescue::core::ScreenCaptureCameraConfig;
@@ -113,6 +118,98 @@ int main()
         RgbImage8 bad = source;
         bad.pixels.pop_back();
         (void)compose_display_image(bad, display);
+    }));
+
+    // Experimental dual-view composition: disabled is identical to single view.
+    RgbImage8 main_image;
+    main_image.width = 8;
+    main_image.height = 8;
+    main_image.pixels.assign(8U * 8U * 3U, 0U);
+    for (std::size_t i = 0; i < 8U * 8U; ++i) {
+        main_image.pixels[i * 3U] = 255U;
+    }
+    RgbImage8 inset_image;
+    inset_image.width = 4;
+    inset_image.height = 2;
+    inset_image.pixels = {
+        0, 255, 0,   0, 255, 0,   0, 255, 0,   0, 255, 0,    // top row green
+        0, 0,   255, 0, 0,   255, 0, 0,   255, 0, 0,   255,  // bottom row blue
+    };
+    DisplayConfig dual_display;
+    dual_display.width = 8;
+    dual_display.height = 8;
+    dual_display.fit = DisplayFitMode::kFill;
+    dual_display.background_rgb = {1, 2, 3};
+    dual_display.dual_view.enabled = false;
+    dual_display.dual_view.corner = DualViewCorner::kTopRight;
+    dual_display.dual_view.inset_fraction = 0.5;
+    dual_display.dual_view.margin_fraction = 0.125;
+    dual_display.dual_view.border_px = 1;
+    dual_display.dual_view.border_rgb = {255, 255, 0};
+    FOGRE_CHECK(compose_dual_view_image(main_image, inset_image, dual_display).pixels ==
+                compose_display_image(main_image, dual_display).pixels);
+
+    dual_display.dual_view.enabled = true;
+    const auto dual = compose_dual_view_image(main_image, inset_image, dual_display);
+    FOGRE_CHECK(dual.width == 8 && dual.height == 8);
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 0, 0), 255, 0, 0));
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 2, 0), 255, 255, 0));  // top border
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 2, 1), 255, 255, 0));  // left border
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 3, 1), 0, 255, 0));    // inset top row
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 6, 2), 0, 0, 255));    // inset bottom row
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 7, 3), 255, 255, 0));  // bottom-right border
+    FOGRE_CHECK(is_rgb(pixel_at(dual.pixels, 8, 7, 4), 255, 0, 0));    // main outside inset
+    FOGRE_CHECK(std::string(dual_view_corner_name(DualViewCorner::kTopLeft)) == "tl");
+    FOGRE_CHECK(std::string(dual_view_corner_name(DualViewCorner::kBottomRight)) == "br");
+
+    // Bottom-left placement with zero margin/border uses the lower-left corner.
+    RgbImage8 tiny_inset;
+    tiny_inset.width = 2;
+    tiny_inset.height = 2;
+    tiny_inset.pixels = {
+        0, 255, 0,   0, 255, 0,    // top row green
+        0, 0,   255, 0, 0,   255,  // bottom row blue
+    };
+    dual_display.dual_view.corner = DualViewCorner::kBottomLeft;
+    dual_display.dual_view.margin_fraction = 0.0;
+    dual_display.dual_view.inset_fraction = 0.25;
+    dual_display.dual_view.border_px = 0;
+    const auto bottom_left = compose_dual_view_image(main_image, tiny_inset, dual_display);
+    FOGRE_CHECK(is_rgb(pixel_at(bottom_left.pixels, 8, 0, 6), 0, 255, 0));
+    FOGRE_CHECK(is_rgb(pixel_at(bottom_left.pixels, 8, 1, 6), 0, 255, 0));
+    FOGRE_CHECK(is_rgb(pixel_at(bottom_left.pixels, 8, 0, 7), 0, 0, 255));
+    FOGRE_CHECK(is_rgb(pixel_at(bottom_left.pixels, 8, 2, 7), 255, 0, 0));
+    FOGRE_CHECK(is_rgb(pixel_at(bottom_left.pixels, 8, 0, 5), 255, 0, 0));
+
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        DisplayConfig bad = dual_display;
+        bad.dual_view.inset_fraction = 0.0;
+        (void)compose_dual_view_image(main_image, inset_image, bad);
+    }));
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        DisplayConfig bad = dual_display;
+        bad.dual_view.inset_fraction = std::numeric_limits<double>::quiet_NaN();
+        (void)compose_dual_view_image(main_image, inset_image, bad);
+    }));
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        DisplayConfig bad = dual_display;
+        bad.dual_view.margin_fraction = 0.25;
+        (void)compose_dual_view_image(main_image, inset_image, bad);
+    }));
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        DisplayConfig bad = dual_display;
+        bad.dual_view.border_px = -1;
+        (void)compose_dual_view_image(main_image, inset_image, bad);
+    }));
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        DisplayConfig bad = dual_display;
+        bad.dual_view.corner = static_cast<DualViewCorner>(0);
+        (void)compose_dual_view_image(main_image, inset_image, bad);
+    }));
+    FOGRE_CHECK(throws_invalid_argument([&] {
+        RgbImage8 bad_inset = inset_image;
+        bad_inset.pixels.pop_back();
+        (void)compose_dual_view_image(main_image, bad_inset, dual_display);
     }));
 
     // Exact 1:1 capture with zero distortion/readout and reference exposure.

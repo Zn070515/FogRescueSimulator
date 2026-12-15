@@ -16,6 +16,29 @@ enum class DisplayFitMode : std::uint8_t {
     kFill = 2,     // preserve aspect, cover/crop
 };
 
+/// Corner placement for the experimental dual-view inset. The official
+/// competition display layout/protocol has not been confirmed; this is a
+/// configurable preview capability, not an official rule.
+enum class DualViewCorner : std::uint8_t {
+    kTopLeft = 1,
+    kTopRight = 2,
+    kBottomLeft = 3,
+    kBottomRight = 4,
+};
+
+/// Experimental dual-view composition layout: main first-person camera view
+/// plus a configurable secondary overview inset (default disabled). Parameters
+/// are visual-preview assumptions, not calibrated/offical protocol values.
+struct DualViewDisplayConfig
+{
+    bool enabled = false;
+    DualViewCorner corner = DualViewCorner::kTopRight;
+    double inset_fraction = 0.30;   // fraction of display width before aspect fit
+    double margin_fraction = 0.02;  // fraction of min(display width, height)
+    int border_px = 2;
+    std::array<std::uint8_t, 3> border_rgb{235, 235, 235};
+};
+
 /// Virtual competition display configuration (experimental, uncalibrated).
 struct DisplayConfig
 {
@@ -25,7 +48,10 @@ struct DisplayConfig
     TimeNs refresh_phase_ns = 0;
     DisplayFitMode fit = DisplayFitMode::kContain;
     std::array<std::uint8_t, 3> background_rgb{0, 0, 0};
+    DualViewDisplayConfig dual_view{};
 };
+
+auto dual_view_corner_name(DualViewCorner corner) noexcept -> char const*;
 
 /// Deterministic RGB8 image buffer.
 struct RgbImage8
@@ -55,6 +81,15 @@ class DisplayRefreshSchedule
 /// Composes a source camera image into the fixed-size virtual display buffer.
 /// Throws std::invalid_argument for invalid dimensions/pixel buffers.
 auto compose_display_image(RgbImage8 const& source, DisplayConfig const& display) -> RgbImage8;
+
+/// Composes the fixed-size virtual display with an optional experimental
+/// second-view inset. When `display.dual_view.enabled` is false this is
+/// equivalent to compose_display_image(main_source, display). Otherwise the
+/// main source is fitted into the full display and `inset_source` is fitted
+/// into a bordered corner inset. Throws std::invalid_argument on invalid
+/// dimensions, pixel buffers or dual-view layout configuration.
+auto compose_dual_view_image(RgbImage8 const& main_source, RgbImage8 const& inset_source,
+                             DisplayConfig const& display) -> RgbImage8;
 
 /// One refresh of the virtual display, referenced (not copied) by the screen
 /// capture model. `pixels` must be width*height*3 RGB8 bytes.

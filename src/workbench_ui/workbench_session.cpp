@@ -125,6 +125,12 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     renderer_config.display.refresh_interval_ns = config_.display_refresh_interval_ns;
     renderer_config.display.refresh_phase_ns = 0;
     renderer_config.display.fit = core::DisplayFitMode::kContain;
+    renderer_config.display.dual_view = config_.display_dual_view;
+    if (renderer_config.display.dual_view.enabled) {
+        // Experimental preview inset uses the configurable referee overview
+        // camera; this is not a confirmed official dual-view protocol.
+        renderer_config.dual_view_camera = renderer_config.referee_camera;
+    }
     renderer_config.capture.width = config_.capture_width;
     renderer_config.capture.height = config_.capture_height;
     renderer_config.capture.exposure_ns = config_.capture_exposure_ns;
@@ -155,7 +161,15 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
         {"height", renderer_config.display.height},
         {"refresh_interval_ns", renderer_config.display.refresh_interval_ns},
         {"refresh_phase_ns", renderer_config.display.refresh_phase_ns},
-        {"fit", renderer_config.display.fit == core::DisplayFitMode::kFill ? "fill" : "contain"}};
+        {"fit", renderer_config.display.fit == core::DisplayFitMode::kFill ? "fill" : "contain"},
+        {"dual_view",
+         {{"enabled", renderer_config.display.dual_view.enabled},
+          {"corner", core::dual_view_corner_name(renderer_config.display.dual_view.corner)},
+          {"inset_fraction", renderer_config.display.dual_view.inset_fraction},
+          {"margin_fraction", renderer_config.display.dual_view.margin_fraction},
+          {"border_px", renderer_config.display.dual_view.border_px},
+          {"experimental_not_official", true},
+          {"inset_camera", "referee_overview"}}}};
     renderer_meta["capture"] = {
         {"width", renderer_config.capture.width},
         {"height", renderer_config.capture.height},
@@ -720,6 +734,14 @@ auto WorkbenchSession::export_state_json() const -> std::string
             ? "asynchronous_worker"
             : "deterministic_synchronous";
     root["model_id"] = "none";
+    root["display"] = {
+        {"layout", config_.display_dual_view.enabled ? "dual_experimental" : "single"},
+        {"dual_view_enabled", config_.display_dual_view.enabled},
+        {"dual_view_corner", core::dual_view_corner_name(config_.display_dual_view.corner)},
+        {"dual_view_inset_fraction", config_.display_dual_view.inset_fraction},
+        {"dual_view_margin_fraction", config_.display_dual_view.margin_fraction},
+        {"dual_view_border_px", config_.display_dual_view.border_px},
+        {"dual_view_protocol", "experimental_not_official"}};
     root["optics_calibrated"] = false;
     root["vehicle_model_id"] = t.vehicle_model_id;
     root["vehicle_calibration_status"] = t.vehicle_calibration_status;
@@ -900,6 +922,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
         d["localization_pose_invalid"] = display->localization_pose_invalid;
         d["ground_truth_pose_fallback"] = display->ground_truth_pose_fallback;
         d["initial_pose_fallback"] = display->initial_pose_fallback;
+        d["dual_view_applied"] = display->dual_view_applied;
         d["pose_sample_time_ns"] = display->pose_sample_time_ns;
         d["pose_transform_identity"] = config_.vehicle_pose_transform.scale == 1.0 &&
                                        config_.vehicle_pose_transform.yaw_rad == 0.0 &&

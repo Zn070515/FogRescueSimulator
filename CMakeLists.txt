@@ -10,6 +10,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
 option(FOGRE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 if(FOGRE_WARNINGS_AS_ERRORS)
     if(MSVC)
@@ -52,6 +55,12 @@ add_subdirectory(src/core)
 add_subdirectory(src/algorithms)
 add_subdirectory(poc/workbench_demo)
 
+# C SDK example algorithm plugins (traditional CV / sensor fusion, C ABI v2).
+option(FOGRE_BUILD_EXAMPLES "Build C SDK example algorithm plugins" ON)
+if(FOGRE_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+
 # Optional formal renderer (raylib fetched via FetchContent; off by default).
 option(FOGRE_BUILD_RENDERER "Build formal optional renderer module (requires network for raylib)" OFF)
 # Optional graphical workbench main workspace; implies the formal renderer module.
@@ -72,6 +81,59 @@ endif()
 if(FOGRE_BUILD_RENDER_POC)
     add_subdirectory(poc/render_poc)
 endif()
+
+# Installable Developer Preview export (core + algorithms, headers, examples,
+# configs and docs) with a portable ZIP CPack package.
+install(TARGETS fogrescue_core fogrescue_algorithms
+    EXPORT FogRescueTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY include/fogrescue DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    PATTERN "render" EXCLUDE)
+install(EXPORT FogRescueTargets
+    FILE FogRescueTargets.cmake
+    NAMESPACE FogRescue::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/FogRescue)
+configure_package_config_file(
+    ${PROJECT_SOURCE_DIR}/cmake/FogRescueConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/FogRescueConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/FogRescue)
+write_basic_package_version_file(
+    ${PROJECT_BINARY_DIR}/FogRescueConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+install(FILES
+    ${PROJECT_BINARY_DIR}/FogRescueConfig.cmake
+    ${PROJECT_BINARY_DIR}/FogRescueConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/FogRescue)
+install(DIRECTORY config/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/FogRescue/config
+    FILES_MATCHING PATTERN "*.json" PATTERN "*.md")
+install(DIRECTORY examples/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/FogRescue/examples
+    FILES_MATCHING PATTERN "*.c" PATTERN "*.md")
+install(FILES
+    README.md docs/PLUGIN_CONTRACT.md docs/DEVELOPER_PREVIEW.md
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/FogRescue/docs)
+
+set(CPACK_PACKAGE_NAME "FogRescueSimulator-DeveloperPreview")
+set(CPACK_PACKAGE_VENDOR "FogRescueSimulator")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "FogRescue Simulator Developer Preview (experimental, uncalibrated C SDK and core)")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+if(CMAKE_SYSTEM_PROCESSOR)
+    set(FOGRE_PACKAGE_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+else()
+    set(FOGRE_PACKAGE_ARCH "unknown-arch")
+endif()
+set(CPACK_PACKAGE_FILE_NAME
+    "FogRescueSimulator-DeveloperPreview-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${FOGRE_PACKAGE_ARCH}")
+set(CPACK_GENERATOR "ZIP")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY
+    "FogRescueSimulator-DeveloperPreview-${PROJECT_VERSION}")
+include(CPack)
 
 enable_testing()
 add_subdirectory(tests)

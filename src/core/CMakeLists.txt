@@ -40,7 +40,9 @@ add_library(FogRescue::Core ALIAS fogrescue_core)
 target_include_directories(fogrescue_core
     PUBLIC
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+set_target_properties(fogrescue_core PROPERTIES EXPORT_NAME Core)
 target_include_directories(fogrescue_core SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/third_party
     ${PROJECT_SOURCE_DIR}/third_party/litert

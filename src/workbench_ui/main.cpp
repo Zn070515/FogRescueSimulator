@@ -135,6 +135,12 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     int record_frame_budget_mb = 8;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
+    bool dual_view_enabled = false;
+    bool dual_view_tuning_given = false;
+    fogrescue::core::DualViewCorner dual_view_corner = fogrescue::core::DualViewCorner::kTopRight;
+    double dual_view_fraction = 0.30;
+    double dual_view_margin = 0.02;
+    int dual_view_border_px = 2;
     std::string localization_policy = "hold";
     std::string virtual_task_pose = "ground_truth";
     bool collisions_enabled = false;
@@ -345,6 +351,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--multirate=on|off] [--decision-ms=F] [--control-ms=F] "
             "[--record-frame-pixels=on|off] [--record-frame-budget-mb=N] [--range-fog=<1/m>] "
             "[--localization=on|off] [--localization-policy=hold|initial|invalid|truth] "
+            "[--display-layout=single|dual] [--dual-view-corner=tr|tl|br|bl] "
+            "[--dual-view-fraction=F] [--dual-view-margin=F] [--dual-view-border-px=N] "
             "[--virtual-task-pose=ground_truth|observed] "
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
             "[--target-realtime] "
@@ -506,6 +514,47 @@ CliOptions parse_args(int argc, char** argv)
                 options.virtual_task_pose != "observed") {
                 throw std::invalid_argument("--virtual-task-pose must be ground_truth or observed");
             }
+        } else if (arg.rfind("--display-layout=", 0) == 0) {
+            const std::string value = arg.substr(17U);
+            if (value == "dual") {
+                options.dual_view_enabled = true;
+            } else if (value == "single") {
+                options.dual_view_enabled = false;
+            } else {
+                throw std::invalid_argument("--display-layout must be single or dual");
+            }
+        } else if (arg.rfind("--dual-view-corner=", 0) == 0) {
+            const std::string value = arg.substr(19U);
+            options.dual_view_tuning_given = true;
+            if (value == "tl") {
+                options.dual_view_corner = fogrescue::core::DualViewCorner::kTopLeft;
+            } else if (value == "tr") {
+                options.dual_view_corner = fogrescue::core::DualViewCorner::kTopRight;
+            } else if (value == "bl") {
+                options.dual_view_corner = fogrescue::core::DualViewCorner::kBottomLeft;
+            } else if (value == "br") {
+                options.dual_view_corner = fogrescue::core::DualViewCorner::kBottomRight;
+            } else {
+                throw std::invalid_argument("--dual-view-corner must be tr, tl, br or bl");
+            }
+        } else if (arg.rfind("--dual-view-fraction=", 0) == 0) {
+            options.dual_view_fraction = parse_double(arg.substr(21U), "dual-view fraction");
+            options.dual_view_tuning_given = true;
+            if (!(options.dual_view_fraction > 0.0) || options.dual_view_fraction > 0.8) {
+                throw std::invalid_argument("--dual-view-fraction must be in (0, 0.8]");
+            }
+        } else if (arg.rfind("--dual-view-margin=", 0) == 0) {
+            options.dual_view_margin = parse_double(arg.substr(19U), "dual-view margin");
+            options.dual_view_tuning_given = true;
+            if (options.dual_view_margin < 0.0 || options.dual_view_margin >= 0.25) {
+                throw std::invalid_argument("--dual-view-margin must be in [0, 0.25)");
+            }
+        } else if (arg.rfind("--dual-view-border-px=", 0) == 0) {
+            options.dual_view_border_px = parse_int(arg.substr(22U), "dual-view border pixels");
+            options.dual_view_tuning_given = true;
+            if (options.dual_view_border_px < 0 || options.dual_view_border_px > 32) {
+                throw std::invalid_argument("--dual-view-border-px must be in [0, 32]");
+            }
         } else if (arg.rfind("--target-service-ms=", 0) == 0) {
             options.target_service_ms = parse_double(arg.substr(20U), "target service time");
             if (options.target_service_ms < 0.0) {
@@ -602,6 +651,9 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.sensor_triggered_algorithm && !options.sensors_enabled) {
         throw std::invalid_argument("--sensor-triggered=on requires --sensors=on");
+    }
+    if (options.dual_view_tuning_given && !options.dual_view_enabled) {
+        throw std::invalid_argument("--dual-view-* options require --display-layout=dual");
     }
     if (options.auto_steps < 0 &&
         (!options.auto_params.empty() || !options.screenshot_path.empty() || options.auto_reset)) {
@@ -2566,6 +2618,12 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                    telemetry.vehicle_calibrated ? "CALIBRATED" : "UNCALIBRATED"),
                telemetry.vehicle_calibrated ? kColorGreen : kColorRed);
     draw_badge(font, bx, badge_y, "OPTICS UNCALIBRATED", kColorYellow);
+    if (session.config().display_dual_view.enabled) {
+        draw_badge(font, bx, badge_y,
+                   fmt("DISPLAY DUAL-VIEW EXP %s", fogrescue::core::dual_view_corner_name(
+                                                       session.config().display_dual_view.corner)),
+                   kColorOrange);
+    }
     const std::string active_algo_short =
         trim_to_width(font, session.active_algorithm_id(), 13.0f, 210.0f);
     draw_badge(font, bx, badge_y,
@@ -3134,6 +3192,11 @@ auto build_session_config(CliOptions const& options,
         options.virtual_task_pose == "observed"
             ? fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose
             : fogrescue::core::VirtualTaskPoseSource::kVirtualGroundTruth;
+    config.display_dual_view.enabled = options.dual_view_enabled;
+    config.display_dual_view.corner = options.dual_view_corner;
+    config.display_dual_view.inset_fraction = options.dual_view_fraction;
+    config.display_dual_view.margin_fraction = options.dual_view_margin;
+    config.display_dual_view.border_px = options.dual_view_border_px;
     if (options.sensors_enabled) {
         fogrescue::core::SensorSuiteConfig sensors;
         sensors.imu.enabled = true;

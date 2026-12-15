@@ -60,8 +60,15 @@ void validate_config(RendererConfig const& config)
     }
     validate_camera_pose(config.developer_camera, "developer");
     validate_camera_pose(config.referee_camera, "referee");
-    // Validate display schedule configuration eagerly.
-    (void)core::DisplayRefreshSchedule(config.display);
+    if (config.dual_view_camera.has_value()) {
+        validate_camera_pose(*config.dual_view_camera, "dual-view inset");
+    }
+    // Validate display schedule and experimental dual-view layout eagerly.
+    try {
+        (void)core::DisplayRefreshSchedule(config.display);
+    } catch (std::invalid_argument const& error) {
+        throw RenderInitError(std::string("invalid display configuration: ") + error.what());
+    }
     if (!finite(config.fog.density_per_m) || config.fog.density_per_m < 0.0) {
         throw RenderInitError("renderer fog density must be finite and non-negative");
     }
@@ -485,71 +492,10 @@ struct WorldRenderer::Impl
         rlPopMatrix();
     }
 
-    auto render_camera_image(core::WorldSnapshot const& snapshot, core::ViewKind view,
-                             core::TimeNs time_ns, std::uint64_t frame_id) -> RenderedImage
+    auto render_scene_pass(core::WorldSnapshot const& snapshot, core::ViewKind view,
+                           core::CameraPose const& camera_pose, bool localization_pose_invalid,
+                           core::TimeNs time_ns) -> RenderedImage
     {
-        if (!snapshot || !snapshot->scene) {
-            throw std::invalid_argument("render snapshot/scene must not be null");
-        }
-        core::Pose2D vehicle_pose = snapshot->physical.vehicle_pose;
-        bool measured_pose_used = false;
-        bool localization_pose_invalid = false;
-        bool ground_truth_pose_fallback = false;
-        bool initial_pose_fallback = false;
-        core::TimeNs pose_sample_time_ns = 0;
-        const bool competition_camera =
-            view == core::ViewKind::kCompetitionDisplay || view == core::ViewKind::kVehicleCamera;
-        if (config.use_measured_vehicle_pose && competition_camera) {
-            const MeasuredPose* latest = measured_pose_at_or_before(time_ns);
-            if (latest != nullptr && latest->valid) {
-                vehicle_pose = latest->pose;
-                measured_pose_used = true;
-                pose_sample_time_ns = latest->time_ns;
-            } else {
-                switch (config.localization_pose_policy) {
-                    case core::LocalizationPosePolicy::kGroundTruthFallback:
-                        vehicle_pose = core::map_physical_pose_to_virtual(
-                            snapshot->physical.vehicle_pose, config.vehicle_pose_transform);
-                        ground_truth_pose_fallback = true;
-                        break;
-                    case core::LocalizationPosePolicy::kInitialPose:
-                        vehicle_pose = config.initial_vehicle_pose;
-                        initial_pose_fallback = true;
-                        break;
-                    case core::LocalizationPosePolicy::kHoldLast:
-                        if (const MeasuredPose* previous =
-                                latest_valid_measured_pose_at_or_before(time_ns);
-                            previous != nullptr) {
-                            vehicle_pose = previous->pose;
-                            measured_pose_used = true;
-                            pose_sample_time_ns = previous->time_ns;
-                        } else {
-                            vehicle_pose = config.initial_vehicle_pose;
-                            initial_pose_fallback = true;
-                        }
-                        break;
-                    case core::LocalizationPosePolicy::kInvalidDisplay:
-                        vehicle_pose = config.initial_vehicle_pose;
-                        localization_pose_invalid = true;
-                        initial_pose_fallback = true;
-                        break;
-                }
-            }
-        }
-        core::CameraPose const camera_pose = [&]() -> core::CameraPose {
-            switch (view) {
-                case core::ViewKind::kDeveloper:
-                    return config.developer_camera;
-                case core::ViewKind::kReferee:
-                    return config.referee_camera;
-                case core::ViewKind::kCompetitionDisplay:
-                case core::ViewKind::kVehicleCamera:
-                    return core::camera_pose_from_vehicle_pose(vehicle_pose, config.vehicle_camera);
-            }
-            throw std::invalid_argument("unknown render view kind");
-        }();
-        validate_camera_pose(camera_pose, "render");
-
         {
             BeginTextureMode(target);
             ClearBackground(color_from_rgb(config.background_rgb));
@@ -661,6 +607,76 @@ struct WorldRenderer::Impl
         rendered.debug_overlay = core::view_allows_debug_overlay(view);
         rendered.algorithm_input_allowed = core::view_is_algorithm_input(view);
         rendered.optics_calibrated = false;
+        return rendered;
+    }
+
+    auto render_camera_image(core::WorldSnapshot const& snapshot, core::ViewKind view,
+                             core::TimeNs time_ns, std::uint64_t frame_id) -> RenderedImage
+    {
+        if (!snapshot || !snapshot->scene) {
+            throw std::invalid_argument("render snapshot/scene must not be null");
+        }
+        core::Pose2D vehicle_pose = snapshot->physical.vehicle_pose;
+        bool measured_pose_used = false;
+        bool localization_pose_invalid = false;
+        bool ground_truth_pose_fallback = false;
+        bool initial_pose_fallback = false;
+        core::TimeNs pose_sample_time_ns = 0;
+        const bool competition_camera =
+            view == core::ViewKind::kCompetitionDisplay || view == core::ViewKind::kVehicleCamera;
+        if (config.use_measured_vehicle_pose && competition_camera) {
+            const MeasuredPose* latest = measured_pose_at_or_before(time_ns);
+            if (latest != nullptr && latest->valid) {
+                vehicle_pose = latest->pose;
+                measured_pose_used = true;
+                pose_sample_time_ns = latest->time_ns;
+            } else {
+                switch (config.localization_pose_policy) {
+                    case core::LocalizationPosePolicy::kGroundTruthFallback:
+                        vehicle_pose = core::map_physical_pose_to_virtual(
+                            snapshot->physical.vehicle_pose, config.vehicle_pose_transform);
+                        ground_truth_pose_fallback = true;
+                        break;
+                    case core::LocalizationPosePolicy::kInitialPose:
+                        vehicle_pose = config.initial_vehicle_pose;
+                        initial_pose_fallback = true;
+                        break;
+                    case core::LocalizationPosePolicy::kHoldLast:
+                        if (const MeasuredPose* previous =
+                                latest_valid_measured_pose_at_or_before(time_ns);
+                            previous != nullptr) {
+                            vehicle_pose = previous->pose;
+                            measured_pose_used = true;
+                            pose_sample_time_ns = previous->time_ns;
+                        } else {
+                            vehicle_pose = config.initial_vehicle_pose;
+                            initial_pose_fallback = true;
+                        }
+                        break;
+                    case core::LocalizationPosePolicy::kInvalidDisplay:
+                        vehicle_pose = config.initial_vehicle_pose;
+                        localization_pose_invalid = true;
+                        initial_pose_fallback = true;
+                        break;
+                }
+            }
+        }
+        core::CameraPose const camera_pose = [&]() -> core::CameraPose {
+            switch (view) {
+                case core::ViewKind::kDeveloper:
+                    return config.developer_camera;
+                case core::ViewKind::kReferee:
+                    return config.referee_camera;
+                case core::ViewKind::kCompetitionDisplay:
+                case core::ViewKind::kVehicleCamera:
+                    return core::camera_pose_from_vehicle_pose(vehicle_pose, config.vehicle_camera);
+            }
+            throw std::invalid_argument("unknown render view kind");
+        }();
+        validate_camera_pose(camera_pose, "render");
+
+        RenderedImage rendered =
+            render_scene_pass(snapshot, view, camera_pose, localization_pose_invalid, time_ns);
         rendered.measured_pose_used = measured_pose_used;
         rendered.localization_pose_invalid = localization_pose_invalid;
         rendered.ground_truth_pose_fallback = ground_truth_pose_fallback;
@@ -669,11 +685,27 @@ struct WorldRenderer::Impl
         rendered.frame_id = frame_id;
 
         if (view == core::ViewKind::kCompetitionDisplay) {
-            core::RgbImage8 source;
-            source.width = rendered.width;
-            source.height = rendered.height;
-            source.pixels = std::move(rendered.pixels);
-            core::RgbImage8 composed = core::compose_display_image(source, config.display);
+            core::RgbImage8 main_source;
+            main_source.width = rendered.width;
+            main_source.height = rendered.height;
+            main_source.pixels = std::move(rendered.pixels);
+            core::RgbImage8 composed;
+            if (config.display.dual_view.enabled && !localization_pose_invalid) {
+                const core::CameraPose inset_camera = config.dual_view_camera.has_value()
+                                                          ? *config.dual_view_camera
+                                                          : config.referee_camera;
+                validate_camera_pose(inset_camera, "dual-view inset");
+                RenderedImage inset =
+                    render_scene_pass(snapshot, view, inset_camera, false, time_ns);
+                core::RgbImage8 inset_source;
+                inset_source.width = inset.width;
+                inset_source.height = inset.height;
+                inset_source.pixels = std::move(inset.pixels);
+                composed = core::compose_dual_view_image(main_source, inset_source, config.display);
+                rendered.dual_view_applied = true;
+            } else {
+                composed = core::compose_display_image(main_source, config.display);
+            }
             rendered.width = composed.width;
             rendered.height = composed.height;
             rendered.pixels = std::move(composed.pixels);

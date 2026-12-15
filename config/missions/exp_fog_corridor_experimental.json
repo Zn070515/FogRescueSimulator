@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "exp_fog_corridor_experimental",
+  "status": "experimental_not_official",
+  "rules": [
+    {
+      "id": "enter_fog_near",
+      "type": "enter_zone",
+      "zone_entity_id": "fog_zone_near",
+      "event_label": "entered_near_fog"
+    },
+    {
+      "id": "stay_fog_near_500ms",
+      "type": "stay_in_zone",
+      "zone_entity_id": "fog_zone_near",
+      "duration_ns": 500000000,
+      "event_label": "stayed_in_near_fog"
+    },
+    {
+      "id": "exit_fog_near",
+      "type": "exit_zone",
+      "zone_entity_id": "fog_zone_near",
+      "event_label": "exited_near_fog"
+    },
+    {
+      "id": "enter_fog_deep",
+      "type": "enter_zone",
+      "zone_entity_id": "fog_zone_deep",
+      "event_label": "entered_deep_fog"
+    },
+    {
+      "id": "stay_fog_deep_750ms",
+      "type": "stay_in_zone",
+      "zone_entity_id": "fog_zone_deep",
+      "duration_ns": 750000000,
+      "event_label": "stayed_in_deep_fog"
+    },
+    {
+      "id": "exit_fog_deep",
+      "type": "exit_zone",
+      "zone_entity_id": "fog_zone_deep",
+      "event_label": "exited_deep_fog"
+    },
+    {
+      "id": "collision_pedestrian_1",
+      "type": "collision",
+      "target_entity_id": "pedestrian_1",
+      "event_label": "virtual_pedestrian_contact"
+    },
+    {
+      "id": "collision_pedestrian_2",
+      "type": "collision",
+      "target_entity_id": "pedestrian_2",
+      "event_label": "virtual_pedestrian_contact"
+    },
+    {
+      "id": "session_timeout_60s",
+      "type": "timeout",
+      "duration_ns": 60000000000,
+      "event_label": "session_timeout"
+    }
+  ]
+}

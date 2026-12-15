@@ -52,6 +52,7 @@
 - [`adr/031-experiment-manifest-v2-and-replay-workspace.md`](adr/031-experiment-manifest-v2-and-replay-workspace.md) — 实验 Manifest v2（完整可复现配置元数据）与离线回放工作区（generation/时间/事件/播放/录制帧解码）
 - [`adr/032-local-ci-model-runtime-environment.md`](adr/032-local-ci-model-runtime-environment.md) — 本地/CI 模型运行库环境自动接入（pip 安装 ONNX Runtime/LiteRT、环境发射脚本、CI 注入与 cross 隔离）
 - [`adr/033-system-semantics-sprint.md`](adr/033-system-semantics-sprint.md) — System Semantics Sprint（Target Execution Service 与因果队列、三态位姿契约、定位失效策略、多速率任务、编码器基准、Manifest v3 哈希与回放排序）
+- [`adr/034-developer-preview-and-experimental-scenes.md`](adr/034-developer-preview-and-experimental-scenes.md) — Developer Preview、C SDK 示例、实验场景包与可配置双视角（默认关闭/非官方协议、install/export/CPack）
 
 ## 验证报告
 
@@ -98,6 +99,13 @@
 - [`reports/2026-12-15-experiment-replay-and-manifest.md`](reports/2026-12-15-experiment-replay-and-manifest.md) — Experiment Manifest v2 与 Replay Workspace（离线回放页、generation/时间/事件/播放、录制帧解码）验证报告
 - [`reports/2026-12-15-local-ci-model-runtime-environment.md`](reports/2026-12-15-local-ci-model-runtime-environment.md) — 本地 CI 环境补全（WSL/Windows 运行库、工具链安装、全预设无跳过与 LoongArch/QEMU 验证）报告
 - [`reports/2026-12-15-system-semantics-sprint.md`](reports/2026-12-15-system-semantics-sprint.md) — System Semantics Sprint 验证报告（Target Timing、虚实位姿契约、定位策略、多速率调度、Manifest v3/回放/录制预算）
+- [`reports/2026-12-15-developer-preview-sprint.md`](reports/2026-12-15-developer-preview-sprint.md) — Developer Preview / 实验场景库 / C SDK 示例 / 可配置双视角 / CPack ZIP 验证报告
+
+## 其他文档
+
+- [`DEVELOPER_PREVIEW.md`](DEVELOPER_PREVIEW.md) — Developer Preview 运行与打包说明、C SDK 示例、实验场景库、双视角实验 CLI 与已知限制
+- [`PLUGIN_CONTRACT.md`](PLUGIN_CONTRACT.md) — 外部算法插件 C ABI v1/v2 契约与示例插件说明
+- [`REVIEW_ARCHITECTURE.md`](REVIEW_ARCHITECTURE.md) — 问题审阅架构规则
 
 ## 基线与配置
 

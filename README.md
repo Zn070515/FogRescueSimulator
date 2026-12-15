@@ -30,8 +30,9 @@
 - **LoongArch64 架构验证**：新增 `linux-loongarch64-cross` CMake preset 与 CI `loongarch64-cross` job，使用 LoongArch64 交叉工具链编译 core/algorithms、C ABI 插件与测试，并在 `qemu-loongarch64-static` 下运行全部测试；`fogre_behavior_probe` 输出固定 JSON，由 `tools/check_arch_behavior.py` 比较原生 x86_64 与 LoongArch64 的离散/浮点行为差异（当前 232 字段/68 浮点全部等价）；图形工作台仍仅在 PC 开发环境运行，不纳入 LoongArch 交叉构建。
 
 - **目标芯片算法服务时序（Target Timing，实验/未标定）**：新增 `TargetTimingScheduler` 与 Runtime 集成，模拟单服务台串行目标处理时间与 latest-wins pending 队列；结果在真实计算完成且目标完成时间到达后才应用，`--target-service-ms=<ms>` / `--target-realtime` 配置，实验日志/遥测/状态导出分别记录 PC 墙钟耗时、目标开始/完成时间与 deadline miss，不宣称仿真真实龙芯微架构；
+- **Developer Preview、C SDK 与实验场景包**：`examples/algorithms/` 提供无依赖 C ABI v2 示例插件（传统 CV 道路质心转向 + IMU/编码器/距离限速、无帧传感器融合限速）；CMake install/export（`find_package(FogRescue CONFIG REQUIRED)` 链接 `FogRescue::Core` / `FogRescue::Algorithms`）与 CPack ZIP 包（含头文件、静态库、示例 DLL/SO、配置与文档）；新增 `config/scenes/exp_intersection_signs.json`（交叉口/斑马线/停止线/标牌/QR/雾区/物理桶/虚拟行人）与 `config/scenes/exp_fog_corridor.json`（雾区走廊/路肩/双雾区/标牌/路障/虚拟行人）及配套实验任务；实验性可配置双视角显示（`DualViewDisplayConfig`、`--display-layout=dual --dual-view-corner=tr|tl|br|bl --dual-view-fraction=F --dual-view-margin=F --dual-view-border-px=N`，默认关闭，非官方协议），主视角 + 可配置副视角画中画经核心合成进入比赛显示/拍屏链路，状态与 Manifest 显式记录 `experimental_not_official`；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md)；
 
-**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 传感器/定位传输；图形化工作台的场景编辑/回放界面；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）；正式官方任务规则/评分/HIL 适配。
+**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、长时连续视觉回放的独立二进制帧存储；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆运动学与闭环标定（A11/A12 保持 BLOCKED/未标定）；正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -72,6 +73,25 @@ ctest --preset linux-gcc-debug
 ```powershell
 build/windows-msvc-debug/poc/workbench_demo/fogrescue_workbench_demo.exe config/scenes/demo_fog_rescue.json build/workbench_demo_out
 # 输出 build/workbench_demo_out/experiment.json 与 experiment.csv
+```
+
+### Developer Preview 打包与示例插件（C SDK）
+
+默认构建同时生成两个 C ABI v2 示例插件；可生成可分发 ZIP 包并查看 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 中的 C SDK、实验场景库与实验双视角说明：
+
+```powershell
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release
+cmake --build build/windows-msvc-release --target package
+# 产物：build/windows-msvc-release/FogRescueSimulator-DeveloperPreview-*.zip
+
+# 在图形工作台中以插件模式运行实验路口场景（需先生成 QR 占位贴图并构建 GUI）
+uv run --extra poc python tools/poc/generate_qr_asset.py build/qr_exp_int.png EXP-INT-0001
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/preview_int "EXP-INT-0001=build/qr_exp_int.png" --active-algorithm=plugin --algorithm-plugin=build/render-poc/examples/fogrescue_example_cv_road_centering.dll --sensors=on --mission=config/missions/exp_intersection_signs_experimental.json --auto-steps=160 --screenshot=build/preview_int/workbench.png --hidden
+
+# 实验性双视角显示（默认关闭，非官方协议）
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/demo_fog_rescue.json build/preview_dual "ES1-142-B-P4=build/render_poc/qr.png" --display-layout=dual --dual-view-corner=tr --dual-view-fraction=0.30 --auto-steps=120 --screenshot=build/preview_dual/workbench.png --hidden
+uv run --extra poc python tools/poc/verify_workbench_gui.py build/preview_dual --screenshot build/preview_dual/workbench.png --expect-dual-view --expect-dual-view-corner tr
 ```
 
 ### Python 工具环境（uv）
@@ -176,10 +196,12 @@ FogRescueSimulator/
 │   ├── adr/               # 架构决策记录
 │   └── reports/           # 工具链探测与构建/测试验证记录
 ├── spec/                  # 机器可读需求索引与样例配置草案（未标定）
-├── include/fogrescue/     # 公共头文件（c_api / core / algorithms）
+├── cmake/                 # find_package(FogRescue) 导出配置模板
+├── examples/              # C SDK 示例算法源码与 CMake（C ABI v2，默认构建）
+├── include/fogrescue/     # 公共头文件（c_api / core / algorithms / render）
 ├── src/core/              # 核心仿真库（时钟、事件、延迟、噪声、相机、观察帧、场景、运行时、C ABI 适配）
 ├── src/algorithms/        # 算法实现（DemoVisionAlgorithm、OnnxModelAlgorithm；独立库 FogRescue::Algorithms）
-├── tests/                 # CTest 测试套件（33 项；ONNX/LiteRT 运行库相关推理项在无运行库时 Skipped）
+├── tests/                 # CTest 测试套件（43 项；ONNX/LiteRT 运行库相关推理项在无运行库配置时 Skipped）
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API、LiteRT C API 头文件）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
@@ -192,6 +214,7 @@ FogRescueSimulator/
 - 文档总索引：[`docs/README.md`](docs/README.md)
 - 架构决策记录：[`docs/adr/`](docs/adr/README.md)
 - 验证报告：[`docs/reports/`](docs/reports/)
+- Developer Preview / C SDK 说明：[`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md)、[`docs/PLUGIN_CONTRACT.md`](docs/PLUGIN_CONTRACT.md)
 - 开发与验收约定：[`AGENTS.md`](AGENTS.md)、[`docs/08_DELIVERY_AND_TESTS.md`](docs/08_DELIVERY_AND_TESTS.md)
 - 机器可读草案：[`spec/README.md`](spec/README.md)
 

@@ -46,6 +46,7 @@ struct RenderedImage
     bool localization_pose_invalid = false;
     bool ground_truth_pose_fallback = false;
     bool initial_pose_fallback = false;
+    bool dual_view_applied = false;
     core::TimeNs pose_sample_time_ns = 0;
     std::uint64_t frame_id = 0;
 
@@ -73,6 +74,10 @@ struct RendererConfig
 
     /// Fixed-resolution virtual competition display (experimental timing/layout).
     core::DisplayConfig display{};
+    /// Optional camera for the experimental dual-view inset. When unset, the
+    /// referee camera is used. The official dual-view protocol/layout is not
+    /// confirmed; an inset is rendered only when display.dual_view.enabled.
+    std::optional<core::CameraPose> dual_view_camera{};
     /// Experimental screen-capture camera (exposure/readout/distortion).
     core::ScreenCaptureCameraConfig capture{};
     /// Experimental fog-zone optics.

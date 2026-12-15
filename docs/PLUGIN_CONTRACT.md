@@ -35,3 +35,8 @@
 
 - 宿主侧已有：`AlgorithmSlot` 延迟旧后端 `on_shutdown` 直到在途 `on_step` 返回；异步 worker 线程 `stop/join`；实验/运行日志与状态导出；C ABI 结构版本/大小校验；debug sink 异常与输出上限；C 头文件字段顺序静态断言。
 - 未实现：ABI 长度化字符串、场外定位传输（需规则确认）、沙箱隔离、插件崩溃隔离（插件段错误会终止宿主进程）、跨编译器 ABI 兼容性自动检测。
+
+## 6. 示例插件与 Developer Preview
+
+- `examples/algorithms/cv_road_centering.c` 与 `examples/algorithms/sensor_fusion_speed_guard.c` 是仅依赖 C ABI 头文件与标准 C 库的 v2 示例；默认 CMake 构建生成 `fogrescue_example_cv_road_centering` / `fogrescue_example_sensor_fusion_speed_guard` 共享库，并由 `core.sdk_examples` 通过 `DynamicAlgorithm` 真实加载验证。
+- Developer Preview ZIP 包将示例动态库置于 `bin/`，头文件置于 `include/fogrescue/`，配置与文档置于 `share/FogRescue/`；完整说明、命令行示例与未标定限制见 [`DEVELOPER_PREVIEW.md`](DEVELOPER_PREVIEW.md)。

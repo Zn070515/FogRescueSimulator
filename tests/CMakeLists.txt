@@ -54,6 +54,21 @@ fogrescue_add_test(test_collision test_collision.cpp core.collision)
 fogrescue_add_test(test_geometry test_geometry.cpp core.geometry)
 fogrescue_add_test(test_target_timing test_target_timing.cpp core.target_timing)
 fogrescue_add_test(test_runtime_control test_runtime_control.cpp core.runtime_control)
+fogrescue_add_test(test_config_pack test_config_pack.cpp core.config_pack)
+target_compile_definitions(test_config_pack PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+if(TARGET fogrescue_example_cv_road_centering AND TARGET fogrescue_example_sensor_fusion_speed_guard)
+    fogrescue_add_test(test_sdk_examples test_sdk_examples.cpp core.sdk_examples)
+    target_compile_definitions(test_sdk_examples PRIVATE
+        FOGRE_EXAMPLE_CV_PATH="$<TARGET_FILE:fogrescue_example_cv_road_centering>"
+        FOGRE_EXAMPLE_FUSION_PATH="$<TARGET_FILE:fogrescue_example_sensor_fusion_speed_guard>"
+    )
+    add_dependencies(test_sdk_examples
+        fogrescue_example_cv_road_centering
+        fogrescue_example_sensor_fusion_speed_guard)
+    set_tests_properties(core.sdk_examples PROPERTIES TIMEOUT 120
+        LABELS "core;integration;plugin;sdk")
+endif()
 
 set(FOGRE_ORT_LIBRARY "" CACHE FILEPATH "Optional ONNX Runtime shared library path for inference tests")
 fogrescue_add_test(test_onnx_model test_onnx_model.cpp core.onnx_model)
