@@ -1,6 +1,7 @@
 // Dynamic entity runtime states: static SceneDefinition + scripted runtime
 // entity states committed atomically into WorldSnapshot and reset handling.
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -10,6 +11,8 @@
 #include "fogrescue/core/entity_dynamics.hpp"
 #include "fogrescue/core/runtime.hpp"
 
+using fogrescue::core::EntityBehaviorMode;
+using fogrescue::core::EntityBehaviorSpec;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityDynamicsConfig;
 using fogrescue::core::EntityDynamicsEngine;
@@ -23,6 +26,7 @@ using fogrescue::core::EntityStateUpdate;
 using fogrescue::core::RuntimeConfig;
 using fogrescue::core::SceneDefinition;
 using fogrescue::core::SimulationRuntime;
+using fogrescue::core::TimeNs;
 using fogrescue::core::Vec3;
 using fogrescue::core::WorldLayer;
 
@@ -322,6 +326,178 @@ int main()
         if (reset_ped != nullptr) {
             FOGRE_CHECK_NEAR(reset_ped->position_m.x, 1.0, 1e-12);
         }
+    }
+
+    // Experimental dwell patrol behavior: dwell at waypoints pauses movement;
+    // ping-pong reversal resumes afterwards; legacy update ignores dwell state.
+    {
+        EntityDynamicsConfig behavior_config;
+        EntityBehaviorSpec patrol;
+        patrol.entity_id = "pedestrian_1";
+        patrol.behavior = EntityBehaviorMode::kDwellPatrol;
+        patrol.path_mode = EntityPathMode::kPingPong;
+        patrol.speed_mps = 1.0;
+        patrol.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        patrol.dwell_times_s = {0.5, 0.5};
+        behavior_config.behaviors.push_back(patrol);
+        EntityDynamicsEngine engine(*scene, behavior_config, 0);
+        auto position_at = [&](TimeNs dt_ns, fogrescue::core::Pose2D vehicle = {}) -> double {
+            const auto update = engine.update_step(0, dt_ns, vehicle);
+            const EntityRuntimeState* state = find_state(update.virtual_entities, "pedestrian_1");
+            FOGRE_CHECK(state != nullptr);
+            return state != nullptr ? state->position_m.x : -1.0;
+        };
+        FOGRE_CHECK_NEAR(position_at(0), 1.0, 1e-12);
+        FOGRE_CHECK_NEAR(position_at(250'000'000), 1.25, 1e-12);
+        FOGRE_CHECK_NEAR(position_at(500'000'000), 1.75, 1e-12);
+        // Arrives at x=2 at 1.0s total; remaining 0.25s < 0.5s dwell -> paused.
+        FOGRE_CHECK_NEAR(position_at(500'000'000), 2.0, 1e-12);
+        // Consume remaining dwell without movement.
+        FOGRE_CHECK_NEAR(position_at(250'000'000), 2.0, 1e-12);
+        // Resume reverse travel along ping-pong path.
+        FOGRE_CHECK_NEAR(position_at(250'000'000), 1.75, 1e-12);
+        // Legacy stateless update ignores dwell/yield state.
+        const auto legacy = engine.update(1'000'000'000);
+        const auto* legacy_state = find_state(legacy.virtual_entities, "pedestrian_1");
+        FOGRE_CHECK(legacy_state != nullptr);
+        if (legacy_state != nullptr) {
+            FOGRE_CHECK_NEAR(legacy_state->position_m.x, 2.0, 1e-9);
+        }
+        engine.reset(0);
+        FOGRE_CHECK_NEAR(position_at(250'000'000), 1.25, 1e-12);
+    }
+
+    // Yield-to-vehicle behavior: pauses while vehicle is within radius, resumes
+    // after resume_delay_s once clear; start_delay holds at initial position.
+    {
+        EntityDynamicsConfig yield_config;
+        EntityBehaviorSpec yielder;
+        yielder.entity_id = "pedestrian_1";
+        yielder.behavior = EntityBehaviorMode::kYieldToVehicle;
+        yielder.path_mode = EntityPathMode::kPingPong;
+        yielder.speed_mps = 1.0;
+        yielder.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{3.0, 1.0, 0.0}};
+        yielder.start_delay_s = 0.5;
+        yielder.yield_distance_m = 1.0;
+        yielder.resume_delay_s = 0.5;
+        yield_config.behaviors.push_back(yielder);
+        EntityDynamicsEngine engine(*scene, yield_config, 0);
+        const fogrescue::core::Pose2D near_vehicle{1.0, 1.0, 0.0};
+        const fogrescue::core::Pose2D far_vehicle{10.0, 10.0, 0.0};
+        auto pos = [&](TimeNs dt_ns, fogrescue::core::Pose2D vehicle) -> double {
+            const auto update = engine.update_step(0, dt_ns, vehicle);
+            const EntityRuntimeState* state = find_state(update.virtual_entities, "pedestrian_1");
+            FOGRE_CHECK(state != nullptr);
+            return state != nullptr ? state->position_m.x : -1.0;
+        };
+        // Start delay 0.5s: first 0.25s consumes delay only.
+        FOGRE_CHECK_NEAR(pos(250'000'000, far_vehicle), 1.0, 1e-12);
+        FOGRE_CHECK_NEAR(pos(250'000'000, far_vehicle), 1.0, 1e-12);
+        FOGRE_CHECK_NEAR(pos(500'000'000, far_vehicle), 1.5, 1e-12);
+        // Vehicle approaches within 1.0m: entity yields immediately at current x.
+        FOGRE_CHECK_NEAR(pos(1'000'000'000, fogrescue::core::Pose2D{1.5, 1.2, 0.0}), 1.5, 1e-12);
+        // Still near -> remains paused.
+        FOGRE_CHECK_NEAR(pos(1'000'000'000, near_vehicle), 1.5, 1e-12);
+        // Vehicle leaves: resume delay 0.5s must elapse before movement.
+        FOGRE_CHECK_NEAR(pos(250'000'000, far_vehicle), 1.5, 1e-12);
+        FOGRE_CHECK_NEAR(pos(250'000'000, far_vehicle), 1.5, 1e-12);
+        FOGRE_CHECK_NEAR(pos(500'000'000, far_vehicle), 2.0, 1e-12);
+        // Negative dt is rejected.
+        bool negative_threw = false;
+        try {
+            (void)engine.update_step(0, -1, far_vehicle);
+        } catch (std::invalid_argument const&) {
+            negative_threw = true;
+        }
+        FOGRE_CHECK(negative_threw);
+    }
+
+    // Behavior validation and strict JSON loader.
+    {
+        auto rejects = [&](EntityDynamicsConfig const& config) -> bool {
+            try {
+                EntityDynamicsEngine engine(*scene, config, 0);
+                (void)engine;
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+        EntityBehaviorSpec valid;
+        valid.entity_id = "pedestrian_1";
+        valid.speed_mps = 1.0;
+        valid.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        EntityDynamicsConfig base;
+        base.behaviors.push_back(valid);
+        FOGRE_CHECK(!rejects(base));
+
+        auto bad = base;
+        bad.behaviors[0].entity_id = "unknown";
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].dwell_times_s = {0.1};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].dwell_times_s = {-0.1, 0.1};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].behavior = EntityBehaviorMode::kYieldToVehicle;
+        bad.behaviors[0].yield_distance_m = 0.0;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].yield_distance_m = 0.5;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].speed_mps = 0.0;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].waypoints[1] = bad.behaviors[0].waypoints[0];
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors.push_back(valid);
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        EntityMotionSpec conflict_motion;
+        conflict_motion.entity_id = "pedestrian_1";
+        conflict_motion.velocity_mps = Vec3{0.1, 0.0, 0.0};
+        bad.motions.push_back(conflict_motion);
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        EntityPathSpec conflict_path;
+        conflict_path.entity_id = "pedestrian_1";
+        conflict_path.speed_mps = 1.0;
+        conflict_path.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        bad.paths.push_back(conflict_path);
+        FOGRE_CHECK(rejects(bad));
+
+        const auto loaded = fogrescue::core::load_entity_behaviors_from_file(
+            std::filesystem::path(FOGRE_SOURCE_DIR) / "config" / "behaviors" /
+            "exp_intersection_pedestrians.json");
+        FOGRE_CHECK(loaded.size() == 2U);
+        if (loaded.size() == 2U) {
+            FOGRE_CHECK(loaded[0].entity_id == "pedestrian_1");
+            FOGRE_CHECK(loaded[0].behavior == EntityBehaviorMode::kYieldToVehicle);
+            FOGRE_CHECK_NEAR(loaded[0].yield_distance_m, 0.55, 1e-12);
+            FOGRE_CHECK(loaded[0].dwell_times_s.size() == 2U);
+            FOGRE_CHECK(loaded[1].entity_id == "pedestrian_2");
+            FOGRE_CHECK(loaded[1].behavior == EntityBehaviorMode::kDwellPatrol);
+            FOGRE_CHECK(loaded[1].dwell_times_s.size() == 3U);
+        }
+        auto rejects_json = [](std::string const& text) {
+            try {
+                (void)fogrescue::core::load_entity_behaviors_from_json(text);
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+        FOGRE_CHECK(rejects_json(R"({"schema_version":1,"status":"experimental","behaviors":[]})"));
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":1,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"pingpong","behavior":"yield_to_vehicle"}]})"));
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":1,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"dwell_patrol","unknown":1}]})"));
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":2,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"dwell_patrol"}]})"));
     }
 
     return fogrescue::test::summary("test_entity_dynamics");

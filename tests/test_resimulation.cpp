@@ -28,6 +28,8 @@ using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
 using fogrescue::core::CollisionConfig;
 using fogrescue::core::DynamicAlgorithm;
+using fogrescue::core::EntityBehaviorMode;
+using fogrescue::core::EntityBehaviorSpec;
 using fogrescue::core::EntityDynamicsConfig;
 using fogrescue::core::EntityMotionSpec;
 using fogrescue::core::EntityPathMode;
@@ -703,6 +705,108 @@ int main()
             bad.experiment_path = bad_kin_log;
             (void)load_resimulation_plan(bad);
         }));
+    }
+
+    // Experimental actor behavior reconstruction: a yielding pedestrian pauses
+    // while the vehicle approaches and collides; replaying with the rebuilt
+    // behavior reproduces the collision and normalized event stream.
+    {
+        const auto behavior_dir = temp_dir / "behavior_resim";
+        std::filesystem::create_directories(behavior_dir);
+        const auto behavior_log = behavior_dir / "experiment.json";
+        const auto behavior_sidecar = behavior_dir / "experiment.frames.bin";
+        constexpr char const* kBehaviorSceneJson = R"({
+          "schema_version": 1,
+          "id": "behavior_resim_scene",
+          "status": "experimental_not_official",
+          "arena": {"width_m": 3.0, "height_m": 2.0},
+          "entities": [
+            {"id": "pedestrian_1", "layer": "virtual", "kind": "virtual_entity",
+             "shape": "box", "position_m": [0.3, 0.0, 0.0], "yaw_rad": 0.0,
+             "extent_m": [0.2, 0.2, 0.5], "collidable": false,
+             "virtual_collidable": true, "visible": true,
+             "observation_visible": true, "sensor_visible": false,
+             "label": "pedestrian"}
+          ]
+        })";
+        const auto behavior_scene = fogrescue::core::load_scene_from_json(kBehaviorSceneJson);
+        EntityDynamicsConfig dynamics;
+        EntityBehaviorSpec behavior;
+        behavior.entity_id = "pedestrian_1";
+        behavior.behavior = EntityBehaviorMode::kYieldToVehicle;
+        behavior.path_mode = EntityPathMode::kLoop;
+        behavior.speed_mps = 0.4;
+        behavior.waypoints = {Vec3{0.3, 0.0, 0.0}, Vec3{0.3, 1.0, 0.0}};
+        behavior.yield_distance_m = 0.5;
+        behavior.resume_delay_s = 0.1;
+        dynamics.behaviors.push_back(behavior);
+
+        TestVehicleStub stub(TestVehicleStubConfig{1.0}, Pose2D{0.0, 0.0, 0.0});
+        WorkbenchConfig config;
+        config.runtime.session.scene =
+            std::make_shared<fogrescue::core::SceneDefinition>(behavior_scene);
+        config.runtime.session.master_seed = 5ULL;
+        config.runtime.session.physics_step_ns = 10'000'000;
+        config.runtime.observation.base_delay_ns = 0;
+        config.runtime.observation.max_jitter_ns = 0;
+        config.runtime.command.base_delay_ns = 0;
+        config.runtime.command.max_jitter_ns = 0;
+        config.runtime.vehicle = &stub;
+        config.runtime.entity_dynamics = dynamics;
+        CollisionConfig collisions;
+        collisions.enabled = true;
+        collisions.vehicle_radius_m = 0.15;
+        config.runtime.collisions = collisions;
+        config.log.max_events = 1024;
+        config.frame_store.enabled = true;
+        config.frame_store.path = behavior_sidecar;
+        config.frame_store.max_bytes = 1024U * 1024U;
+        config.frame_store.frame_stride = 1U;
+        config.metadata.scenario_id = behavior_scene.id;
+        config.metadata.scenario_json = kBehaviorSceneJson;
+        config.metadata.algorithm_id = "ConstantSteerAlgorithm";
+        config.metadata.renderer_config_json =
+            Json{{"initial_virtual_vehicle_pose", {{"x_m", 0.0}, {"y_m", 0.0}, {"yaw_rad", 0.0}}}}
+                .dump();
+        ConstantSteerAlgorithm original_algorithm;
+        original_algorithm.steering_rad = 0.0;
+        original_algorithm.speed_mps = 1.0;
+        {
+            WorkbenchController controller(config, original_algorithm);
+            const Frame frame = make_frame(1, controller.runtime().generation(), 0, 0);
+            FOGRE_CHECK(controller.submit_frame(frame) == FrameSubmissionResult::kAccepted);
+            FOGRE_CHECK(advance_to(controller, 500'000'000));
+            controller.save_experiment_json(behavior_log);
+        }
+        ResimulationOptions behavior_options;
+        behavior_options.experiment_path = behavior_log;
+        const ResimulationPlan behavior_plan = load_resimulation_plan(behavior_options);
+        FOGRE_CHECK(behavior_plan.workbench_config.runtime.entity_dynamics.has_value());
+        if (behavior_plan.workbench_config.runtime.entity_dynamics.has_value()) {
+            const auto& behaviors =
+                behavior_plan.workbench_config.runtime.entity_dynamics->behaviors;
+            FOGRE_CHECK(behaviors.size() == 1U);
+            if (behaviors.size() == 1U) {
+                FOGRE_CHECK(behaviors[0].entity_id == "pedestrian_1");
+                FOGRE_CHECK(behaviors[0].behavior == EntityBehaviorMode::kYieldToVehicle);
+                FOGRE_CHECK_NEAR(behaviors[0].yield_distance_m, 0.5, 1e-12);
+                FOGRE_CHECK_NEAR(behaviors[0].resume_delay_s, 0.1, 1e-12);
+                FOGRE_CHECK(behaviors[0].waypoints.size() == 2U);
+            }
+        }
+        FOGRE_CHECK(has_event_kind(behavior_plan, "collision"));
+        ConstantSteerAlgorithm resim_algorithm;
+        resim_algorithm.steering_rad = 0.0;
+        resim_algorithm.speed_mps = 1.0;
+        const ResimulationResult result =
+            run_resimulation(behavior_plan, resim_algorithm, "ConstantSteerAlgorithm");
+        FOGRE_CHECK(result.ok);
+        if (!result.ok) {
+            FOGRE_CHECK(result.error.empty());
+        }
+        FOGRE_CHECK(result.matches_original);
+        FOGRE_CHECK(result.mismatched_events == 0U);
+        FOGRE_CHECK(result.frames_submitted == 1U);
     }
 
     std::filesystem::remove_all(temp_dir, ignored);

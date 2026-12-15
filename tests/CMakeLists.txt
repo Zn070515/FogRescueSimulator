@@ -48,6 +48,8 @@ target_compile_definitions(test_mission PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOUR
 fogrescue_add_test(test_c_algorithm_adapter test_c_algorithm_adapter.cpp core.c_algorithm_adapter)
 fogrescue_add_test(test_algorithm_slot test_algorithm_slot.cpp core.algorithm_slot)
 fogrescue_add_test(test_entity_dynamics test_entity_dynamics.cpp core.entity_dynamics)
+target_compile_definitions(test_entity_dynamics PRIVATE
+    FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_sensors test_sensors.cpp core.sensors)
 fogrescue_add_test(test_localization test_localization.cpp core.localization)
 fogrescue_add_test(test_collision test_collision.cpp core.collision)

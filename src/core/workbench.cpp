@@ -320,6 +320,28 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
             paths.push_back(std::move(item));
         }
         dynamics["paths"] = std::move(paths);
+        Json behaviors = Json::array();
+        for (auto const& behavior : config.runtime.entity_dynamics->behaviors) {
+            Json item = Json::object();
+            item["entity_id"] = behavior.entity_id;
+            item["behavior"] = behavior.behavior == EntityBehaviorMode::kYieldToVehicle
+                                   ? "yield_to_vehicle"
+                                   : "dwell_patrol";
+            item["path_mode"] =
+                behavior.path_mode == EntityPathMode::kPingPong ? "pingpong" : "loop";
+            item["speed_mps"] = behavior.speed_mps;
+            item["start_delay_s"] = behavior.start_delay_s;
+            item["yield_distance_m"] = behavior.yield_distance_m;
+            item["resume_delay_s"] = behavior.resume_delay_s;
+            item["dwell_times_s"] = behavior.dwell_times_s;
+            Json points = Json::array();
+            for (auto const& point : behavior.waypoints) {
+                points.push_back(Json{{"x_m", point.x}, {"y_m", point.y}, {"z_m", point.z}});
+            }
+            item["waypoints"] = std::move(points);
+            behaviors.push_back(std::move(item));
+        }
+        dynamics["behaviors"] = std::move(behaviors);
     }
     run["entity_dynamics"] = std::move(dynamics);
     run["sensor_triggered_algorithm"] = config.runtime.sensor_triggered_algorithm;

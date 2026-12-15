@@ -269,7 +269,8 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
     if (config_.entity_dynamics.has_value()) {
         entity_engine_ = std::make_unique<EntityDynamicsEngine>(
             *config_.session.scene, *config_.entity_dynamics, session_.now_ns());
-        session_.set_entity_states(entity_engine_->update(session_.now_ns()));
+        session_.set_entity_states(entity_engine_->update_step(
+            session_.now_ns(), 0, session_.current_snapshot()->physical.vehicle_pose));
     }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;
@@ -468,7 +469,7 @@ auto SimulationRuntime::step_physics() -> bool
     EntityStateUpdate entity_update;
     const WorldSnapshot before_snapshot = session_.current_snapshot();
     if (entity_engine_ != nullptr) {
-        entity_update = entity_engine_->update(step_target);
+        entity_update = entity_engine_->update_step(step_target, step_ns, next_pose);
     } else {
         entity_update.physical_entities = before_snapshot->physical.entity_states;
         entity_update.virtual_entities = before_snapshot->virtual_world.entity_states;
@@ -701,7 +702,8 @@ void SimulationRuntime::reset(TimeNs start_ns)
     }
     if (entity_engine_ != nullptr) {
         entity_engine_->reset(start_ns);
-        session_.set_entity_states(entity_engine_->update(start_ns));
+        session_.set_entity_states(entity_engine_->update_step(
+            start_ns, 0, session_.current_snapshot()->physical.vehicle_pose));
     }
     if (vehicle_ != nullptr) {
         Pose2D pose = session_.current_snapshot()->physical.vehicle_pose;

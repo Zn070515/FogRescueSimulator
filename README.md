@@ -34,8 +34,9 @@
 - **二进制帧旁路存储与回放（FGFS v1）**：`ExperimentFrameStore` / `FrameStoreReader` 将观测帧像素写入独立侧车文件 `experiment.frames.bin`（逐帧 CRC-32、按 `record_index` 索引、`frame_stride` 抽帧、`max_bytes` 硬上限，支持 `drop_new` 与 `drop_oldest` 原地压缩淘汰），观测事件只保留紧凑 `frame_store` 引用，不再用 Base64 膨胀 JSON；Manifest 升级为 v4 并记录 frame_store 身份；工作台 CLI `--frame-store=on|off --frame-store-budget-mb=N --frame-store-stride=N --frame-store-overflow=drop_oldest|drop_new`，状态 JSON 导出存储统计；Replay Workspace 自动加载侧车并按引用校验/解码，显式报告缺失、损坏 CRC、无效文件名与已淘汰记录，同时兼容旧 Base64 日志；长时录制可通过较小 stride 与有界预算控制磁盘占用；
 - **离线确定性重仿真与算法替换分支**：新增 `core/resimulation` 与 `fogrescue_resim` CLI（默认构建并安装到 Developer Preview `bin/`）：从 Manifest 重建场景/运行时/传感器/定位/碰撞/任务/多速率/目标时序/`TestVehicleStub` 或 `ExperimentalKinematicVehicleModel` 参数与初始位姿等配置，按原始提交时间注入录制帧（FGFS 侧车或旧内联 Base64，不合成像素），在全新确定性同步运行时上重执行并归一化对比事件（剔除挂钟耗时/代际/像素存储字段），支持同算法复现验证（`--require-match`）以及替换为 Demo/C ABI 插件/ONNX/TFLite 模型的分支实验；日志不完整/异步/中途参数变更或算法切换/已交付帧缺像素/非尾随缺帧均显式拒绝，末尾未观测 pending 帧后缀跳过并告警；详见 [`docs/DEVELOPER_PREVIEW.md`](docs/DEVELOPER_PREVIEW.md) 与 `docs/adr/036-offline-resimulation-and-branch-execution.md`；
 - **实验性阿克曼/自行车运动学测试车辆（显式未标定参数）**：新增 `ExperimentalKinematicVehicleModel`（精确圆弧积分、前轮角/舵机显式映射/偏航率三种 `SteeringKind` 语义、速度与前轮角限幅、采样保持、NaN 安全、reset；`model_id=ExperimentalKinematicVehicleModel` 且 `UNCALIBRATED_EXPERIMENTAL_KINEMATIC_TEST_MODEL`），无任何实车假设默认值，必须显式提供 `--wheelbase-m --max-front-wheel-rad --max-speed-mps [--servo-to-wheel-rad]` 并 opt-in `--vehicle-model=kinematic_test`；默认仍为 `TestVehicleStub`；参数写入 Manifest `vehicle.parameters` 并可由 `fogrescue_resim` 重建；该模型仅用于转向/轨迹/任务交互测试，不代表实车动力学预测或 A12 标定；详见 ADR-037；
+- **实验性动态实体行为（停留巡逻/遇车让行）**：`EntityBehaviorSpec` 新增 `dwell_patrol`（支持起始延迟、逐路点停留与 loop/pingpong 路径）与 `yield_to_vehicle`（车辆进入配置半径时暂停，离开并延迟后恢复）；严格 JSON 加载器与示例 `config/behaviors/exp_intersection_pedestrians.json`；`EntityDynamicsEngine::update_step(time, dt, authoritative_vehicle_pose)` 在固定物理步确定性推进（旧纯函数 `update(time)` 保持原 motion/path 语义），Runtime 将行为实体状态原子提交快照供碰撞/任务判定；Manifest 记录并由 `fogrescue_resim` 重建；CLI `--entity-behaviors=<json>`；详见 ADR-039；
 
-**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、视频编码压缩、任意时刻世界状态快照重建/重渲染与分支状态保存（当前重仿真基于录制输入帧与确定性同步运行时，不重新渲染，异步/中途变更不支持）；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆动力学/轮胎/转向机构参数与闭环标定（A11/A12 保持 BLOCKED/未标定；运动学测试模型未使用实车测量参数，不可作为实车预测）；正式官方任务规则/评分/HIL 适配。
+**尚未完成**：完整动态虚拟行人行为机/避让、物理碰撞响应与实体-实体碰撞、虚实坐标同步（当前仅两类脚本化实验行为，无意图规划/社交避让/实体-实体物理碰撞）；场外定位融合/通信协议与实测标定（当前为未标定实验延迟噪声模型）；完整传感器真实性/标定与共享源协方差设备扰动；C ABI 场外定位传输与长度化字符串/沙箱隔离；图形化场景编辑、视频编码压缩、任意时刻世界状态快照重建/重渲染与分支状态保存（当前重仿真基于录制输入帧与确定性同步运行时，不重新渲染，异步/中途变更不支持）；官方双视角布局/协议与判罚位姿确认（当前仅为可配置实验契约）；经实测标定的屏幕/拍屏相机与真实雾区光学模型（当前为实验/未标定模型）；真实车辆动力学/轮胎/转向机构参数与闭环标定（A11/A12 保持 BLOCKED/未标定；运动学测试模型未使用实车测量参数，不可作为实车预测）；正式官方任务规则/评分/HIL 适配。
 
 ## 快速开始
 
@@ -223,7 +224,7 @@ FogRescueSimulator/
 ├── third_party/           # vendored 依赖（nlohmann/json 3.11.3、ONNX Runtime C API、LiteRT C API 头文件）
 ├── tools/                 # 构建、校验与 PoC 验证脚本
 ├── poc/                   # 可选的渲染 PoC 与闭环演示（raylib 5.5）
-└── config/                # 运行时配置（示例场景 config/scenes、模型 Profile config/models、实验任务规则 config/missions）
+└── config/                # 运行时配置（示例场景 config/scenes、模型 Profile config/models、实验任务规则 config/missions、实体行为 config/behaviors）
 ```
 
 ## 文档入口

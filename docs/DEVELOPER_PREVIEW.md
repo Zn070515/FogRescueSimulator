@@ -41,7 +41,8 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
 - `core.sdk_examples`：通过公开 C ABI v2/v3 动态加载并执行三个示例插件（含 v3 多速率任务）。
 - `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
-- `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支、运动学测试车辆重建，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
+- `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支、运动学测试车辆与实体行为重建，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
+- `core.entity_dynamics`：常速度/路点路径与实验行为（dwell_patrol / yield_to_vehicle）确定性步进、停留/让行/延迟/复位及严格 JSON 校验。
 - `core.vehicle`：`TestVehicleStub`、`TestPoseProvider` 与 `ExperimentalKinematicVehicleModel`（参数校验、直线/圆弧、限幅、倒车、偏航率/舵机语义、复位、Manifest 参数标记）。
 
 ## 3. 生成可分发 ZIP 包
@@ -90,12 +91,14 @@ Linux 下动态库后缀为 `.so`。工作台状态 `workbench_state.json` 与�
 | `config/scenes/exp_intersection_signs.json` | 十字交叉道路、斑马线、停止线、3 个标牌（STOP/SPEED_30/FOG_ZONE_AHEAD）、二维码、雾区、物理桶、两名虚拟行人 | `config/missions/exp_intersection_signs_experimental.json` | `EXP-INT-0001` |
 | `config/scenes/exp_fog_corridor.json` | 雾区走廊、路肩、近/深双雾区、2 个标牌、二维码、物理路障/锥桶、两名虚拟行人 | `config/missions/exp_fog_corridor_experimental.json` | `EXP-COR-0002` |
 
-动态行人/实体路径通过命令行配置，例如：
+动态行人/实体路径通过命令行配置；带停留/让行等实验行为可通过 `--entity-behaviors=<json>` 加载严格校验配置（schema v1，`experimental_not_official`），示例 `config/behaviors/exp_intersection_pedestrians.json` 为 `pedestrian_1` 配置 yield_to_vehicle、为 `pedestrian_2` 配置 dwell_patrol：
 
 ```powershell
-# 交叉口虚拟行人往返穿越（在保持相机与碰撞/任务规则下可观察实体状态变化）
-build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/scene_int "EXP-INT-0001=build/qr_exp_int.png" --mission=config/missions/exp_intersection_signs_experimental.json --entity-path=pedestrian_1=0.15,pingpong,3.25,2.55,3.25,1.35 --collisions=on --sensors=on --range-fog=0.4 --auto-steps=200 --hidden
+# 交叉口虚拟行人往返穿越（路径脚本 + 停留/让行行为；可观察实体状态与碰撞/任务事件）
+build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/scene_int "EXP-INT-0001=build/qr_exp_int.png" --entity-behaviors=config/behaviors/exp_intersection_pedestrians.json --mission=config/missions/exp_intersection_signs_experimental.json --collisions=on --sensors=on --range-fog=0.4 --auto-steps=200 --hidden
 ```
+
+行为语义仅在 Runtime/`EntityDynamicsEngine::update_step()` 固定物理步路径中完整生效（起始延迟、逐路点 dwell、车辆进入 yield 半径暂停、离开后 resume 延迟恢复）；旧纯函数 `update(time)` 对行为实体按普通路点路径求值。行为参数全部是未标定实验假设，不是完整行人行为机或官方信号灯/交通规则；同一实体不能同时配置 path/motion/behavior，未知实体/非法参数会导致启动报错。
 
 场景语法严格校验，未知字段/非法层归属会拒绝加载；完整 schema 见 `docs/03_WORLD.md` 与 `include/fogrescue/core/scene.hpp`。
 
@@ -186,7 +189,7 @@ uv run python tools/lint_cpp.py
 
 - A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub`、`ExperimentalKinematicVehicleModel` 与全部实验参数均未标定，运动学测试模型不可作为实车预测。
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
-- 动态行人使用脚本路径行为，不含完整行为机/避让/实体-实体物理碰撞。
+- 动态行人支持脚本路径与两类实验行为（dwell_patrol / yield_to_vehicle），但不含完整行为机、意图规划/社交避让、信号灯规则或实体-实体物理碰撞；yield 距离为参考点平面距离。
 - C ABI v1/v2/v3 仍为实验性草案；无场外定位传输、长度化字符串、沙箱隔离或插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务对重写 `accepts_task_kind()` 的进程内 C++ 算法与声明任务位的 ABI v3 插件开放，v1/v2 插件保持 observation-only。
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是未压缩原始像素的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是视频编码方案。
 - 重仿真仅支持确定性同步运行与录制帧输入（非重新渲染）；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；不支持任意时刻世界状态快照重建、重渲染或分支状态保存；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。

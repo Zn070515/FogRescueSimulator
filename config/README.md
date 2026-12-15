@@ -10,6 +10,7 @@
 - `missions/demo_fog_rescue_experimental.json`：实验任务事件规则示例（schema v1，`status: experimental_not_official`，进入/停留/离开雾区与超时事件；非官方计分/判罚规则）。
 - `missions/exp_intersection_signs_experimental.json`：十字路口场景配套实验任务（雾区进入/停留/离开、两名虚拟行人碰撞事件、45s 超时；非官方规则）。
 - `missions/exp_fog_corridor_experimental.json`：雾区走廊场景配套实验任务（近/深双雾区事件、虚拟行人碰撞事件、60s 超时；非官方规则）。
+- `behaviors/exp_intersection_pedestrians.json`：实验性动态实体行为配置（schema v1，`status: experimental_not_official`）：`pedestrian_1` 为 yield_to_vehicle（往返路点、路点停留、起始延迟、车辆接近半径内让行与恢复延迟），`pedestrian_2` 为 dwell_patrol（循环路点与逐路点停留）；通过工作台 `--entity-behaviors=<json>` 加载，参数均为未标定实验假设。
 
 所有实验场景与规则的几何、事件语义和阈值均为开发期假设，不代表官方赛题；没有二维码贴图时工作台会拒绝缺失资产，可用 `tools/poc/generate_qr_asset.py` 生成占位贴图。动态实体路径通过工作台 `--entity-path` 配置，示例命令见 [`../docs/DEVELOPER_PREVIEW.md`](../docs/DEVELOPER_PREVIEW.md)。
 

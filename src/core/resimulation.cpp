@@ -383,6 +383,47 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         }
         config.paths.push_back(std::move(path));
     }
+    for (const Json& item : array_or(dynamics, "behaviors")) {
+        if (!item.is_object()) {
+            fail(context + ": entity_dynamics.behaviors entries must be objects");
+        }
+        EntityBehaviorSpec behavior;
+        behavior.entity_id = string_or(item, "entity_id", "");
+        const std::string behavior_kind = string_or(item, "behavior", "dwell_patrol");
+        if (behavior_kind == "yield_to_vehicle") {
+            behavior.behavior = EntityBehaviorMode::kYieldToVehicle;
+        } else if (behavior_kind == "dwell_patrol") {
+            behavior.behavior = EntityBehaviorMode::kDwellPatrol;
+        } else {
+            fail(context + ": unsupported entity behavior '" + behavior_kind + "'");
+        }
+        behavior.path_mode = string_or(item, "path_mode", "loop") == "pingpong"
+                                 ? EntityPathMode::kPingPong
+                                 : EntityPathMode::kLoop;
+        behavior.speed_mps = number_or(item, "speed_mps", 0.0);
+        behavior.start_delay_s = number_or(item, "start_delay_s", 0.0);
+        behavior.yield_distance_m = number_or(item, "yield_distance_m", 0.0);
+        behavior.resume_delay_s = number_or(item, "resume_delay_s", 0.0);
+        for (const Json& dwell : array_or(item, "dwell_times_s")) {
+            if (!dwell.is_number()) {
+                fail(context + ": entity_dynamics.behaviors dwell_times_s must be numbers");
+            }
+            const double value = dwell.get<double>();
+            if (!finite(value) || value < 0.0) {
+                fail(context + ": entity_dynamics.behaviors dwell_times_s must be >= 0");
+            }
+            behavior.dwell_times_s.push_back(value);
+        }
+        for (const Json& point : array_or(item, "waypoints")) {
+            if (!point.is_object()) {
+                fail(context + ": entity_dynamics.behaviors waypoints must be objects");
+            }
+            behavior.waypoints.push_back(Vec3{number_or(point, "x_m", 0.0),
+                                              number_or(point, "y_m", 0.0),
+                                              number_or(point, "z_m", 0.0)});
+        }
+        config.behaviors.push_back(std::move(behavior));
+    }
     return config;
 }
 

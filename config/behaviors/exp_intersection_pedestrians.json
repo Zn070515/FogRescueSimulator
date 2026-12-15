@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "status": "experimental_not_official",
+  "behaviors": [
+    {
+      "entity_id": "pedestrian_1",
+      "behavior": "yield_to_vehicle",
+      "path_mode": "pingpong",
+      "speed_mps": 0.18,
+      "waypoints": [[3.25, 2.55], [3.25, 1.35]],
+      "dwell_times_s": [0.4, 0.4],
+      "start_delay_s": 0.15,
+      "yield_distance_m": 0.55,
+      "resume_delay_s": 0.35
+    },
+    {
+      "entity_id": "pedestrian_2",
+      "behavior": "dwell_patrol",
+      "path_mode": "loop",
+      "speed_mps": 0.16,
+      "waypoints": [[3.0, 3.15], [2.2, 3.15], [2.2, 2.6]],
+      "dwell_times_s": [0.5, 0.5, 0.75],
+      "start_delay_s": 0.0
+    }
+  ]
+}

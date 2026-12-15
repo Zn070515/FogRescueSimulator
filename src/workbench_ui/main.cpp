@@ -162,6 +162,7 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     bool target_realtime = false;
     std::vector<std::pair<std::string, std::pair<double, double>>> entity_velocities;
     std::vector<fogrescue::core::EntityPathSpec> entity_paths;
+    std::filesystem::path entity_behaviors_path;
 };
 
 struct TimelineEntry
@@ -374,7 +375,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
             "[--target-realtime] "
             "[--entity-velocity=<id>=<vx>,<vy>] "
-            "[--entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>[,...]]");
+            "[--entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>[,...]] "
+            "[--entity-behaviors=<json>]");
     }
     CliOptions options;
     options.scene_path = argv[1];
@@ -711,6 +713,11 @@ CliOptions parse_args(int argc, char** argv)
                 spec.waypoints.push_back(fogrescue::core::Vec3{x, y, 0.0});
             }
             options.entity_paths.push_back(std::move(spec));
+        } else if (arg.rfind("--entity-behaviors=", 0) == 0) {
+            options.entity_behaviors_path = arg.substr(19U);
+            if (options.entity_behaviors_path.empty()) {
+                throw std::invalid_argument("--entity-behaviors requires a JSON file path");
+            }
         } else if (arg.rfind("--", 0) == 0) {
             throw std::invalid_argument("unknown option: " + arg);
         } else {
@@ -3269,7 +3276,8 @@ auto build_session_config(CliOptions const& options,
     // Workbench demo: stop instead of holding the last command when the camera
     // loses the road (blank/off-road frames produce an explicit zero command).
     config.algorithm.stop_when_road_lost = true;
-    if (!options.entity_velocities.empty() || !options.entity_paths.empty()) {
+    if (!options.entity_velocities.empty() || !options.entity_paths.empty() ||
+        !options.entity_behaviors_path.empty()) {
         fogrescue::core::EntityDynamicsConfig dynamics;
         for (auto const& item : options.entity_velocities) {
             fogrescue::core::EntityMotionSpec spec;
@@ -3278,6 +3286,10 @@ auto build_session_config(CliOptions const& options,
             dynamics.motions.push_back(std::move(spec));
         }
         dynamics.paths = options.entity_paths;
+        if (!options.entity_behaviors_path.empty()) {
+            dynamics.behaviors =
+                fogrescue::core::load_entity_behaviors_from_file(options.entity_behaviors_path);
+        }
         config.entity_dynamics = std::move(dynamics);
     }
     config.sensor_triggered_algorithm = options.sensor_triggered_algorithm;

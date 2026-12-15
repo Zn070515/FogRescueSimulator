@@ -57,6 +57,7 @@
 - [`adr/036-offline-resimulation-and-branch-execution.md`](adr/036-offline-resimulation-and-branch-execution.md) — 离线确定性重仿真与替换算法分支执行（Manifest 重建、录制帧注入、事件对比、`fogrescue_resim` CLI）
 - [`adr/037-experimental-kinematic-test-vehicle.md`](adr/037-experimental-kinematic-test-vehicle.md) — 实验性阿克曼/自行车运动学测试车辆（显式未标定参数、CLI/Manifest/重仿真集成）
 - [`adr/038-c-abi-v3-multirate-task-kinds.md`](adr/038-c-abi-v3-multirate-task-kinds.md) — C ABI v3 多速率任务类型契约（任务感知视图/ops、位掩码能力、兼容加载、多速率插件与示例）
+- [`adr/039-experimental-entity-behaviors.md`](adr/039-experimental-entity-behaviors.md) — 实验性动态实体行为（dwell_patrol/yield_to_vehicle、逐步行为引擎、Manifest/重仿真集成）
 
 ## 验证报告
 
@@ -109,6 +110,7 @@
 - [`reports/2026-12-15-offline-resimulation.md`](reports/2026-12-15-offline-resimulation.md) — 离线确定性重仿真与替换算法分支验证报告
 - [`reports/2026-12-15-experimental-kinematic-test-vehicle.md`](reports/2026-12-15-experimental-kinematic-test-vehicle.md) — 实验性运动学测试车辆与重仿真重建验证报告
 - [`reports/2026-12-15-c-abi-v3-multirate-tasks.md`](reports/2026-12-15-c-abi-v3-multirate-tasks.md) — C ABI v3 多速率任务类型与示例插件验证报告
+- [`reports/2026-12-15-entity-behaviors.md`](reports/2026-12-15-entity-behaviors.md) — 实验性动态实体行为（停留/让行）验证报告
 
 ## 其他文档
 
