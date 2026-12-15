@@ -22,30 +22,39 @@ struct DebugCollector
     DebugOutput output;
 };
 
-void emit_text_callback(void* user_data, const char* text_utf8)
+// These callbacks are invoked by external C plugins through the C ABI. They
+// are noexcept and swallow allocation failures so a C++ exception can never
+// unwind across the C ABI boundary back into plugin code.
+void emit_text_callback(void* user_data, const char* text_utf8) noexcept
 {
-    if (user_data == nullptr) {
-        return;
+    try {
+        if (user_data == nullptr) {
+            return;
+        }
+        auto* collector = static_cast<DebugCollector*>(user_data);
+        collector->output.texts.emplace_back(text_utf8 != nullptr ? text_utf8 : "");
+    } catch (...) {
     }
-    auto* collector = static_cast<DebugCollector*>(user_data);
-    collector->output.texts.emplace_back(text_utf8 != nullptr ? text_utf8 : "");
 }
 
 void emit_detection_callback(void* user_data, const char* label_utf8, double confidence,
-                             double x_px, double y_px, double width_px, double height_px)
+                             double x_px, double y_px, double width_px, double height_px) noexcept
 {
-    if (user_data == nullptr) {
-        return;
+    try {
+        if (user_data == nullptr) {
+            return;
+        }
+        auto* collector = static_cast<DebugCollector*>(user_data);
+        DebugDetection detection;
+        detection.label = label_utf8 != nullptr ? label_utf8 : "";
+        detection.confidence = confidence;
+        detection.x_px = x_px;
+        detection.y_px = y_px;
+        detection.width_px = width_px;
+        detection.height_px = height_px;
+        collector->output.detections.push_back(std::move(detection));
+    } catch (...) {
     }
-    auto* collector = static_cast<DebugCollector*>(user_data);
-    DebugDetection detection;
-    detection.label = label_utf8 != nullptr ? label_utf8 : "";
-    detection.confidence = confidence;
-    detection.x_px = x_px;
-    detection.y_px = y_px;
-    detection.width_px = width_px;
-    detection.height_px = height_px;
-    collector->output.detections.push_back(std::move(detection));
 }
 
 }  // namespace

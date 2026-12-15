@@ -2,9 +2,11 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -141,7 +143,40 @@ class LatestWinsTaskRunner
                 in_flight_ = true;
             }
 
-            Result result = task_(*frame);
+            Result result{};
+            try {
+                result = task_(*frame);
+            } catch (std::exception const& error) {
+                if constexpr (requires(Result& value) {
+                                  value.ok = false;
+                                  value.error = std::string();
+                              }) {
+                    result.ok = false;
+                    try {
+                        result.error = std::string("worker exception: ") + error.what();
+                    } catch (...) {
+                        try {
+                            result.error.clear();
+                        } catch (...) {
+                        }
+                    }
+                }
+            } catch (...) {
+                if constexpr (requires(Result& value) {
+                                  value.ok = false;
+                                  value.error = std::string();
+                              }) {
+                    result.ok = false;
+                    try {
+                        result.error = "worker exception: unknown";
+                    } catch (...) {
+                        try {
+                            result.error.clear();
+                        } catch (...) {
+                        }
+                    }
+                }
+            }
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);

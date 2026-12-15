@@ -283,7 +283,12 @@ struct WorldRenderer::Impl
                                       "'");
             }
             SetTextureFilter(texture, TEXTURE_FILTER_POINT);
-            qr_textures.emplace(asset.first, texture);
+            try {
+                qr_textures.emplace(asset.first, texture);
+            } catch (...) {
+                UnloadTexture(texture);
+                throw;
+            }
         }
     }
 
@@ -418,6 +423,24 @@ struct WorldRenderer::Impl
         BeginTextureMode(target);
         ClearBackground(color_from_rgb(config.background_rgb));
         BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
+        bool in_3d_mode = true;
+        bool in_texture_mode = true;
+        struct RenderModeGuard
+        {
+            bool& in_3d;
+            bool& in_texture;
+            ~RenderModeGuard()
+            {
+                if (in_3d) {
+                    EndMode3D();
+                    in_3d = false;
+                }
+                if (in_texture) {
+                    EndTextureMode();
+                    in_texture = false;
+                }
+            }
+        } mode_guard{in_3d_mode, in_texture_mode};
         for (auto const& scene_entity : snapshot->scene->entities) {
             core::EntityDefinition entity = scene_entity;
             bool entity_active = true;
@@ -444,9 +467,24 @@ struct WorldRenderer::Impl
             draw_debug_overlay(snapshot, config);
         }
         EndMode3D();
+        in_3d_mode = false;
         EndTextureMode();
+        in_texture_mode = false;
 
         Image image = LoadImageFromTexture(target.texture);
+        struct ImageGuard
+        {
+            Image* image;
+            ~ImageGuard()
+            {
+                if (image != nullptr && image->data != nullptr) {
+                    UnloadImage(*image);
+                }
+            }
+        } image_guard{&image};
+        if (image.data == nullptr || image.width <= 0 || image.height <= 0) {
+            throw RenderInitError("failed to read rendered view image back from texture");
+        }
         ImageFlipVertical(&image);
         RenderedImage rendered;
         rendered.view = view;
@@ -463,7 +501,6 @@ struct WorldRenderer::Impl
                 rendered.pixels.push_back(c.b);
             }
         }
-        UnloadImage(image);
         rendered.world_time_ns = time_ns;
         rendered.camera_pose = camera_pose;
         rendered.debug_overlay = core::view_allows_debug_overlay(view);

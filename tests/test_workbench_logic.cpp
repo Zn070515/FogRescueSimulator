@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -165,6 +166,25 @@ int main()
         runner.stop();
         runner.stop();
         FOGRE_CHECK(!runner.submit(make_frame_with_id(4)).accepted);
+    }
+
+    // Latest-wins task runner: an exception thrown by the task must not terminate
+    // the worker thread; the runner delivers a default result and stays usable.
+    {
+        fogrescue::workbench_ui::LatestWinsTaskRunner<std::uint64_t> runner(
+            [](Frame const&) -> std::uint64_t { throw std::runtime_error("task failed"); });
+        FOGRE_CHECK(runner.submit(make_frame_with_id(1)).accepted);
+        runner.wait_idle();
+        const auto completed = runner.take_completed();
+        FOGRE_CHECK(completed.size() == 1U);
+        if (completed.size() == 1U) {
+            FOGRE_CHECK(completed[0] == 0U);
+        }
+        FOGRE_CHECK(runner.status().completed_count == 1U);
+        FOGRE_CHECK(!runner.submit(make_frame_with_id(2)).replaced);
+        runner.wait_idle();
+        FOGRE_CHECK(runner.take_completed().size() == 1U);
+        runner.stop();
     }
 
     // Model workspace: not configured.

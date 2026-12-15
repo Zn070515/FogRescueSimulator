@@ -192,8 +192,8 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
 
 WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& algorithm)
     : config_(std::move(config)),
-      runtime_(config_.runtime, algorithm),
-      recorder_(config_.log, build_metadata_json(config_))
+      recorder_(config_.log, build_metadata_json(config_)),
+      runtime_(config_.runtime, algorithm)
 {
     runtime_.set_event_callbacks(RuntimeEventCallbacks{
         [this](DeliveredObservation const& observation) {

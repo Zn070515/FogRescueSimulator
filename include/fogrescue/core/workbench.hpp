@@ -142,8 +142,10 @@ class WorkbenchController
     void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
 
     WorkbenchConfig config_;
-    SimulationRuntime runtime_;
+    // Recorder is declared before runtime so runtime (whose callbacks capture
+    // this and write into recorder_) is destroyed first.
     ExperimentRecorder recorder_;
+    SimulationRuntime runtime_;
     std::size_t recorded_frame_bytes_ = 0;
     bool frame_pixels_truncated_ = false;
 };

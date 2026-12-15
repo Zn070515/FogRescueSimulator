@@ -137,31 +137,35 @@ auto parse_shape(Json const& object, std::string const& path) -> std::vector<std
 
 }  // namespace
 
-auto ModelProfile::input_height() const noexcept -> int
+namespace {
+
+auto shape_dim_as_int(std::vector<std::int64_t> const& shape, std::size_t index) noexcept -> int
 {
-    if (input_shape.size() != 4) {
+    if (shape.size() != 4U || index >= shape.size()) {
         return 0;
     }
-    return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[2])
-                                         : static_cast<int>(input_shape[1]);
+    const std::int64_t value = shape[index];
+    if (value <= 0 || value > std::numeric_limits<int>::max()) {
+        return 0;
+    }
+    return static_cast<int>(value);
+}
+
+}  // namespace
+
+auto ModelProfile::input_height() const noexcept -> int
+{
+    return shape_dim_as_int(input_shape, layout == TensorLayout::kNchw ? 2U : 1U);
 }
 
 auto ModelProfile::input_width() const noexcept -> int
 {
-    if (input_shape.size() != 4) {
-        return 0;
-    }
-    return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[3])
-                                         : static_cast<int>(input_shape[2]);
+    return shape_dim_as_int(input_shape, layout == TensorLayout::kNchw ? 3U : 2U);
 }
 
 auto ModelProfile::input_channels() const noexcept -> int
 {
-    if (input_shape.size() != 4) {
-        return 0;
-    }
-    return layout == TensorLayout::kNchw ? static_cast<int>(input_shape[1])
-                                         : static_cast<int>(input_shape[3]);
+    return shape_dim_as_int(input_shape, layout == TensorLayout::kNchw ? 1U : 3U);
 }
 
 auto load_model_profile_from_json(std::string_view json_text) -> ModelProfile

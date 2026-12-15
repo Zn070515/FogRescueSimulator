@@ -2,6 +2,7 @@
 // sensor_visible filtering, determinism and ObservationBundle runtime wiring.
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -85,7 +86,7 @@ auto make_snapshot(std::shared_ptr<SceneDefinition> const& scene, TimeNs time_ns
 {
     auto state = std::make_shared<WorldState>();
     state->simulation_time_ns = time_ns;
-    state->revision = static_cast<std::uint64_t>(time_ns + 1);
+    state->revision = static_cast<std::uint64_t>(time_ns) + 1U;
     state->session_generation = 1;
     state->scene = scene;
     state->physical.vehicle_pose = fogrescue::core::Pose2D{x_m, y_m, yaw_rad};
@@ -185,6 +186,23 @@ int main()
         if (out1.range_sensors.size() == 1 && out1.range_sensors[0].detections.size() == 1) {
             FOGRE_CHECK_NEAR(out1.range_sensors[0].detections[0].range_m, 0.6, 1e-9);
         }
+    }
+
+    // Near-maximum timestamps saturate schedules instead of signed overflow UB.
+    {
+        RngRegistry rng(17);
+        SensorSuite suite(make_sensor_config(), *scene, rng);
+        const fogrescue::core::TimeNs max_time =
+            std::numeric_limits<fogrescue::core::TimeNs>::max();
+        const fogrescue::core::TimeNs start = max_time - 5'000'000;
+        suite.reset(start);
+        const WorldSnapshot near_max = make_snapshot(scene, max_time, 0.1, 1.0, 0.0);
+        const SensorSuiteOutput out = suite.update(near_max);
+        FOGRE_CHECK(out.imu.has_value());
+        FOGRE_CHECK(out.encoder.has_value());
+        FOGRE_CHECK(out.range_sensors.size() == 1);
+        const SensorSuiteOutput again = suite.update(near_max);
+        FOGRE_CHECK(again.imu.has_value());
     }
 
     // Deterministic noise + OU gyro bias: same seed produces identical sequences.

@@ -1,6 +1,7 @@
 #include "fogrescue/core/localization.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -27,6 +28,17 @@ auto normalize_angle(double angle) noexcept -> double
 auto angle_difference(double target, double reference) noexcept -> double
 {
     return normalize_angle(target - reference);
+}
+
+void advance_periodic_schedule(TimeNs& next_ns, DurationNs period_ns, TimeNs now_ns) noexcept
+{
+    while (next_ns <= now_ns) {
+        if (next_ns > std::numeric_limits<TimeNs>::max() - period_ns) {
+            next_ns = std::numeric_limits<TimeNs>::max();
+            return;
+        }
+        next_ns += period_ns;
+    }
 }
 
 void validate_config(LocalizationConfig const& config)
@@ -155,10 +167,9 @@ auto LocalizationPipeline::update(TimeNs now_ns) -> std::optional<LocalizationSa
     if (!config_.enabled || now_ns < next_sample_ns_) {
         return std::nullopt;
     }
-    while (next_sample_ns_ <= now_ns) {
-        next_sample_ns_ += config_.period_ns;
-    }
-    const TimeNs target_ns = now_ns - config_.latency_ns;
+    advance_periodic_schedule(next_sample_ns_, config_.period_ns, now_ns);
+    const TimeNs target_ns = now_ns >= config_.latency_ns ? now_ns - config_.latency_ns
+                                                          : std::numeric_limits<TimeNs>::min();
     const auto [truth_pose, source_time_ns] = sample_pose_at(target_ns);
     const DurationNs drift_dt_ns = has_last_sample_ ? now_ns - last_sample_time_ns_ : 0;
     last_sample_time_ns_ = now_ns;

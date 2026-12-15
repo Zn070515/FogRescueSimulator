@@ -2,6 +2,7 @@
 // noise/bias/OU drift determinism, dropout, reset and runtime ObservationBundle wiring.
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -210,6 +211,24 @@ int main()
             FOGRE_CHECK(sample->sample_time_ns == 0);
             FOGRE_CHECK(sample->source_time_ns == 0);
         }
+    }
+
+    // Near-maximum timestamps saturate the sample schedule without signed overflow.
+    {
+        RngRegistry rng(31);
+        LocalizationPipeline pipeline(make_config(), rng);
+        const fogrescue::core::TimeNs max_time =
+            std::numeric_limits<fogrescue::core::TimeNs>::max();
+        pipeline.reset(max_time - 5'000'000, Pose2D{1.0, 2.0, 0.0});
+        const auto first = pipeline.update(max_time);
+        FOGRE_CHECK(first.has_value());
+        if (first.has_value()) {
+            FOGRE_CHECK(first->valid);
+            FOGRE_CHECK(first->sample_time_ns == max_time);
+            FOGRE_CHECK_NEAR(first->x_m, 1.0, 1e-12);
+        }
+        const auto second = pipeline.update(max_time);
+        FOGRE_CHECK(second.has_value());
     }
 
     // Config validation and reset clears history/drift state.

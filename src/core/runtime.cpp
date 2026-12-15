@@ -575,6 +575,9 @@ void SimulationRuntime::reset(TimeNs start_ns)
     observation_pipeline_.reset();
     command_channel_.reset();
     localization_pipeline_.reset();
+    // Sensor suite holds pointers into the session RNG streams; destroy it before
+    // the registry reset invalidates those stream references.
+    sensor_suite_.reset();
     session_.reset(start_ns);
     rebuild_io();
     active_vehicle_command_.reset();

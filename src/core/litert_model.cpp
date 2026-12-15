@@ -374,17 +374,21 @@ struct TfliteModel::Impl
         if (status != kLiteRtStatusOk) {
             return false;
         }
+        // Validate all layouts before mutating metadata so a failure keeps the
+        // previous output shapes consistent with the input metadata.
+        std::vector<std::vector<std::int64_t>> shapes(count);
         for (std::size_t i = 0; i < count; ++i) {
             const unsigned int rank = layouts[i].rank;
             if (rank > LITERT_TENSOR_MAX_RANK) {
                 return false;
             }
-            std::vector<std::int64_t> shape;
-            shape.reserve(rank);
+            shapes[i].reserve(rank);
             for (unsigned int j = 0; j < rank; ++j) {
-                shape.push_back(static_cast<std::int64_t>(layouts[i].dimensions[j]));
+                shapes[i].push_back(static_cast<std::int64_t>(layouts[i].dimensions[j]));
             }
-            output_infos[i].shape = std::move(shape);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            output_infos[i].shape = std::move(shapes[i]);
         }
         return true;
     }
@@ -821,6 +825,11 @@ void TfliteModel::resize_input(std::size_t input_index, std::vector<std::int64_t
                  "LiteRtCompiledModelResizeInputTensor");
     impl_->input_infos[input_index].shape = shape;
     if (!impl_->refresh_output_layouts()) {
+        // The compiled model may already have the new shape, so old tensor
+        // buffers must not be reported as ready after this failure.
+        impl_->destroy_buffers();
+        impl_->buffer_error =
+            "output tensor layouts could not be read after input resize; model is not ready";
         throw TfliteModelError("LiteRtGetCompiledModelOutputTensorLayouts failed after resize");
     }
     impl_->prepare_buffers();
@@ -857,6 +866,10 @@ auto TfliteModel::run_raw(std::vector<std::vector<std::uint8_t>> const& inputs)
         impl_->check(impl_->lock_tensor_buffer(impl_->input_buffers[i], &host,
                                                kLiteRtTensorBufferLockModeWrite),
                      "LiteRtLockTensorBuffer(input)");
+        if (host == nullptr) {
+            (void)impl_->unlock_tensor_buffer(impl_->input_buffers[i]);
+            throw TfliteModelError("LiteRT returned a null input buffer host pointer");
+        }
         std::memcpy(host, inputs[i].data(), inputs[i].size());
         impl_->check(impl_->unlock_tensor_buffer(impl_->input_buffers[i]),
                      "LiteRtUnlockTensorBuffer(input)");
@@ -877,6 +890,10 @@ auto TfliteModel::run_raw(std::vector<std::vector<std::uint8_t>> const& inputs)
         impl_->check(impl_->lock_tensor_buffer(impl_->output_buffers[i], &host,
                                                kLiteRtTensorBufferLockModeRead),
                      "LiteRtLockTensorBuffer(output)");
+        if (host == nullptr) {
+            (void)impl_->unlock_tensor_buffer(impl_->output_buffers[i]);
+            throw TfliteModelError("LiteRT returned a null output buffer host pointer");
+        }
         std::memcpy(data.data(), host, data.size());
         impl_->check(impl_->unlock_tensor_buffer(impl_->output_buffers[i]),
                      "LiteRtUnlockTensorBuffer(output)");

@@ -187,7 +187,8 @@ struct OnnxModel::Impl
         if (status == nullptr) {
             return;
         }
-        std::string message = api->GetErrorMessage(status);
+        const char* raw_message = api->GetErrorMessage(status);
+        std::string message = raw_message != nullptr ? raw_message : "unknown error";
         api->ReleaseStatus(status);
         throw OnnxModelError(std::string(context) + ": " + message);
     }

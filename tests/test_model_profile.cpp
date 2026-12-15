@@ -89,6 +89,12 @@ int main()
         ModelProfile short_shape;
         short_shape.input_shape = {1, 3, 8};
         FOGRE_CHECK(short_shape.input_height() == 0);
+        // Dimensions that narrow out of int range must not truncate to bogus ints.
+        ModelProfile oversized;
+        oversized.input_shape = {1, 3, static_cast<std::int64_t>(1) << 32, 8};
+        FOGRE_CHECK(oversized.input_height() == 0);
+        FOGRE_CHECK(oversized.input_width() == 8);
+        FOGRE_CHECK(oversized.input_channels() == 3);
     }
 
     // Valid profile parsing.

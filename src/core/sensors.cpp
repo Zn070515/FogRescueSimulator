@@ -16,6 +16,17 @@ auto finite(double value) noexcept -> bool
     return std::isfinite(value);
 }
 
+void advance_periodic_schedule(TimeNs& next_ns, DurationNs period_ns, TimeNs now_ns) noexcept
+{
+    while (next_ns <= now_ns) {
+        if (next_ns > std::numeric_limits<TimeNs>::max() - period_ns) {
+            next_ns = std::numeric_limits<TimeNs>::max();
+            return;
+        }
+        next_ns += period_ns;
+    }
+}
+
 auto angle_difference(double target, double reference) noexcept -> double
 {
     double diff = std::fmod(target - reference + kPi, 2.0 * kPi);
@@ -193,9 +204,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
     }
 
     if (config_.imu.enabled && now >= next_imu_ns_) {
-        while (next_imu_ns_ <= now) {
-            next_imu_ns_ += config_.imu.period_ns;
-        }
+        advance_periodic_schedule(next_imu_ns_, config_.imu.period_ns, now);
         const TimeNs sample_dt_ns =
             has_imu_sample_ ? now - last_imu_time_ns_ : config_.imu.period_ns;
         last_imu_time_ns_ = now;
@@ -221,9 +230,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
     }
 
     if (config_.encoder.enabled && now >= next_encoder_ns_) {
-        while (next_encoder_ns_ <= now) {
-            next_encoder_ns_ += config_.encoder.period_ns;
-        }
+        advance_periodic_schedule(next_encoder_ns_, config_.encoder.period_ns, now);
         const double dt_s = has_encoder_sample_
                                 ? static_cast<double>(now - last_encoder_time_ns_) / 1.0e9
                                 : last_dt_s_;
@@ -260,9 +267,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         if (!state.config.enabled || now < state.next_sample_ns) {
             continue;
         }
-        while (state.next_sample_ns <= now) {
-            state.next_sample_ns += state.config.period_ns;
-        }
+        advance_periodic_schedule(state.next_sample_ns, state.config.period_ns, now);
         RangeSensorSample sample;
         sample.sensor_id = state.config.id;
         sample.kind = state.config.kind;
