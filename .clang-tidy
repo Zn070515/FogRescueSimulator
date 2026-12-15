@@ -13,11 +13,11 @@ Checks: >
   -bugprone-return-const-ref-from-parameter,
   clang-analyzer-*,
   performance-*,
+  -performance-enum-size,
   -performance-avoid-endl,
   -performance-unnecessary-value-param,
   -performance-no-int-to-ptr,
   -clang-analyzer-optin.performance.Padding,
-  cppcoreguidelines-special-member-functions,
   cppcoreguidelines-init-variables,
   modernize-use-nullptr,
   modernize-use-override

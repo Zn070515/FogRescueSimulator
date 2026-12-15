@@ -380,7 +380,11 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
         switch (rule.rule.type) {
             case MissionRuleType::kEnterZone:
             case MissionRuleType::kExitZone: {
-                const bool inside = inside_zone(*rule.zone, pose);
+                if (!rule.zone.has_value()) {
+                    break;
+                }
+                const MissionZoneGeometry& zone = *rule.zone;
+                const bool inside = inside_zone(zone, pose);
                 if (rule.rule.type == MissionRuleType::kEnterZone) {
                     if (!state.prev_inside && inside && (!state.completed || rule.rule.repeat)) {
                         emit(rule);
@@ -392,7 +396,11 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
                 break;
             }
             case MissionRuleType::kStayInZone: {
-                const bool inside = inside_zone(*rule.zone, pose);
+                if (!rule.zone.has_value()) {
+                    break;
+                }
+                const MissionZoneGeometry& zone = *rule.zone;
+                const bool inside = inside_zone(zone, pose);
                 if (!inside) {
                     state.inside = false;
                     state.inside_since.reset();

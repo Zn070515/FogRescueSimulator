@@ -244,7 +244,7 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-gcc-tsan
       - name: Test (ASLR disabled for TSan mapping compatibility)
-        run: setarch $(uname -m) -R ctest --preset linux-gcc-tsan --output-on-failure --no-tests=error
+        run: setarch -R ctest --preset linux-gcc-tsan --output-on-failure --no-tests=error
 
   ubsan-release:
     name: Optimized Release + UBSan build & test (Linux GCC)

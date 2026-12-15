@@ -148,10 +148,10 @@ struct SimulationRuntime::Worker
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this] { return stop_ || pending_.has_value(); });
-                if (stop_) {
+                if (stop_ || !pending_.has_value()) {
                     return;
                 }
-                job = std::move(*pending_);
+                job = std::move(pending_.value());
                 pending_.reset();
                 busy_ = true;
             }

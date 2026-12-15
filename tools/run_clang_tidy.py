@@ -11,9 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -60,6 +62,42 @@ def resolve_executable(name: str) -> str:
     raise SystemExit(f"FAIL: clang-tidy executable not found: {name}")
 
 
+GCC_ONLY_FLAG_RE = re.compile(
+    r"(?<!\S)(?:-Wuse-after-free(?:=\d+)?|-Wdangling-pointer(?:=\d+)?)(?!\S)"
+)
+
+
+def filter_compile_database(build_dir: Path) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
+    database = build_dir / "compile_commands.json"
+    if not database.is_file():
+        raise SystemExit(f"FAIL: compile_commands.json not found: {database}")
+    entries = json.loads(database.read_text(encoding="utf-8"))
+    changed = False
+    filtered = []
+    for entry in entries:
+        copy = dict(entry)
+        if isinstance(copy.get("command"), str):
+            cleaned = GCC_ONLY_FLAG_RE.sub("", copy["command"])
+            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            if cleaned != copy["command"]:
+                copy["command"] = cleaned
+                changed = True
+        if isinstance(copy.get("arguments"), list):
+            args = [arg for arg in copy["arguments"] if not GCC_ONLY_FLAG_RE.fullmatch(arg)]
+            if args != copy["arguments"]:
+                copy["arguments"] = args
+                changed = True
+        filtered.append(copy)
+    if not changed:
+        return build_dir, None
+    handle = tempfile.TemporaryDirectory(prefix="fogre-clang-tidy-")
+    temp_build = Path(handle.name)
+    (temp_build / "compile_commands.json").write_text(
+        json.dumps(filtered, indent=2), encoding="utf-8"
+    )
+    return temp_build, handle
+
+
 def select_sources(build_dir: Path, prefixes: list[str]) -> list[str]:
     database = build_dir / "compile_commands.json"
     if not database.is_file():
@@ -92,8 +130,17 @@ def main() -> int:
     except SystemExit as error:
         print(error)
         return 2
-    sources = select_sources(build_dir, prefixes)
+    effective_build_dir, temp_handle = filter_compile_database(build_dir)
+    try:
+        sources = select_sources(effective_build_dir, prefixes)
+    except SystemExit as error:
+        if temp_handle is not None:
+            temp_handle.cleanup()
+        print(error)
+        return 2
     if not sources:
+        if temp_handle is not None:
+            temp_handle.cleanup()
         print(f"FAIL: no matching compile database entries for {prefixes}")
         return 2
     version = subprocess.run(
@@ -107,7 +154,7 @@ def main() -> int:
         command = [
             executable,
             "-p",
-            str(build_dir),
+            str(effective_build_dir),
             "--quiet",
             "--warnings-as-errors=*",
         ]
@@ -126,15 +173,19 @@ def main() -> int:
         return relative, result.returncode, output
 
     failures = 0
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for relative, returncode, output in pool.map(run_one, sources):
-            if returncode != 0:
-                failures += 1
-                print(f"FAIL: clang-tidy reported issues in {relative}")
-                if output:
-                    print(output)
-            else:
-                print(f"PASS: {relative}")
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+            for relative, returncode, output in pool.map(run_one, sources):
+                if returncode != 0:
+                    failures += 1
+                    print(f"FAIL: clang-tidy reported issues in {relative}")
+                    if output:
+                        print(output)
+                else:
+                    print(f"PASS: {relative}")
+    finally:
+        if temp_handle is not None:
+            temp_handle.cleanup()
     if failures:
         print(f"RESULT: FAIL ({failures}/{len(sources)} files had clang-tidy issues)")
         return 1
