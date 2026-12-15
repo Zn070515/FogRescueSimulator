@@ -3,9 +3,11 @@
 // and reset isolation.
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -29,6 +31,8 @@ using fogrescue::core::SceneDefinition;
 using fogrescue::core::SimulationRuntime;
 using fogrescue::core::SteeringKind;
 using fogrescue::core::TargetTimingConfig;
+using fogrescue::core::TargetTimingEventKind;
+using fogrescue::core::TargetTimingMode;
 using fogrescue::core::TargetTimingScheduler;
 using fogrescue::core::TimeNs;
 
@@ -68,6 +72,7 @@ class FrameIdAlgorithm : public IAlgorithm
 {
    public:
     int calls = 0;
+    std::vector<std::uint64_t> called_frames;
     std::chrono::milliseconds sleep_time{0};
 
     auto on_init() -> AlgorithmStatus override
@@ -83,6 +88,7 @@ class FrameIdAlgorithm : public IAlgorithm
         AlgorithmResult result;
         result.status = AlgorithmStatus::kOk;
         if (observation.frame.has_value()) {
+            called_frames.push_back(observation.frame->frame_id());
             result.debug = fogrescue::core::make_debug_output(*observation.frame);
             fogrescue::core::AlgorithmCommandIntent command;
             command.speed_mps = static_cast<double>(observation.frame->frame_id()) * 0.1;
@@ -105,6 +111,7 @@ int main()
         TargetTimingConfig config;
         config.enabled = true;
         config.service_time_ns = 20;
+        config.mode = TargetTimingMode::kResultLatency;
         TargetTimingScheduler scheduler(config);
         const auto first = scheduler.submit(0);
         FOGRE_CHECK(first.job_id == 1);
@@ -207,6 +214,7 @@ int main()
         TargetTimingConfig overflow_config;
         overflow_config.enabled = true;
         overflow_config.service_time_ns = 100;
+        overflow_config.mode = TargetTimingMode::kResultLatency;
         TargetTimingScheduler overflow(overflow_config);
         threw = false;
         try {
@@ -226,6 +234,7 @@ int main()
         target.enabled = true;
         target.service_time_ns = 25'000'000;
         target.realtime = false;
+        target.mode = TargetTimingMode::kResultLatency;
         config.target_timing = target;
         FrameIdAlgorithm algorithm;
         SimulationRuntime runtime(config, algorithm);
@@ -299,6 +308,7 @@ int main()
         target.enabled = true;
         target.service_time_ns = 1;
         target.realtime = true;
+        target.mode = TargetTimingMode::kResultLatency;
         config.target_timing = target;
         FrameIdAlgorithm algorithm;
         algorithm.sleep_time = std::chrono::milliseconds(1);
@@ -315,6 +325,185 @@ int main()
             FOGRE_CHECK(timing.target_deadline_missed);
             FOGRE_CHECK(timing.application_time_ns == 20'000'000);
         }
+    }
+
+    // FRS-26: a later arrival must not replace a pending job that already became
+    // eligible to start when the previous job finished earlier.
+    {
+        TargetTimingConfig config;
+        config.enabled = true;
+        config.service_time_ns = 20;
+        config.mode = TargetTimingMode::kResultLatency;
+        TargetTimingScheduler scheduler(config);
+        const auto a = scheduler.submit(0);  // start 0, finish 20
+        const auto b = scheduler.submit(5);  // pending, should start at 20
+        FOGRE_CHECK(a.job_id == 1);
+        FOGRE_CHECK(b.job_id == 2);
+        const auto c = scheduler.submit(25);  // A already finished at 20; B starts 20
+        FOGRE_CHECK(c.job_id == 3);
+        FOGRE_CHECK(!c.replaced_pending);
+        FOGRE_CHECK(scheduler.dropped_jobs() == 0U);
+        FOGRE_CHECK(scheduler.pending_job_id().has_value());
+        if (scheduler.pending_job_id().has_value()) {
+            FOGRE_CHECK(scheduler.pending_job_id().value() == 3U);
+        }
+        auto completions = scheduler.poll(25);
+        FOGRE_CHECK(completions.size() == 1U);
+        if (completions.size() == 1U) {
+            FOGRE_CHECK(completions[0].job_id == 1U);
+        }
+        completions = scheduler.poll(40);
+        FOGRE_CHECK(completions.size() == 1U);
+        if (completions.size() == 1U) {
+            FOGRE_CHECK(completions[0].job_id == 2U);
+            FOGRE_CHECK(completions[0].target_start_ns == 20);
+            FOGRE_CHECK(completions[0].target_finish_ns == 40);
+        }
+        completions = scheduler.poll(60);
+        FOGRE_CHECK(completions.size() == 1U);
+        if (completions.size() == 1U) {
+            FOGRE_CHECK(completions[0].job_id == 3U);
+            FOGRE_CHECK(completions[0].target_start_ns == 40);
+            FOGRE_CHECK(completions[0].target_finish_ns == 60);
+        }
+    }
+
+    // FRS-25: execution-service emulation calls a stateful algorithm only when
+    // the target service grants CPU; dropped pending observations never call it.
+    {
+        auto scene = make_scene();
+        RuntimeConfig config = base_runtime_config(scene);
+        TargetTimingConfig target;
+        target.enabled = true;
+        target.service_time_ns = 25'000'000;
+        target.mode = TargetTimingMode::kExecutionService;
+        config.target_timing = target;
+        FrameIdAlgorithm algorithm;
+        SimulationRuntime runtime(config, algorithm);
+        for (std::uint64_t i = 1; i <= 3; ++i) {
+            FOGRE_CHECK(runtime.submit_frame(make_frame(i, runtime.generation())) ==
+                        FrameSubmissionResult::kAccepted);
+        }
+        FOGRE_CHECK(runtime.step_physics());  // 10ms: frame1 starts; frame3 replaces frame2
+        FOGRE_CHECK(algorithm.calls == 1);
+        FOGRE_CHECK(algorithm.called_frames.size() == 1U);
+        if (algorithm.called_frames.size() == 1U) {
+            FOGRE_CHECK(algorithm.called_frames[0] == 1U);
+        }
+        FOGRE_CHECK(runtime.target_timing_dropped_jobs() == 1U);
+        FOGRE_CHECK(runtime.algorithm_timings().empty());
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(runtime.step_physics());  // 20ms
+        FOGRE_CHECK(runtime.step_physics());  // 30ms
+        FOGRE_CHECK(algorithm.calls == 1);
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(runtime.step_physics());  // 40ms: frame1 completion (35ms), frame3 starts35
+        FOGRE_CHECK(algorithm.calls == 2);
+        FOGRE_CHECK(algorithm.called_frames.size() == 2U);
+        if (algorithm.called_frames.size() == 2U) {
+            FOGRE_CHECK(algorithm.called_frames[0] == 1U);
+            FOGRE_CHECK(algorithm.called_frames[1] == 3U);
+        }
+        FOGRE_CHECK(runtime.algorithm_timings().size() == 1U);
+        FOGRE_CHECK(runtime.effective_commands().size() == 1U);
+        if (!runtime.algorithm_timings().empty()) {
+            const auto& timing = runtime.algorithm_timings()[0];
+            FOGRE_CHECK(timing.applied);
+            FOGRE_CHECK(timing.frame_id == 1U);
+            FOGRE_CHECK(timing.application_time_ns == 40'000'000);
+            FOGRE_CHECK(timing.target_start_time_ns.value() == 10'000'000);
+            FOGRE_CHECK(timing.target_completion_time_ns.value() == 35'000'000);
+        }
+        if (!runtime.effective_commands().empty()) {
+            FOGRE_CHECK_NEAR(runtime.effective_commands()[0].original_speed_mps, 0.1, 1e-12);
+        }
+        FOGRE_CHECK(runtime.step_physics());  // 50ms
+        FOGRE_CHECK(runtime.step_physics());  // 60ms: frame3 completion
+        FOGRE_CHECK(runtime.algorithm_timings().size() == 2U);
+        FOGRE_CHECK(runtime.effective_commands().size() == 2U);
+        if (runtime.algorithm_timings().size() == 2U) {
+            const auto& timing = runtime.algorithm_timings()[1];
+            FOGRE_CHECK(timing.applied);
+            FOGRE_CHECK(timing.frame_id == 3U);
+            FOGRE_CHECK(timing.target_start_time_ns.value() == 35'000'000);
+            FOGRE_CHECK(timing.target_completion_time_ns.value() == 60'000'000);
+        }
+        if (runtime.effective_commands().size() == 2U) {
+            FOGRE_CHECK_NEAR(runtime.effective_commands()[1].original_speed_mps, 0.3, 1e-12);
+        }
+        FOGRE_CHECK(algorithm.calls == 2);
+    }
+
+    // FRS-32: a stale old-epoch async result is discarded before it can occupy
+    // the result-latency target service queue or replace pending work.
+    {
+        struct GatedAlgorithm : IAlgorithm
+        {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered = false;
+            bool release = false;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+            {
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    entered = true;
+                    cv.notify_all();
+                    cv.wait(lock, [this] { return release; });
+                }
+                AlgorithmResult result;
+                if (observation.frame.has_value()) {
+                    result.debug = fogrescue::core::make_debug_output(*observation.frame);
+                }
+                fogrescue::core::AlgorithmCommandIntent command;
+                command.speed_mps = 1.0;
+                result.command = command;
+                return result;
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+        };
+        auto scene = make_scene();
+        RuntimeConfig config = base_runtime_config(scene);
+        config.algorithm_mode = fogrescue::core::AlgorithmExecutionMode::kAsynchronousWorker;
+        std::uint64_t epoch = 0;
+        config.algorithm_epoch_provider = [&]() { return epoch; };
+        TargetTimingConfig target;
+        target.enabled = true;
+        target.service_time_ns = 20'000'000;
+        target.mode = TargetTimingMode::kResultLatency;
+        config.target_timing = target;
+        GatedAlgorithm algorithm;
+        SimulationRuntime runtime(config, algorithm);
+        FOGRE_CHECK(runtime.submit_frame(make_frame(1, runtime.generation())) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(runtime.step_physics());  // 10ms: async job dispatched and blocked
+        {
+            std::unique_lock<std::mutex> lock(algorithm.mutex);
+            algorithm.cv.wait(lock, [&] { return algorithm.entered; });
+        }
+        epoch = 1;
+        FOGRE_CHECK(runtime.step_physics());  // 20ms: epoch handoff clears queues
+        {
+            std::lock_guard<std::mutex> lock(algorithm.mutex);
+            algorithm.release = true;
+        }
+        algorithm.cv.notify_all();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        for (int i = 0; i < 6; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.algorithm_timings().size() == 1U);
+        if (!runtime.algorithm_timings().empty()) {
+            FOGRE_CHECK(!runtime.algorithm_timings()[0].applied);
+            FOGRE_CHECK(!runtime.algorithm_timings()[0].target_start_time_ns.has_value());
+        }
+        FOGRE_CHECK(runtime.effective_commands().empty());
+        FOGRE_CHECK(runtime.target_timing_dropped_jobs() == 0U);
     }
 
     return fogrescue::test::summary("test_target_timing");

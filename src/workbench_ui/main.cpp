@@ -128,9 +128,15 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::string algorithm_mode = "sync";
     bool sensors_enabled = false;
     bool sensor_triggered_algorithm = false;
+    bool multirate_enabled = false;
+    double decision_period_ms = 20.0;
+    double control_period_ms = 2.5;
     bool record_frame_pixels = false;
+    int record_frame_budget_mb = 8;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
+    std::string localization_policy = "hold";
+    std::string virtual_task_pose = "ground_truth";
     bool collisions_enabled = false;
     std::filesystem::path mission_path;
     double target_service_ms = 0.0;
@@ -336,8 +342,10 @@ CliOptions parse_args(int argc, char** argv)
             "[--ort-library=path] [--litert-library=path] "
             "[--algorithm-plugin=path] [--active-algorithm=demo|plugin|model] "
             "[--algorithm-mode=sync|async] [--sensors=on|off] [--sensor-triggered=on|off] "
-            "[--record-frame-pixels=on|off] [--range-fog=<1/m>] "
-            "[--localization=on|off] "
+            "[--multirate=on|off] [--decision-ms=F] [--control-ms=F] "
+            "[--record-frame-pixels=on|off] [--record-frame-budget-mb=N] [--range-fog=<1/m>] "
+            "[--localization=on|off] [--localization-policy=hold|initial|invalid|truth] "
+            "[--virtual-task-pose=ground_truth|observed] "
             "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
             "[--target-realtime] "
             "[--entity-velocity=<id>=<vx>,<vy>] "
@@ -451,6 +459,30 @@ CliOptions parse_args(int argc, char** argv)
             } else {
                 throw std::invalid_argument("--record-frame-pixels must be on or off");
             }
+        } else if (arg.rfind("--record-frame-budget-mb=", 0) == 0) {
+            options.record_frame_budget_mb = parse_int(arg.substr(25U), "record frame budget MB");
+            if (options.record_frame_budget_mb <= 0) {
+                throw std::invalid_argument("--record-frame-budget-mb must be positive");
+            }
+        } else if (arg.rfind("--multirate=", 0) == 0) {
+            const std::string value = arg.substr(12U);
+            if (value == "on") {
+                options.multirate_enabled = true;
+            } else if (value == "off") {
+                options.multirate_enabled = false;
+            } else {
+                throw std::invalid_argument("--multirate must be on or off");
+            }
+        } else if (arg.rfind("--decision-ms=", 0) == 0) {
+            options.decision_period_ms = parse_double(arg.substr(14U), "decision period");
+            if (options.decision_period_ms <= 0.0) {
+                throw std::invalid_argument("--decision-ms must be positive");
+            }
+        } else if (arg.rfind("--control-ms=", 0) == 0) {
+            options.control_period_ms = parse_double(arg.substr(13U), "control period");
+            if (options.control_period_ms <= 0.0) {
+                throw std::invalid_argument("--control-ms must be positive");
+            }
         } else if (arg.rfind("--localization=", 0) == 0) {
             const std::string value = arg.substr(15U);
             if (value == "on") {
@@ -459,6 +491,20 @@ CliOptions parse_args(int argc, char** argv)
                 options.localization_enabled = false;
             } else {
                 throw std::invalid_argument("--localization must be on or off");
+            }
+        } else if (arg.rfind("--localization-policy=", 0) == 0) {
+            options.localization_policy = arg.substr(22U);
+            if (options.localization_policy != "hold" && options.localization_policy != "initial" &&
+                options.localization_policy != "invalid" &&
+                options.localization_policy != "truth") {
+                throw std::invalid_argument(
+                    "--localization-policy must be hold, initial, invalid or truth");
+            }
+        } else if (arg.rfind("--virtual-task-pose=", 0) == 0) {
+            options.virtual_task_pose = arg.substr(20U);
+            if (options.virtual_task_pose != "ground_truth" &&
+                options.virtual_task_pose != "observed") {
+                throw std::invalid_argument("--virtual-task-pose must be ground_truth or observed");
             }
         } else if (arg.rfind("--target-service-ms=", 0) == 0) {
             options.target_service_ms = parse_double(arg.substr(20U), "target service time");
@@ -3030,7 +3076,20 @@ auto build_session_config(CliOptions const& options,
         config.entity_dynamics = std::move(dynamics);
     }
     config.sensor_triggered_algorithm = options.sensor_triggered_algorithm;
+    if (options.multirate_enabled) {
+        fogrescue::core::MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.decision_period_ms * 1.0e6));
+        schedule.control_enabled = true;
+        schedule.control_period_ns = static_cast<fogrescue::core::DurationNs>(
+            std::llround(options.control_period_ms * 1.0e6));
+        config.multirate = schedule;
+    }
     config.record_frame_pixels = options.record_frame_pixels;
+    config.record_frame_budget_bytes =
+        static_cast<std::size_t>(options.record_frame_budget_mb) * 1024U * 1024U;
     if (options.target_service_ms > 0.0) {
         fogrescue::core::TargetTimingConfig target_timing;
         target_timing.enabled = true;
@@ -3061,6 +3120,20 @@ auto build_session_config(CliOptions const& options,
         localization.dropout_probability = 0.02;
         config.localization = localization;
     }
+    if (options.localization_policy == "initial") {
+        config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInitialPose;
+    } else if (options.localization_policy == "invalid") {
+        config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInvalidDisplay;
+    } else if (options.localization_policy == "truth") {
+        config.localization_pose_policy =
+            fogrescue::core::LocalizationPosePolicy::kGroundTruthFallback;
+    } else {
+        config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kHoldLast;
+    }
+    config.virtual_task_pose_source =
+        options.virtual_task_pose == "observed"
+            ? fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose
+            : fogrescue::core::VirtualTaskPoseSource::kVirtualGroundTruth;
     if (options.sensors_enabled) {
         fogrescue::core::SensorSuiteConfig sensors;
         sensors.imu.enabled = true;

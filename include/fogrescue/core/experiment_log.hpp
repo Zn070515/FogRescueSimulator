@@ -53,8 +53,10 @@ class ExperimentRecorder
    public:
     ExperimentRecorder(ExperimentRecorderConfig config, std::string metadata_json);
 
-    void record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
-                std::uint64_t session_generation = 0);
+    /// Records one event and returns its monotonic sequence number, or 0 when
+    /// the event was dropped under the configured overflow policy.
+    auto record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
+                std::uint64_t session_generation = 0) -> std::uint64_t;
 
     auto events() const noexcept -> std::vector<ExperimentEvent> const&;
     auto dropped_events() const noexcept -> std::uint64_t;

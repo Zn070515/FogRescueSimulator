@@ -57,6 +57,15 @@ class CollisionDetector
                 std::vector<EntityRuntimeState> const& virtual_entities)
         -> std::vector<EntityCollisionEvent>;
 
+    /// Explicit pose contract overload: physical entities are tested against the
+    /// Physical Ground Truth pose while virtual task entities use the
+    /// VirtualFrame task pose (Virtual Ground Truth or Virtual Observed Pose).
+    auto update(TimeNs time_ns, Pose2D const& physical_vehicle_pose,
+                Pose2D const& virtual_vehicle_pose,
+                std::vector<EntityRuntimeState> const& physical_entities,
+                std::vector<EntityRuntimeState> const& virtual_entities,
+                double virtual_vehicle_radius_m) -> std::vector<EntityCollisionEvent>;
+
     auto update(TimeNs time_ns, WorldSnapshot const& snapshot) -> std::vector<EntityCollisionEvent>;
 
     auto config() const noexcept -> CollisionConfig const&;

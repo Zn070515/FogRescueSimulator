@@ -33,3 +33,4 @@
 | [030](030-gui-usability-and-log-fixes.md) | GUI 实测问题修复 | Accepted | 2026-12-15 | 事件日志环形缓冲与 Reset 保留、遥测布局/碰撞语义、Use Demo 回切、ABI v1/v2 标签、无帧 DebugOutput 代际、演示道路丢失停车 |
 | [031](031-experiment-manifest-v2-and-replay-workspace.md) | 实验 Manifest v2 与离线回放工作区 | Accepted | 2026-12-15 | 完整可复现实验元数据、可选像素录制、ReplayWorkspace 与 Replay GUI 页（generation/时间/事件/播放/录制帧解码） |
 | [032](032-local-ci-model-runtime-environment.md) | 本地/CI 模型运行库环境自动接入 | Accepted | 2026-12-15 | pip 安装 ONNX Runtime/LiteRT 运行库、环境发射脚本、CI 测试 job 注入、cross 环境隔离与 coverage 排除收敛 |
+| [033](033-system-semantics-sprint.md) | System Semantics Sprint | Accepted | 2026-12-15 | Target Execution Service/因果队列、虚实位姿契约、定位失效策略、多速率任务调度、编码器基准、Manifest v3 资产哈希、Replay 排序与像素预算回收 |

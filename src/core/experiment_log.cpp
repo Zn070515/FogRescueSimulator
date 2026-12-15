@@ -125,8 +125,8 @@ ExperimentRecorder::ExperimentRecorder(ExperimentRecorderConfig config, std::str
     metadata_json_ = metadata.dump();
 }
 
-void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
-                                std::uint64_t session_generation)
+auto ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::string payload_json,
+                                std::uint64_t session_generation) -> std::uint64_t
 {
     if (kind.empty()) {
         throw ExperimentLogError("event kind must not be empty");
@@ -138,7 +138,7 @@ void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::strin
     if (events_.size() >= config_.max_events) {
         ++dropped_events_;
         if (config_.overflow != ExperimentLogOverflow::kDropOldest || events_.empty()) {
-            return;
+            return 0U;
         }
         events_.erase(events_.begin());
     }
@@ -148,7 +148,9 @@ void ExperimentRecorder::record(TimeNs sim_time_ns, std::string kind, std::strin
     event.session_generation = session_generation;
     event.kind = std::move(kind);
     event.payload_json = payload.dump();
+    const std::uint64_t sequence = event.sequence;
     events_.push_back(std::move(event));
+    return sequence;
 }
 
 auto ExperimentRecorder::events() const noexcept -> std::vector<ExperimentEvent> const&

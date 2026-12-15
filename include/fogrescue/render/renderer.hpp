@@ -43,6 +43,9 @@ struct RenderedImage
     bool algorithm_input_allowed = false;
     bool optics_calibrated = false;
     bool measured_pose_used = false;
+    bool localization_pose_invalid = false;
+    bool ground_truth_pose_fallback = false;
+    bool initial_pose_fallback = false;
     core::TimeNs pose_sample_time_ns = 0;
     std::uint64_t frame_id = 0;
 
@@ -95,6 +98,12 @@ struct RendererConfig
     /// hold, never a future measurement). Developer/referee views keep ground truth.
     bool use_measured_vehicle_pose = false;
     core::PhysicalToVirtualTransform vehicle_pose_transform{};
+    /// Behavior when no valid localization measurement covers a render event
+    /// (startup or 100% dropout). Ground-truth fallback is debug-only.
+    core::LocalizationPosePolicy localization_pose_policy = core::LocalizationPosePolicy::kHoldLast;
+    /// Initial VirtualFrame vehicle pose used by HoldLast-before-first-sample and
+    /// InitialPose policies.
+    core::Pose2D initial_vehicle_pose{};
 };
 
 /// Optional formal renderer. Consumes immutable WorldSnapshot values only and
@@ -137,10 +146,12 @@ class WorldRenderer
     auto display_history_size() const noexcept -> std::size_t;
 
     /// Records an off-board localization measurement (already mapped into
-    /// VirtualFrame) for time-ordered zero-order-hold lookup by competition
-    /// display/vehicle camera render events. Invalid (dropped) samples are
-    /// ignored. History is bounded; timestamps earlier than render events only.
-    void record_measured_vehicle_pose(core::TimeNs sample_time_ns, core::Pose2D virtual_pose);
+    /// VirtualFrame) for time-ordered lookup by competition display/vehicle
+    /// camera render events. Invalid (dropped) samples are retained with
+    /// valid=false so the configured missing/invalid pose policy applies.
+    /// History is bounded; timestamps earlier than render events only.
+    void record_measured_vehicle_pose(core::TimeNs sample_time_ns, core::Pose2D virtual_pose,
+                                      bool valid = true);
     void clear_measured_vehicle_poses() noexcept;
     auto measured_pose_history_size() const noexcept -> std::size_t;
 

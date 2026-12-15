@@ -134,7 +134,7 @@ SensorSuite::SensorSuite(SensorSuiteConfig config, SceneDefinition const& scene,
     reset(0);
 }
 
-void SensorSuite::reset(TimeNs start_ns)
+void SensorSuite::reset(TimeNs start_ns, std::optional<Pose2D> initial_pose)
 {
     reset_time_ns_ = start_ns;
     next_imu_ns_ = start_ns;
@@ -143,7 +143,7 @@ void SensorSuite::reset(TimeNs start_ns)
         state.next_sample_ns = start_ns;
         state.cached.reset();
     }
-    previous_pose_.reset();
+    previous_pose_ = initial_pose;
     previous_time_ns_ = start_ns;
     previous_speed_mps_ = 0.0;
     last_dt_s_ = 0.0;

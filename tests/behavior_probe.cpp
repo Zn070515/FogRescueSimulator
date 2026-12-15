@@ -354,6 +354,7 @@ auto probe_target_timing() -> Json
     TargetTimingConfig config;
     config.enabled = true;
     config.service_time_ns = 25'000'000;
+    config.mode = TargetTimingMode::kResultLatency;
     TargetTimingScheduler scheduler(config);
     Json out = Json::object();
     Json submits = Json::array();

@@ -105,6 +105,17 @@ auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
                                                 std::uint64_t mission_events_recorded,
                                                 EntityStateUpdate const& entity_update) -> bool
 {
+    VirtualPoseContractState identity_pose;
+    identity_pose.ground_truth_pose = vehicle_pose;
+    return step_physics_with_state(vehicle_pose, mission_events_recorded, entity_update,
+                                   identity_pose);
+}
+
+auto SimulationSession::step_physics_with_state(
+    Pose2D vehicle_pose, std::uint64_t mission_events_recorded,
+    EntityStateUpdate const& entity_update, VirtualPoseContractState const& virtual_vehicle_pose)
+    -> bool
+{
     if (!clock_.step()) {
         return false;
     }
@@ -117,6 +128,7 @@ auto SimulationSession::step_physics_with_state(Pose2D vehicle_pose,
     state_.virtual_world.mission_events_recorded = mission_events_recorded;
     state_.physical.entity_states = entity_update.physical_entities;
     state_.virtual_world.entity_states = entity_update.virtual_entities;
+    state_.virtual_world.vehicle_pose = virtual_vehicle_pose;
     publish_snapshot();
     return true;
 }
@@ -134,6 +146,7 @@ auto SimulationSession::current_snapshot() const noexcept -> WorldSnapshot
 void SimulationSession::set_vehicle_pose(Pose2D pose)
 {
     state_.physical.vehicle_pose = pose;
+    state_.virtual_world.vehicle_pose.ground_truth_pose = pose;
     ++revision_;
     state_.revision = revision_;
     publish_snapshot();
@@ -143,6 +156,15 @@ void SimulationSession::set_entity_states(EntityStateUpdate const& entity_update
 {
     state_.physical.entity_states = entity_update.physical_entities;
     state_.virtual_world.entity_states = entity_update.virtual_entities;
+    ++revision_;
+    state_.revision = revision_;
+    publish_snapshot();
+}
+
+void SimulationSession::set_virtual_vehicle_pose(
+    VirtualPoseContractState const& virtual_vehicle_pose)
+{
+    state_.virtual_world.vehicle_pose = virtual_vehicle_pose;
     ++revision_;
     state_.revision = revision_;
     publish_snapshot();

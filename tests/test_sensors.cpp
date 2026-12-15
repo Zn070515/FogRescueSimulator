@@ -408,6 +408,31 @@ int main()
         FOGRE_CHECK(expired.range_sensors.size() == 1 && !expired.range_sensors[0].valid);
     }
 
+    // FRS-31: explicit initial pose establishes encoder integration baseline so
+    // motion before the first update is not lost.
+    {
+        SensorSuiteConfig config;
+        config.imu.enabled = false;
+        config.encoder.enabled = true;
+        config.encoder.period_ns = 5'000'000;
+        config.encoder.ticks_per_meter = 10000.0;
+        config.range_sensors.clear();
+        RngRegistry rng(21);
+        SensorSuite suite(config, *scene, rng);
+        suite.reset(0, fogrescue::core::Pose2D{0.0, 0.0, 0.0});
+        const SensorSuiteOutput out =
+            suite.update(make_snapshot(scene, 5'000'000, 0.0025, 0.0, 0.0));
+        FOGRE_CHECK(out.encoder_fresh);
+        FOGRE_CHECK(out.encoder.has_value());
+        if (out.encoder.has_value()) {
+            FOGRE_CHECK(out.encoder->left_ticks == 25);
+            FOGRE_CHECK(out.encoder->right_ticks == 25);
+            FOGRE_CHECK_NEAR(out.encoder->left_distance_m, 0.0025, 1e-12);
+            FOGRE_CHECK_NEAR(out.encoder->left_speed_mps, 0.5, 1e-9);
+            FOGRE_CHECK_NEAR(out.encoder->right_speed_mps, 0.5, 1e-9);
+        }
+    }
+
     // Runtime attaches sensor readings to ObservationBundle and clears on reset.
     {
         struct CaptureAlgorithm : fogrescue::core::IAlgorithm

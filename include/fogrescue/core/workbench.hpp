@@ -2,15 +2,27 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "fogrescue/core/experiment_log.hpp"
 #include "fogrescue/core/runtime.hpp"
 
 namespace fogrescue::core {
+
+/// Fingerprint of an external file asset (plugin/model/profile/QR asset/scene).
+struct WorkbenchAssetFingerprint
+{
+    std::string role;
+    std::string file;
+    std::uint64_t size_bytes = 0;
+    std::string sha256;
+};
 
 /// Descriptive metadata saved with an experiment log (no personal data).
 struct WorkbenchMetadata
@@ -24,6 +36,8 @@ struct WorkbenchMetadata
     /// display/capture/optics configuration and active algorithm parameters).
     std::string renderer_config_json = "{}";
     std::string algorithm_config_json = "{}";
+    /// External asset identities (filename, size, SHA-256) for reproducibility.
+    std::vector<WorkbenchAssetFingerprint> assets;
 };
 
 struct WorkbenchConfig
@@ -90,6 +104,9 @@ struct WorkbenchTelemetry
     std::optional<TimeNs> last_target_completion_time_ns;
     bool last_target_deadline_missed = false;
     std::uint64_t sensor_triggered_algorithm_steps = 0;
+    std::uint64_t decision_task_steps = 0;
+    std::uint64_t control_task_steps = 0;
+    std::uint64_t emergency_task_steps = 0;
     std::uint64_t control_handoffs = 0;
     std::uint64_t epoch_discarded_results = 0;
 };
@@ -159,6 +176,9 @@ class WorkbenchController
     ExperimentRecorder recorder_;
     SimulationRuntime runtime_;
     std::size_t recorded_frame_bytes_ = 0;
+    /// (event sequence, pixel bytes) for observations with embedded pixels, used
+    /// to reclaim the pixel budget when the ring-buffer evicts old events.
+    std::deque<std::pair<std::uint64_t, std::size_t>> recorded_frame_usage_;
     bool frame_pixels_truncated_ = false;
 };
 

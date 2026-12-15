@@ -270,5 +270,266 @@ int main()
         FOGRE_CHECK(runtime.effective_commands().empty());
     }
 
+    // FRS-27: virtual task/collision uses the VirtualFrame pose contract while
+    // physical collisions keep Physical Ground Truth; virtual observed pose is
+    // mapped from localization measurements.
+    {
+        struct NoCommandAlgorithm : IAlgorithm
+        {
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const&, TimeNs) -> AlgorithmResult override
+            {
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+        };
+        auto make_contract_scene = []() -> std::shared_ptr<SceneDefinition> {
+            auto scene = std::make_shared<SceneDefinition>();
+            scene->schema_version = 1;
+            scene->id = "pose_contract";
+            scene->status = "experimental";
+            scene->arena_width_m = 4.0;
+            scene->arena_height_m = 3.0;
+            fogrescue::core::EntityDefinition physical;
+            physical.id = "phys_obstacle";
+            physical.layer = fogrescue::core::WorldLayer::kPhysical;
+            physical.kind = fogrescue::core::EntityKind::kRealObstacle;
+            physical.shape = fogrescue::core::EntityShape::kBox;
+            physical.placement.position_m = fogrescue::core::Vec3{0.4, 0.4, 0.0};
+            physical.extent_x_m = 0.2;
+            physical.extent_y_m = 0.2;
+            physical.extent_z_m = 0.5;
+            physical.collidable = true;
+            scene->entities.push_back(physical);
+            fogrescue::core::EntityDefinition virt;
+            virt.id = "virt_obstacle";
+            virt.layer = fogrescue::core::WorldLayer::kVirtual;
+            virt.kind = fogrescue::core::EntityKind::kVirtualEntity;
+            virt.shape = fogrescue::core::EntityShape::kBox;
+            virt.placement.position_m = fogrescue::core::Vec3{0.8, 0.8, 0.0};
+            virt.extent_x_m = 0.2;
+            virt.extent_y_m = 0.2;
+            virt.extent_z_m = 0.5;
+            virt.virtual_collidable = true;
+            scene->entities.push_back(virt);
+            fogrescue::core::EntityDefinition zone;
+            zone.id = "zone";
+            zone.layer = fogrescue::core::WorldLayer::kVirtual;
+            zone.kind = fogrescue::core::EntityKind::kFogZone;
+            zone.shape = fogrescue::core::EntityShape::kZone;
+            zone.placement.position_m = fogrescue::core::Vec3{0.8, 0.8, 0.0};
+            zone.extent_x_m = 0.4;
+            zone.extent_y_m = 0.4;
+            zone.extent_z_m = 1.0;
+            scene->entities.push_back(zone);
+            return scene;
+        };
+        auto make_enter_mission = []() {
+            fogrescue::core::MissionDefinition mission;
+            mission.schema_version = 1;
+            mission.id = "pose_contract_mission";
+            mission.status = "experimental";
+            fogrescue::core::MissionRule rule;
+            rule.id = "enter_zone";
+            rule.type = fogrescue::core::MissionRuleType::kEnterZone;
+            rule.zone_entity_id = "zone";
+            rule.event_label = "entered";
+            mission.rules.push_back(rule);
+            return mission;
+        };
+        // Scale 2 mapping: physical (0.4,0.4) -> virtual (0.8,0.8).
+        {
+            auto scene = make_contract_scene();
+            TestVehicleStub vehicle(TestVehicleStubConfig{1.0}, Pose2D{0.4, 0.4, 0.0});
+            RuntimeConfig config;
+            config.session.scene = scene;
+            config.session.physics_step_ns = 10'000'000;
+            config.vehicle = &vehicle;
+            config.mission = make_enter_mission();
+            fogrescue::core::CollisionConfig collisions;
+            collisions.enabled = true;
+            collisions.vehicle_radius_m = 0.15;
+            config.collisions = collisions;
+            config.virtual_frame_transform.scale = 2.0;
+            config.virtual_task_pose_source =
+                fogrescue::core::VirtualTaskPoseSource::kVirtualGroundTruth;
+            NoCommandAlgorithm algorithm;
+            SimulationRuntime runtime(config, algorithm);
+            FOGRE_CHECK(runtime.step_physics());
+            const auto snapshot = runtime.current_snapshot();
+            FOGRE_CHECK_NEAR(snapshot->physical.vehicle_pose.x_m, 0.4, 1e-12);
+            FOGRE_CHECK_NEAR(snapshot->virtual_world.vehicle_pose.ground_truth_pose.x_m, 0.8,
+                             1e-12);
+            FOGRE_CHECK_NEAR(snapshot->virtual_world.vehicle_pose.ground_truth_pose.y_m, 0.8,
+                             1e-12);
+            FOGRE_CHECK(!snapshot->virtual_world.vehicle_pose.has_observed_pose);
+            FOGRE_CHECK(snapshot->virtual_world.mission_events_recorded >= 1U);
+            bool saw_physical = false;
+            bool saw_virtual = false;
+            for (auto const& event : runtime.collision_events()) {
+                if (event.entity_id == "phys_obstacle") {
+                    saw_physical = true;
+                    FOGRE_CHECK_NEAR(event.vehicle_position_m.x, 0.4, 1e-12);
+                } else if (event.entity_id == "virt_obstacle") {
+                    saw_virtual = true;
+                    FOGRE_CHECK_NEAR(event.vehicle_position_m.x, 0.8, 1e-12);
+                    FOGRE_CHECK_NEAR(event.vehicle_position_m.y, 0.8, 1e-12);
+                }
+            }
+            FOGRE_CHECK(saw_physical);
+            FOGRE_CHECK(saw_virtual);
+        }
+        // Virtual observed pose: localization bias shifts task pose into the zone.
+        {
+            auto scene = make_contract_scene();
+            // Move zone to x=1.4 so observed pose (0.4 + bias 1.0) enters it while
+            // physical / virtual ground truth (0.4) stays outside.
+            scene->entities[2].placement.position_m = fogrescue::core::Vec3{1.4, 0.4, 0.0};
+            scene->entities[2].extent_x_m = 0.4;
+            scene->entities[2].extent_y_m = 0.4;
+            TestVehicleStub vehicle(TestVehicleStubConfig{1.0}, Pose2D{0.4, 0.4, 0.0});
+            fogrescue::core::LocalizationConfig localization;
+            localization.enabled = true;
+            localization.period_ns = 10'000'000;
+            localization.latency_ns = 0;
+            localization.position_bias_x_m = 1.0;
+            RuntimeConfig config;
+            config.session.scene = scene;
+            config.session.physics_step_ns = 10'000'000;
+            config.vehicle = &vehicle;
+            config.mission = make_enter_mission();
+            config.localization = localization;
+            config.virtual_task_pose_source =
+                fogrescue::core::VirtualTaskPoseSource::kVirtualObservedPose;
+            NoCommandAlgorithm algorithm;
+            SimulationRuntime runtime(config, algorithm);
+            FOGRE_CHECK(runtime.step_physics());
+            const auto snapshot = runtime.current_snapshot();
+            const auto& vpose = snapshot->virtual_world.vehicle_pose;
+            FOGRE_CHECK_NEAR(vpose.ground_truth_pose.x_m, 0.4, 1e-12);
+            FOGRE_CHECK(vpose.has_observed_pose);
+            FOGRE_CHECK(vpose.observed_valid);
+            FOGRE_CHECK_NEAR(vpose.observed_pose.x_m, 1.4, 1e-9);
+            FOGRE_CHECK(vpose.observed_sample_time_ns == 10'000'000);
+            FOGRE_CHECK(vpose.observed_source_time_ns == 10'000'000);
+            FOGRE_CHECK(snapshot->virtual_world.mission_events_recorded == 1U);
+
+            // Same localization but task source ground truth does not enter zone.
+            RuntimeConfig gt_config = config;
+            gt_config.virtual_task_pose_source =
+                fogrescue::core::VirtualTaskPoseSource::kVirtualGroundTruth;
+            TestVehicleStub vehicle2(TestVehicleStubConfig{1.0}, Pose2D{0.4, 0.4, 0.0});
+            gt_config.vehicle = &vehicle2;
+            SimulationRuntime gt_runtime(gt_config, algorithm);
+            FOGRE_CHECK(gt_runtime.step_physics());
+            FOGRE_CHECK(gt_runtime.current_snapshot()->virtual_world.mission_events_recorded == 0U);
+        }
+    }
+
+    // FRS-28: fixed-period decision/control tasks and emergency tasks are
+    // delivered independently of cameras, but only to algorithms opting in.
+    {
+        struct TaskRecord
+        {
+            fogrescue::core::AlgorithmTaskKind kind =
+                fogrescue::core::AlgorithmTaskKind::kObservation;
+            TimeNs sim_time_ns = 0;
+            bool has_imu = false;
+        };
+        struct TaskAlgorithm : IAlgorithm
+        {
+            std::vector<TaskRecord> records;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs sim_time_ns)
+                -> AlgorithmResult override
+            {
+                records.push_back(
+                    TaskRecord{observation.task_kind, sim_time_ns, observation.imu.has_value()});
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(fogrescue::core::AlgorithmTaskKind kind) const noexcept
+                -> bool override
+            {
+                return kind == fogrescue::core::AlgorithmTaskKind::kObservation ||
+                       kind == fogrescue::core::AlgorithmTaskKind::kDecision ||
+                       kind == fogrescue::core::AlgorithmTaskKind::kControl ||
+                       kind == fogrescue::core::AlgorithmTaskKind::kEmergency;
+            }
+        };
+        RuntimeConfig config;
+        config.session.scene = make_scene();
+        config.session.physics_step_ns = 2'500'000;
+        config.sensors = make_imu_config(10'000'000);
+        fogrescue::core::MultiRateScheduleConfig schedule;
+        schedule.enabled = true;
+        schedule.decision_enabled = true;
+        schedule.decision_period_ns = 20'000'000;
+        schedule.control_enabled = true;
+        schedule.control_period_ns = 2'500'000;
+        config.multirate = schedule;
+        TaskAlgorithm task_algorithm;
+        SimulationRuntime runtime(config, task_algorithm);
+        FOGRE_CHECK(runtime.decision_task_steps() == 0U);
+        FOGRE_CHECK(runtime.control_task_steps() == 0U);
+        for (int i = 0; i < 4; ++i) {
+            FOGRE_CHECK(runtime.step_physics());
+        }
+        FOGRE_CHECK(runtime.control_task_steps() == 4U);
+        FOGRE_CHECK(runtime.decision_task_steps() == 0U);
+        runtime.request_emergency_task();
+        FOGRE_CHECK(runtime.step_physics());  // 12.5ms: emergency + control
+        FOGRE_CHECK(runtime.emergency_task_steps() == 1U);
+        FOGRE_CHECK(runtime.control_task_steps() == 5U);
+        for (int i = 0; i < 3; ++i) {
+            FOGRE_CHECK(runtime.step_physics());  // up to 20ms
+        }
+        FOGRE_CHECK(runtime.control_task_steps() == 8U);
+        FOGRE_CHECK(runtime.decision_task_steps() == 1U);
+        FOGRE_CHECK(runtime.emergency_task_steps() == 1U);
+        int decision_calls = 0;
+        int control_calls = 0;
+        int emergency_calls = 0;
+        for (auto const& record : task_algorithm.records) {
+            FOGRE_CHECK(record.has_imu);
+            if (record.kind == fogrescue::core::AlgorithmTaskKind::kDecision) {
+                ++decision_calls;
+                FOGRE_CHECK(record.sim_time_ns == 20'000'000);
+            } else if (record.kind == fogrescue::core::AlgorithmTaskKind::kControl) {
+                ++control_calls;
+            } else if (record.kind == fogrescue::core::AlgorithmTaskKind::kEmergency) {
+                ++emergency_calls;
+                FOGRE_CHECK(record.sim_time_ns == 12'500'000);
+            }
+        }
+        FOGRE_CHECK(decision_calls == 1);
+        FOGRE_CHECK(control_calls == 8);
+        FOGRE_CHECK(emergency_calls == 1);
+        runtime.reset(0);
+        task_algorithm.records.clear();
+        FOGRE_CHECK(runtime.decision_task_steps() == 0U);
+        FOGRE_CHECK(runtime.control_task_steps() == 0U);
+        FOGRE_CHECK(runtime.emergency_task_steps() == 0U);
+
+        // Legacy algorithm without opt-in receives no decision/control task calls.
+        CaptureAlgorithm legacy;
+        RuntimeConfig legacy_config = config;
+        SimulationRuntime legacy_runtime(legacy_config, legacy);
+        for (int i = 0; i < 8; ++i) {
+            FOGRE_CHECK(legacy_runtime.step_physics());
+        }
+        FOGRE_CHECK(legacy.calls.empty());
+        FOGRE_CHECK(legacy_runtime.decision_task_steps() == 0U);
+        FOGRE_CHECK(legacy_runtime.control_task_steps() == 0U);
+    }
+
     return fogrescue::test::summary("test_runtime_control");
 }

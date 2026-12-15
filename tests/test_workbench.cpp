@@ -10,6 +10,7 @@
 #include "check.hpp"
 #include "fogrescue/core/experiment_log.hpp"
 #include "fogrescue/core/scene.hpp"
+#include "fogrescue/core/sha256.hpp"
 #include "fogrescue/core/workbench.hpp"
 
 using fogrescue::core::AlgorithmResult;
@@ -171,6 +172,28 @@ bool throws_log_error(Fn&& fn)
 
 void test_recorder_and_replay()
 {
+    // SHA-256 asset fingerprint primitives (NIST vectors).
+    {
+        FOGRE_CHECK(fogrescue::core::sha256_hex(std::string_view{}) ==
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        FOGRE_CHECK(fogrescue::core::sha256_hex(std::string_view{"abc"}) ==
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        const auto temp_path = std::filesystem::temp_directory_path() / "fogrescue_sha256_test.bin";
+        {
+            std::ofstream out(temp_path, std::ios::binary);
+            const std::string content(1000U, 'x');
+            out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        }
+        const auto file_sha = fogrescue::core::sha256_file_hex(temp_path);
+        FOGRE_CHECK(file_sha.has_value());
+        if (file_sha.has_value()) {
+            const std::string content(1000U, 'x');
+            FOGRE_CHECK(*file_sha == fogrescue::core::sha256_hex(content));
+        }
+        std::error_code ignored;
+        std::filesystem::remove(temp_path, ignored);
+    }
+
     ExperimentRecorderConfig config;
     config.max_events = 3;
     ExperimentRecorder recorder(config, "{\"scenario_id\":\"unit\",\"seed\":7}");
@@ -433,7 +456,10 @@ void test_workbench_controls_and_export(SceneDefinition const& scene)
     FOGRE_CHECK(metadata.at("run_config").at("algorithm_mode") == "deterministic_synchronous");
     FOGRE_CHECK(metadata.at("run_config").at("scene_id") == "demo_fog_rescue");
     FOGRE_CHECK(metadata.at("recording").at("record_frame_pixels").get<bool>());
-    FOGRE_CHECK(metadata.at("manifest_version") == 2);
+    FOGRE_CHECK(metadata.at("manifest_version") == 3);
+    FOGRE_CHECK(metadata.contains("assets"));
+    FOGRE_CHECK(metadata.at("run_config").contains("virtual_frame_transform"));
+    FOGRE_CHECK(metadata.at("run_config").contains("virtual_task_pose_source"));
     FOGRE_CHECK(metadata.at("run_config").contains("sensors"));
     FOGRE_CHECK(metadata.at("run_config").contains("localization"));
     FOGRE_CHECK(metadata.at("run_config").contains("target_timing"));
@@ -636,6 +662,37 @@ void test_observation_byte_budget(SceneDefinition const& scene)
         FOGRE_CHECK(controller.runtime().delivered_observations().empty());
         FOGRE_CHECK(controller.runtime().delivered_observation_count() == 1);
         FOGRE_CHECK(controller.runtime().history_dropped_count() == 1);
+    }
+    // FRS-29: when the ring buffer evicts an observation event carrying pixels,
+    // its pixel budget is reclaimed so later observations can record pixels too.
+    {
+        WorkbenchConfig config = base_config(scene);
+        config.record_frame_pixels = true;
+        config.max_recorded_frame_bytes = 36;  // exactly one 4x3 RGB frame
+        config.log.max_events = 6;
+        config.log.overflow = ExperimentLogOverflow::kDropOldest;
+        ScriptedAlgorithm algorithm;
+        WorkbenchController controller(std::move(config), algorithm);
+        FOGRE_CHECK(controller.submit_frame(make_frame(1, controller.runtime().generation(), 0)) ==
+                    FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(50'000'000) == 10);
+        // Push more events so the first observation event is evicted by the ring.
+        for (int i = 0; i < 4; ++i) {
+            controller.apply_parameter_change("pad" + std::to_string(i), "1");
+        }
+        const Frame frame2 =
+            make_frame(2, controller.runtime().generation(), controller.runtime().now_ns());
+        FOGRE_CHECK(controller.submit_frame(frame2) == FrameSubmissionResult::kAccepted);
+        FOGRE_CHECK(controller.advance_to(100'000'000) == 10);
+        bool saw_frame2_pixels = false;
+        for (auto const& event : controller.recorder().events()) {
+            if (event.kind == "observation" &&
+                event.payload_json.find("\"frame_id\":2") != std::string::npos &&
+                event.payload_json.find("\"frame_pixels_recorded\":true") != std::string::npos) {
+                saw_frame2_pixels = true;
+            }
+        }
+        FOGRE_CHECK(saw_frame2_pixels);
     }
 }
 

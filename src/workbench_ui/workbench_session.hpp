@@ -87,14 +87,24 @@ struct WorkbenchSessionConfig
     std::optional<core::TargetTimingConfig> target_timing;
     /// Optional versioned experimental mission definition.
     std::optional<core::MissionDefinition> mission;
+    /// Optional fixed-period decision/control task schedule.
+    std::optional<core::MultiRateScheduleConfig> multirate;
     /// Explicit PhysicalFrame -> VirtualFrame mapping used when localization
     /// measurements drive competition display/vehicle camera rendering.
     core::PhysicalToVirtualTransform vehicle_pose_transform{};
+    /// Behavior when no valid localization measurement covers a render event
+    /// (default Hold Last; ground-truth fallback is debug-only).
+    core::LocalizationPosePolicy localization_pose_policy = core::LocalizationPosePolicy::kHoldLast;
+    /// Pose source for virtual-layer collision/task judgement (configurable
+    /// because official competition rule pose semantics are not yet confirmed).
+    core::VirtualTaskPoseSource virtual_task_pose_source =
+        core::VirtualTaskPoseSource::kVirtualGroundTruth;
     /// Allow sensor samples to trigger algorithm steps without a camera frame.
     bool sensor_triggered_algorithm = false;
     /// Optionally embed delivered frame pixels (base64, bounded by budget) into
     /// experiment logs so the Replay workspace can display them.
     bool record_frame_pixels = false;
+    std::size_t record_frame_budget_bytes = 8U * 1024U * 1024U;
 };
 
 /// UI-agnostic workbench session: owns the simulation runtime, headless

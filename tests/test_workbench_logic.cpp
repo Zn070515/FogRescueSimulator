@@ -571,5 +571,39 @@ int main()
         std::filesystem::remove_all(temp_dir, ignored);
     }
 
+    // FRS-34: replay timeline index sorts by (sim_time_ns, sequence) even when
+    // an imported log's raw event order is not time-monotonic.
+    {
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_replay_sorted_test";
+        std::filesystem::create_directories(temp_dir);
+        const auto log_path = temp_dir / "out_of_order.json";
+        fogrescue::core::ExperimentRecorderConfig rec_config;
+        rec_config.max_events = 16;
+        fogrescue::core::ExperimentRecorder recorder(rec_config, "{}");
+        recorder.record(20'000'000, "late_event", R"({"value":1})", 1);
+        recorder.record(10'000'000, "early_event", R"({"value":2})", 1);
+        recorder.record(15'000'000, "middle_event", R"({"value":3})", 1);
+        recorder.save_json(log_path);
+        ReplayWorkspaceConfig config;
+        config.log_path = log_path;
+        config.supplied_any_option = true;
+        ReplayWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "loaded");
+        FOGRE_CHECK(workspace.state().start_time_ns == 10'000'000);
+        FOGRE_CHECK(workspace.state().end_time_ns == 20'000'000);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "early_event");
+        workspace.step_event(1);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "middle_event");
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 15'000'000);
+        workspace.step_event(1);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "late_event");
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 20'000'000);
+        workspace.step_event(-1);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "middle_event");
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
+
     return fogrescue::test::summary("test_workbench_logic");
 }

@@ -27,6 +27,7 @@ add_library(fogrescue_core STATIC
     screen_camera.cpp
     sensors.cpp
     session.cpp
+    sha256.cpp
     target_timing.cpp
     time.cpp
     vehicle.cpp

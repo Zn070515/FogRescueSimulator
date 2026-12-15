@@ -57,6 +57,13 @@ class SimulationSession
     auto step_physics_with_state(Pose2D vehicle_pose, std::uint64_t mission_events_recorded,
                                  EntityStateUpdate const& entity_update) -> bool;
 
+    /// Advances one fixed physics step and atomically commits physical vehicle
+    /// pose, mission count, entity states and the virtual-frame vehicle pose
+    /// contract (Virtual Ground Truth + Virtual Observed Pose).
+    auto step_physics_with_state(Pose2D vehicle_pose, std::uint64_t mission_events_recorded,
+                                 EntityStateUpdate const& entity_update,
+                                 VirtualPoseContractState const& virtual_vehicle_pose) -> bool;
+
     /// Processes scheduler events due at the current simulation time.
     auto process_due_events() -> EventScheduler::ProcessStats;
 
@@ -69,6 +76,9 @@ class SimulationSession
 
     /// Commits runtime entity states into the snapshot without stepping time.
     void set_entity_states(EntityStateUpdate const& entity_update);
+
+    /// Commits the virtual-frame pose contract without stepping time.
+    void set_virtual_vehicle_pose(VirtualPoseContractState const& virtual_vehicle_pose);
 
     /// Rejects results/commands produced in a previous session generation.
     auto accepts_generation(std::uint64_t generation) const noexcept -> bool;

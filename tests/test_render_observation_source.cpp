@@ -264,12 +264,15 @@ int main()
 
         RendererConfig config = make_config();
         config.use_measured_vehicle_pose = true;
+        config.localization_pose_policy =
+            fogrescue::core::LocalizationPosePolicy::kGroundTruthFallback;
         WorldRenderer renderer(config);
         const WorldSnapshot truth = make_snapshot(scene, 0, 0.15, 1.2, 0.0);
-        // No measurement recorded yet: documented fallback to snapshot pose.
+        // Explicit debug-only ground-truth fallback when no measurement exists.
         const auto fallback =
             renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
         FOGRE_CHECK(!fallback.measured_pose_used);
+        FOGRE_CHECK(fallback.ground_truth_pose_fallback);
 
         const fogrescue::core::Pose2D measured_pose{2.2, 1.2, 0.3};
         renderer.record_measured_vehicle_pose(0, measured_pose);
@@ -309,6 +312,97 @@ int main()
         const auto cleared =
             renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 5'000'000);
         FOGRE_CHECK(!cleared.measured_pose_used);
+    }
+
+    // FRS-30: missing/invalid localization policies do not unconditionally fall
+    // back to ground truth in competition views.
+    {
+        auto scene = make_scene();
+        const WorldSnapshot truth = make_snapshot(scene, 0, 0.15, 1.2, 0.0);
+        // HoldLast: before first valid sample uses initial pose; after valid sample
+        // an invalid (dropout) sample keeps the previous valid measurement.
+        {
+            RendererConfig config = make_config();
+            config.use_measured_vehicle_pose = true;
+            config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kHoldLast;
+            config.initial_vehicle_pose = fogrescue::core::Pose2D{1.0, 1.2, 0.0};
+            WorldRenderer renderer(config);
+            const auto initial =
+                renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            FOGRE_CHECK(!initial.measured_pose_used);
+            FOGRE_CHECK(initial.initial_pose_fallback);
+            FOGRE_CHECK(!initial.ground_truth_pose_fallback);
+            FOGRE_CHECK(!initial.localization_pose_invalid);
+            renderer.record_measured_vehicle_pose(0, fogrescue::core::Pose2D{2.2, 1.2, 0.3}, true);
+            renderer.record_measured_vehicle_pose(10'000'000,
+                                                  fogrescue::core::Pose2D{0.0, 0.0, 0.0}, false);
+            const auto held_valid =
+                renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            const auto held_after_dropout = renderer.render_view(
+                truth, fogrescue::core::ViewKind::kCompetitionDisplay, 10'000'000);
+            FOGRE_CHECK(held_valid.measured_pose_used);
+            FOGRE_CHECK(held_after_dropout.measured_pose_used);
+            FOGRE_CHECK(held_after_dropout.pose_sample_time_ns == 0);
+            FOGRE_CHECK(held_after_dropout.pixels == held_valid.pixels);
+        }
+        // InvalidDisplay: no valid measurement renders explicit invalid frame,
+        // never the ground-truth scene.
+        {
+            RendererConfig config = make_config();
+            config.use_measured_vehicle_pose = true;
+            config.localization_pose_policy =
+                fogrescue::core::LocalizationPosePolicy::kInvalidDisplay;
+            config.initial_vehicle_pose = fogrescue::core::Pose2D{1.0, 1.2, 0.0};
+            WorldRenderer renderer(config);
+            const auto invalid =
+                renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            FOGRE_CHECK(invalid.localization_pose_invalid);
+            FOGRE_CHECK(!invalid.measured_pose_used);
+            FOGRE_CHECK(!invalid.ground_truth_pose_fallback);
+            renderer.record_measured_vehicle_pose(0, fogrescue::core::Pose2D{2.2, 1.2, 0.3}, true);
+            renderer.record_measured_vehicle_pose(10'000'000,
+                                                  fogrescue::core::Pose2D{0.0, 0.0, 0.0}, false);
+            const auto valid =
+                renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            FOGRE_CHECK(valid.measured_pose_used);
+            FOGRE_CHECK(!valid.localization_pose_invalid);
+            const auto dropped = renderer.render_view(
+                truth, fogrescue::core::ViewKind::kCompetitionDisplay, 10'000'000);
+            FOGRE_CHECK(dropped.localization_pose_invalid);
+            FOGRE_CHECK(dropped.pixels != valid.pixels);
+        }
+        // InitialPose: invalid/missing samples hold the configured initial pose.
+        {
+            RendererConfig config = make_config();
+            config.use_measured_vehicle_pose = true;
+            config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInitialPose;
+            config.initial_vehicle_pose = fogrescue::core::Pose2D{1.0, 1.2, 0.0};
+            WorldRenderer renderer(config);
+            renderer.record_measured_vehicle_pose(0, fogrescue::core::Pose2D{2.2, 1.2, 0.3}, true);
+            renderer.record_measured_vehicle_pose(10'000'000,
+                                                  fogrescue::core::Pose2D{0.0, 0.0, 0.0}, false);
+            const auto initial_again = renderer.render_view(
+                truth, fogrescue::core::ViewKind::kCompetitionDisplay, 10'000'000);
+            FOGRE_CHECK(!initial_again.measured_pose_used);
+            FOGRE_CHECK(initial_again.initial_pose_fallback);
+            FOGRE_CHECK(!initial_again.localization_pose_invalid);
+        }
+        // GroundTruthFallback applies the explicit Physical->Virtual transform.
+        {
+            RendererConfig config = make_config();
+            config.use_measured_vehicle_pose = true;
+            config.localization_pose_policy =
+                fogrescue::core::LocalizationPosePolicy::kGroundTruthFallback;
+            config.vehicle_pose_transform.scale = 2.0;
+            config.vehicle_pose_transform.offset_x_m = 0.5;
+            WorldRenderer renderer(config);
+            const auto mapped =
+                renderer.render_view(truth, fogrescue::core::ViewKind::kCompetitionDisplay, 0);
+            FOGRE_CHECK(mapped.ground_truth_pose_fallback);
+            FOGRE_CHECK(!mapped.measured_pose_used);
+            // Mapped truth x = 0.15*2 + 0.5 = 0.8 -> vehicle camera offset x ~0.8.
+            FOGRE_CHECK_NEAR(mapped.camera_pose.position_m.x, 0.8, 1e-3);
+        }
     }
 
     return fogrescue::test::summary("test_render_observation_source");

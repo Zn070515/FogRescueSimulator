@@ -150,7 +150,7 @@ class SensorSuite
    public:
     SensorSuite(SensorSuiteConfig config, SceneDefinition const& scene, RngRegistry& rng);
 
-    void reset(TimeNs start_ns = 0);
+    void reset(TimeNs start_ns = 0, std::optional<Pose2D> initial_pose = std::nullopt);
 
     /// Advances internal physics-step integration, produces any samples due at
     /// the snapshot simulation time and returns the latest cached samples.

@@ -70,11 +70,22 @@ class Frame
     std::shared_ptr<const std::vector<std::uint8_t>> pixels_;
 };
 
+/// Scheduling task class delivered to an algorithm. Legacy camera/sensor
+/// callbacks use kObservation (the default). Multi-rate decision/control/
+/// emergency tasks are only delivered to algorithms that explicitly accept them.
+enum class AlgorithmTaskKind : std::uint8_t {
+    kObservation = 1,
+    kDecision = 2,
+    kControl = 3,
+    kEmergency = 4,
+};
+
 /// Compliance observation bundle: only observations allowed for algorithms.
 /// Does not carry ground truth, hidden labels or full map topology.
 struct ObservationBundle
 {
     std::uint64_t session_generation = 0;
+    AlgorithmTaskKind task_kind = AlgorithmTaskKind::kObservation;
     std::optional<Frame> frame;
     /// Optional sensor observations (synthetic/degraded per sensor config).
     /// Never carry ground-truth entity labels or map topology.

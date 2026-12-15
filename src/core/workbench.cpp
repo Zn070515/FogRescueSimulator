@@ -161,7 +161,7 @@ auto submission_result_name(FrameSubmissionResult result) -> char const*
 auto build_metadata_json(WorkbenchConfig const& config) -> std::string
 {
     Json metadata = Json::object();
-    metadata["manifest_version"] = 2;
+    metadata["manifest_version"] = 3;
     metadata["scenario_id"] = config.metadata.scenario_id;
     metadata["scenario_json"] = config.metadata.scenario_json;
     metadata["algorithm_id"] = config.metadata.algorithm_id;
@@ -310,6 +310,26 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
     run["entity_dynamics"] = std::move(dynamics);
     run["sensor_triggered_algorithm"] = config.runtime.sensor_triggered_algorithm;
     run["control_handoff"] = handoff_name(config.runtime.control_handoff);
+    run["virtual_frame_transform"] = {
+        {"scale", config.runtime.virtual_frame_transform.scale},
+        {"yaw_rad", config.runtime.virtual_frame_transform.yaw_rad},
+        {"offset_x_m", config.runtime.virtual_frame_transform.offset_x_m},
+        {"offset_y_m", config.runtime.virtual_frame_transform.offset_y_m}};
+    run["virtual_task_pose_source"] =
+        config.runtime.virtual_task_pose_source == VirtualTaskPoseSource::kVirtualObservedPose
+            ? "virtual_observed_pose"
+            : "virtual_ground_truth";
+    Json multirate = Json::object();
+    multirate["configured"] = config.runtime.multirate.has_value();
+    if (config.runtime.multirate.has_value()) {
+        const MultiRateScheduleConfig& schedule = *config.runtime.multirate;
+        multirate["enabled"] = schedule.enabled;
+        multirate["decision_enabled"] = schedule.decision_enabled;
+        multirate["decision_period_ns"] = schedule.decision_period_ns;
+        multirate["control_enabled"] = schedule.control_enabled;
+        multirate["control_period_ns"] = schedule.control_period_ns;
+    }
+    run["multirate"] = std::move(multirate);
     run["renderer"] = parse_embedded_json(config.metadata.renderer_config_json);
     run["algorithm_config"] = parse_embedded_json(config.metadata.algorithm_config_json);
     metadata["run_config"] = std::move(run);
@@ -361,6 +381,14 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         mission["rules"] = Json::array();
     }
     metadata["mission"] = std::move(mission);
+    Json assets = Json::array();
+    for (auto const& asset : config.metadata.assets) {
+        assets.push_back(Json{{"role", asset.role},
+                              {"file", asset.file},
+                              {"size_bytes", asset.size_bytes},
+                              {"sha256", asset.sha256}});
+    }
+    metadata["assets"] = std::move(assets);
     return metadata.dump();
 }
 
@@ -584,6 +612,9 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
         telemetry.last_target_deadline_missed = last.target_deadline_missed;
     }
     telemetry.sensor_triggered_algorithm_steps = runtime_.sensor_triggered_algorithm_steps();
+    telemetry.decision_task_steps = runtime_.decision_task_steps();
+    telemetry.control_task_steps = runtime_.control_task_steps();
+    telemetry.emergency_task_steps = runtime_.emergency_task_steps();
     telemetry.control_handoffs = runtime_.control_handoffs();
     telemetry.epoch_discarded_results = runtime_.epoch_discarded_results();
     return telemetry;
@@ -672,6 +703,12 @@ void WorkbenchController::record_collision_event(TimeNs event_time_ns,
 void WorkbenchController::record_observation(TimeNs event_time_ns,
                                              DeliveredObservation const& observation)
 {
+    // Reclaim pixel budget for observations evicted by the event ring buffer.
+    while (!recorded_frame_usage_.empty() && !recorder_.events().empty() &&
+           recorded_frame_usage_.front().first < recorder_.events().front().sequence) {
+        recorded_frame_bytes_ -= recorded_frame_usage_.front().second;
+        recorded_frame_usage_.pop_front();
+    }
     Json payload = Json::object();
     payload["frame_id"] = observation.frame_id;
     payload["session_generation"] = observation.session_generation;
@@ -687,6 +724,7 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
     payload["byte_size"] = observation.frame.byte_size();
 
     bool recorded_pixels = false;
+    std::size_t recorded_pixel_bytes = 0;
     if (config_.record_frame_pixels) {
         const std::size_t bytes = observation.frame.byte_size();
         const std::size_t available = recorded_frame_bytes_ <= config_.max_recorded_frame_bytes
@@ -699,6 +737,7 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
             payload["frame_pixels_base64"] = base64_encode(pixels);
             payload["frame_pixels_recorded"] = true;
             recorded_frame_bytes_ += bytes;
+            recorded_pixel_bytes = bytes;
             recorded_pixels = true;
         }
         if (!recorded_pixels) {
@@ -710,7 +749,13 @@ void WorkbenchController::record_observation(TimeNs event_time_ns,
         payload["frame_pixels_recorded"] = false;
         payload["frame_pixels_omitted_reason"] = "disabled";
     }
-    recorder_.record(event_time_ns, "observation", payload.dump(), runtime_.generation());
+    const std::uint64_t sequence =
+        recorder_.record(event_time_ns, "observation", payload.dump(), runtime_.generation());
+    if (recorded_pixels && sequence != 0U) {
+        recorded_frame_usage_.emplace_back(sequence, recorded_pixel_bytes);
+    } else if (recorded_pixels && sequence == 0U) {
+        recorded_frame_bytes_ -= recorded_pixel_bytes;
+    }
 }
 
 void WorkbenchController::record_debug_output(TimeNs event_time_ns, DebugOutput const& debug)

@@ -11,6 +11,7 @@
 #include "fogrescue/algorithms/tflite_model_algorithm.hpp"
 #include "fogrescue/core/dynamic_algorithm.hpp"
 #include "fogrescue/core/model_profile.hpp"
+#include "fogrescue/core/sha256.hpp"
 #include "fogrescue/core/vehicle.hpp"
 
 namespace fogrescue::workbench_ui {
@@ -135,6 +136,9 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     renderer_config.use_measured_vehicle_pose =
         config_.localization.has_value() && config_.localization->enabled;
     renderer_config.vehicle_pose_transform = config_.vehicle_pose_transform;
+    renderer_config.localization_pose_policy = config_.localization_pose_policy;
+    renderer_config.initial_vehicle_pose = core::map_physical_pose_to_virtual(
+        config_.initial_vehicle_pose, config_.vehicle_pose_transform);
 
     Json renderer_meta = Json::object();
     renderer_meta["view_width"] = renderer_config.view_width;
@@ -184,6 +188,27 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
         qr_assets_meta[label] = std::filesystem::path(path).filename().string();
     }
     renderer_meta["qr_assets"] = std::move(qr_assets_meta);
+    renderer_meta["localization_pose_policy"] =
+        renderer_config.localization_pose_policy ==
+                core::LocalizationPosePolicy::kGroundTruthFallback
+            ? "ground_truth_fallback"
+        : renderer_config.localization_pose_policy == core::LocalizationPosePolicy::kInvalidDisplay
+            ? "invalid_display"
+        : renderer_config.localization_pose_policy == core::LocalizationPosePolicy::kInitialPose
+            ? "initial_pose"
+            : "hold_last";
+    renderer_meta["initial_virtual_vehicle_pose"] = {
+        {"x_m", renderer_config.initial_vehicle_pose.x_m},
+        {"y_m", renderer_config.initial_vehicle_pose.y_m},
+        {"yaw_rad", renderer_config.initial_vehicle_pose.yaw_rad}};
+    renderer_meta["virtual_task_pose_source"] =
+        config_.virtual_task_pose_source == core::VirtualTaskPoseSource::kVirtualObservedPose
+            ? "virtual_observed_pose"
+            : "virtual_ground_truth";
+    renderer_meta["observation_source"] = {{"mode", "screen_capture"},
+                                           {"capture_period_ns", config_.capture_period_ns},
+                                           {"capture_phase_ns", 0},
+                                           {"start_time_ns", 0}};
     renderer_ = std::make_unique<render::WorldRenderer>(renderer_config);
 
     core::WorkbenchConfig workbench_config;
@@ -206,6 +231,9 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.collisions = config_.collisions;
     workbench_config.runtime.target_timing = config_.target_timing;
     workbench_config.runtime.mission = config_.mission;
+    workbench_config.runtime.multirate = config_.multirate;
+    workbench_config.runtime.virtual_frame_transform = config_.vehicle_pose_transform;
+    workbench_config.runtime.virtual_task_pose_source = config_.virtual_task_pose_source;
     workbench_config.runtime.sensor_triggered_algorithm = config_.sensor_triggered_algorithm;
     workbench_config.runtime.algorithm_epoch_provider = [this]() {
         return algorithm_slot_->switch_count();
@@ -213,6 +241,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.log.max_events = 8192;
     workbench_config.log.overflow = core::ExperimentLogOverflow::kDropOldest;
     workbench_config.record_frame_pixels = config_.record_frame_pixels;
+    workbench_config.max_recorded_frame_bytes = config_.record_frame_budget_bytes;
     workbench_config.metadata.scenario_id = scene.id;
     workbench_config.metadata.scenario_json = config_.scene_json;
     workbench_config.metadata.renderer_config_json = renderer_meta.dump();
@@ -233,8 +262,45 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     } else {
         workbench_config.metadata.algorithm_id = "ConfiguredModelAlgorithm";
     }
-    workbench_config.metadata.model_id =
-        config_.active_algorithm == ActiveAlgorithmKind::kModel ? "configured" : "none";
+    workbench_config.metadata.model_id = "none";
+    if (config_.active_algorithm == ActiveAlgorithmKind::kModel &&
+        config_.active_model.has_value()) {
+        try {
+            const core::ModelProfile profile =
+                core::load_model_profile_from_file(config_.active_model->profile_path.string());
+            workbench_config.metadata.model_id = profile.id;
+        } catch (std::exception const&) {
+            workbench_config.metadata.model_id =
+                config_.active_model->profile_path.filename().string();
+        }
+    }
+    auto add_asset = [&](std::string role, std::filesystem::path const& path) {
+        if (path.empty() || !std::filesystem::exists(path)) {
+            return;
+        }
+        std::error_code size_error;
+        const std::uint64_t size = std::filesystem::file_size(path, size_error);
+        const auto sha = core::sha256_file_hex(path);
+        if (size_error || !sha.has_value()) {
+            return;
+        }
+        core::WorkbenchAssetFingerprint asset;
+        asset.role = std::move(role);
+        asset.file = path.filename().string();
+        asset.size_bytes = size;
+        asset.sha256 = *sha;
+        workbench_config.metadata.assets.push_back(std::move(asset));
+    };
+    add_asset("scene", config_.scene_path);
+    add_asset("algorithm_plugin", config_.active_plugin_path);
+    if (config_.active_model.has_value()) {
+        add_asset("model_profile", config_.active_model->profile_path);
+        add_asset("model", config_.active_model->model_path);
+        add_asset("model_runtime", config_.active_model->runtime_library_path);
+    }
+    for (auto const& [label, path] : config_.qr_assets) {
+        add_asset("qr_asset:" + label, path);
+    }
     controller_ = std::make_unique<core::WorkbenchController>(workbench_config, *algorithm_slot_);
 
     render::RenderObservationSourceConfig source_config;
@@ -462,13 +528,13 @@ void WorkbenchSession::sync_measured_vehicle_pose()
         return;
     }
     const auto* sample = runtime().latest_localization();
-    if (sample == nullptr || !sample->valid) {
+    if (sample == nullptr) {
         return;
     }
     const core::Pose2D physical{sample->x_m, sample->y_m, sample->yaw_rad};
     const core::Pose2D virtual_pose =
         core::map_physical_pose_to_virtual(physical, config_.vehicle_pose_transform);
-    renderer_->record_measured_vehicle_pose(sample->sample_time_ns, virtual_pose);
+    renderer_->record_measured_vehicle_pose(sample->sample_time_ns, virtual_pose, sample->valid);
 }
 
 auto WorkbenchSession::advance_one_physics_step() -> bool
@@ -726,6 +792,9 @@ auto WorkbenchSession::export_state_json() const -> std::string
     }
     telemetry_json["last_target_deadline_missed"] = t.last_target_deadline_missed;
     telemetry_json["sensor_triggered_algorithm_steps"] = t.sensor_triggered_algorithm_steps;
+    telemetry_json["decision_task_steps"] = t.decision_task_steps;
+    telemetry_json["control_task_steps"] = t.control_task_steps;
+    telemetry_json["emergency_task_steps"] = t.emergency_task_steps;
     telemetry_json["control_handoffs"] = t.control_handoffs;
     telemetry_json["epoch_discarded_results"] = t.epoch_discarded_results;
     root["telemetry"] = std::move(telemetry_json);
@@ -828,6 +897,9 @@ auto WorkbenchSession::export_state_json() const -> std::string
         d["world_time_ns"] = display->world_time_ns;
         d["frame_id"] = display->frame_id;
         d["measured_pose_used"] = display->measured_pose_used;
+        d["localization_pose_invalid"] = display->localization_pose_invalid;
+        d["ground_truth_pose_fallback"] = display->ground_truth_pose_fallback;
+        d["initial_pose_fallback"] = display->initial_pose_fallback;
         d["pose_sample_time_ns"] = display->pose_sample_time_ns;
         d["pose_transform_identity"] = config_.vehicle_pose_transform.scale == 1.0 &&
                                        config_.vehicle_pose_transform.yaw_rad == 0.0 &&
@@ -941,6 +1013,34 @@ auto WorkbenchSession::export_state_json() const -> std::string
         root["latest_collision"] = nullptr;
     }
     root["localization_calibrated"] = false;
+    root["virtual_task_pose_source"] =
+        config_.virtual_task_pose_source == core::VirtualTaskPoseSource::kVirtualObservedPose
+            ? "virtual_observed_pose"
+            : "virtual_ground_truth";
+    root["localization_pose_policy"] =
+        config_.localization_pose_policy == core::LocalizationPosePolicy::kGroundTruthFallback
+            ? "ground_truth_fallback"
+        : config_.localization_pose_policy == core::LocalizationPosePolicy::kInvalidDisplay
+            ? "invalid_display"
+        : config_.localization_pose_policy == core::LocalizationPosePolicy::kInitialPose
+            ? "initial_pose"
+            : "hold_last";
+    {
+        const auto& vpose = snapshot->virtual_world.vehicle_pose;
+        root["virtual_pose_contract"] = {
+            {"ground_truth",
+             {{"x_m", vpose.ground_truth_pose.x_m},
+              {"y_m", vpose.ground_truth_pose.y_m},
+              {"yaw_rad", vpose.ground_truth_pose.yaw_rad}}},
+            {"has_observed", vpose.has_observed_pose},
+            {"observed_valid", vpose.observed_valid},
+            {"observed",
+             {{"x_m", vpose.observed_pose.x_m},
+              {"y_m", vpose.observed_pose.y_m},
+              {"yaw_rad", vpose.observed_pose.yaw_rad}}},
+            {"observed_sample_time_ns", vpose.observed_sample_time_ns},
+            {"observed_source_time_ns", vpose.observed_source_time_ns}};
+    }
     if (const auto* localization = runtime().latest_localization(); localization != nullptr) {
         Json entry = Json::object();
         entry["valid"] = localization->valid;

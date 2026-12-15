@@ -202,11 +202,24 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
             continue;
         }
         generation_events_.push_back(event);
-        event_times_.push_back(event.sim_time_ns);
         if (event.kind == "observation" &&
             event.payload_json.find("frame_pixels_base64") != std::string::npos) {
             ++state_.frames_with_pixels;
         }
+    }
+    // FRS-34: build a chronological replay index by (sim_time_ns, sequence)
+    // independent of raw log order; ties preserve recording sequence.
+    std::stable_sort(generation_events_.begin(), generation_events_.end(),
+                     [](fogrescue::core::ExperimentEvent const& left,
+                        fogrescue::core::ExperimentEvent const& right) {
+                         if (left.sim_time_ns != right.sim_time_ns) {
+                             return left.sim_time_ns < right.sim_time_ns;
+                         }
+                         return left.sequence < right.sequence;
+                     });
+    event_times_.reserve(generation_events_.size());
+    for (auto const& event : generation_events_) {
+        event_times_.push_back(event.sim_time_ns);
     }
     state_.event_count_in_generation = generation_events_.size();
     if (generation_events_.empty()) {

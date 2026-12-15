@@ -81,6 +81,12 @@ class IAlgorithm
         -> AlgorithmResult = 0;
     virtual auto on_reset() -> void = 0;
     virtual auto on_shutdown() -> void = 0;
+    /// Whether this algorithm opts into receiving scheduled task kinds. Default
+    /// preserves legacy behavior: only kObservation (camera / sensor-triggered).
+    virtual auto accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool
+    {
+        return kind == AlgorithmTaskKind::kObservation;
+    }
 };
 
 /// Bounded runtime history capacities (0 disables retaining that history).
@@ -122,6 +128,28 @@ enum class ControlHandoffBehavior : std::uint8_t {
     kHold = 2,
 };
 
+/// Which vehicle pose drives virtual-layer collision/task judgement. Official
+/// competition rules are not yet confirmed, so this is explicitly configurable.
+enum class VirtualTaskPoseSource : std::uint8_t {
+    /// Virtual Ground Truth = physical truth mapped through virtual_frame_transform.
+    kVirtualGroundTruth = 1,
+    /// Virtual Observed Pose = off-board localization measurement mapped through
+    /// virtual_frame_transform (hold last valid / initial virtual pose if invalid).
+    kVirtualObservedPose = 2,
+};
+
+/// Optional independent fixed-period decision/control task schedule (FRS-28).
+/// Old algorithms that do not override IAlgorithm::accepts_task_kind() are never
+/// called for these extra task kinds, preserving legacy pure-vision semantics.
+struct MultiRateScheduleConfig
+{
+    bool enabled = false;
+    bool decision_enabled = false;
+    DurationNs decision_period_ns = 20'000'000;  // engineering default 50 Hz
+    bool control_enabled = false;
+    DurationNs control_period_ns = 2'500'000;  // engineering default 400 Hz
+};
+
 struct RuntimeConfig
 {
     SessionConfig session{};
@@ -157,6 +185,14 @@ struct RuntimeConfig
     /// are discarded and the configured control handoff behavior is applied.
     std::function<std::uint64_t()> algorithm_epoch_provider;
     ControlHandoffBehavior control_handoff = ControlHandoffBehavior::kStop;
+    /// Explicit PhysicalFrame -> VirtualFrame mapping for the world pose contract
+    /// (virtual ground truth, observed pose and virtual task/collision frame).
+    PhysicalToVirtualTransform virtual_frame_transform{};
+    /// Pose used for virtual-layer collision/task judgement; physical collisions
+    /// always use Physical Ground Truth.
+    VirtualTaskPoseSource virtual_task_pose_source = VirtualTaskPoseSource::kVirtualGroundTruth;
+    /// Optional independent multi-rate decision/control scheduling.
+    std::optional<MultiRateScheduleConfig> multirate;
     RuntimeHistoryConfig history{};
 };
 
@@ -251,6 +287,12 @@ class SimulationRuntime
     auto epoch_discarded_results() const noexcept -> std::uint64_t;
     /// Number of algorithm steps triggered by sensor samples without a frame.
     auto sensor_triggered_algorithm_steps() const noexcept -> std::uint64_t;
+    /// Multi-rate task dispatch counters (only algorithms accepting task kinds).
+    auto decision_task_steps() const noexcept -> std::uint64_t;
+    auto control_task_steps() const noexcept -> std::uint64_t;
+    auto emergency_task_steps() const noexcept -> std::uint64_t;
+    /// Request one emergency task dispatch on the next physics step.
+    void request_emergency_task() noexcept;
 
     /// Observation pipeline queue/counter telemetry (workbench W4).
     auto observation_pending_count() const noexcept -> std::size_t;
@@ -277,6 +319,11 @@ class SimulationRuntime
     void record_error(std::string message);
     void sync_algorithm_epoch(TimeNs now_ns);
     void execute_algorithm_bundle(ObservationBundle const& bundle, TimeNs now_ns);
+    auto make_sensor_bundle(std::uint64_t generation, AlgorithmTaskKind kind) const
+        -> ObservationBundle;
+    void dispatch_multirate_tasks(TimeNs now_ns, std::uint64_t generation);
+    void invoke_target_execution_task(std::uint64_t job_id, TimeNs sim_time_ns);
+    void process_target_execution(TimeNs now_ns);
     void handle_algorithm_result(ObservationBundle const& bundle, AlgorithmResult result,
                                  std::uint64_t wall_duration_ns, TimeNs result_ready_time_ns,
                                  bool stale, std::uint64_t epoch);
@@ -300,6 +347,9 @@ class SimulationRuntime
     std::unique_ptr<LocalizationPipeline> localization_pipeline_;
     LocalizationSample latest_localization_;
     bool has_localization_ = false;
+    bool has_last_valid_virtual_observed_ = false;
+    Pose2D last_valid_virtual_observed_pose_{};
+    Pose2D initial_virtual_pose_{};
     std::unique_ptr<CollisionDetector> collision_detector_;
     std::vector<EntityCollisionEvent> collision_events_;
     std::uint64_t total_collision_events_ = 0;
@@ -330,6 +380,12 @@ class SimulationRuntime
     std::uint64_t control_handoffs_ = 0;
     std::uint64_t epoch_discarded_results_ = 0;
     std::uint64_t sensor_triggered_algorithm_steps_ = 0;
+    std::uint64_t decision_task_steps_ = 0;
+    std::uint64_t control_task_steps_ = 0;
+    std::uint64_t emergency_task_steps_ = 0;
+    TimeNs next_decision_ns_ = 0;
+    TimeNs next_control_ns_ = 0;
+    bool emergency_task_pending_ = false;
     bool init_failed_ = false;
     bool shutdown_called_ = false;
 };

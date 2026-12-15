@@ -85,6 +85,10 @@ void validate_config(RendererConfig const& config)
         !finite(config.vehicle_pose_transform.offset_y_m)) {
         throw RenderInitError("renderer physical-to-virtual pose transform is invalid");
     }
+    if (!finite(config.initial_vehicle_pose.x_m) || !finite(config.initial_vehicle_pose.y_m) ||
+        !finite(config.initial_vehicle_pose.yaw_rad)) {
+        throw RenderInitError("renderer initial_vehicle_pose must be finite");
+    }
 }
 
 auto to_render(core::Vec3 world) -> Vector3
@@ -223,6 +227,7 @@ struct WorldRenderer::Impl
     {
         core::TimeNs time_ns = 0;
         core::Pose2D pose{};
+        bool valid = true;
     };
 
     RendererConfig config{};
@@ -236,7 +241,7 @@ struct WorldRenderer::Impl
     std::size_t max_measured_poses = 4096U;
     std::array<std::optional<RenderedImage>, 4U> latest_views{};
 
-    void record_measured_pose(core::TimeNs sample_time_ns, core::Pose2D pose)
+    void record_measured_pose(core::TimeNs sample_time_ns, core::Pose2D pose, bool valid)
     {
         if (!finite_pose(pose)) {
             throw std::invalid_argument("measured vehicle pose must be finite");
@@ -248,13 +253,15 @@ struct WorldRenderer::Impl
                                        });
             if (it != measured_poses.end() && it->time_ns == sample_time_ns) {
                 it->pose = pose;
+                it->valid = valid;
             } else {
-                measured_poses.insert(it, MeasuredPose{sample_time_ns, pose});
+                measured_poses.insert(it, MeasuredPose{sample_time_ns, pose, valid});
             }
         } else if (!measured_poses.empty() && measured_poses.back().time_ns == sample_time_ns) {
             measured_poses.back().pose = pose;
+            measured_poses.back().valid = valid;
         } else {
-            measured_poses.push_back(MeasuredPose{sample_time_ns, pose});
+            measured_poses.push_back(MeasuredPose{sample_time_ns, pose, valid});
         }
         while (measured_poses.size() > max_measured_poses) {
             measured_poses.pop_front();
@@ -269,6 +276,21 @@ struct WorldRenderer::Impl
                 break;
             }
             result = &entry;
+        }
+        return result;
+    }
+
+    auto latest_valid_measured_pose_at_or_before(core::TimeNs event_time_ns) const
+        -> MeasuredPose const*
+    {
+        MeasuredPose const* result = nullptr;
+        for (auto const& entry : measured_poses) {
+            if (entry.time_ns > event_time_ns) {
+                break;
+            }
+            if (entry.valid) {
+                result = &entry;
+            }
         }
         return result;
     }
@@ -471,14 +493,47 @@ struct WorldRenderer::Impl
         }
         core::Pose2D vehicle_pose = snapshot->physical.vehicle_pose;
         bool measured_pose_used = false;
+        bool localization_pose_invalid = false;
+        bool ground_truth_pose_fallback = false;
+        bool initial_pose_fallback = false;
         core::TimeNs pose_sample_time_ns = 0;
         const bool competition_camera =
             view == core::ViewKind::kCompetitionDisplay || view == core::ViewKind::kVehicleCamera;
         if (config.use_measured_vehicle_pose && competition_camera) {
-            if (MeasuredPose const* measured = measured_pose_at_or_before(time_ns)) {
-                vehicle_pose = measured->pose;
+            const MeasuredPose* latest = measured_pose_at_or_before(time_ns);
+            if (latest != nullptr && latest->valid) {
+                vehicle_pose = latest->pose;
                 measured_pose_used = true;
-                pose_sample_time_ns = measured->time_ns;
+                pose_sample_time_ns = latest->time_ns;
+            } else {
+                switch (config.localization_pose_policy) {
+                    case core::LocalizationPosePolicy::kGroundTruthFallback:
+                        vehicle_pose = core::map_physical_pose_to_virtual(
+                            snapshot->physical.vehicle_pose, config.vehicle_pose_transform);
+                        ground_truth_pose_fallback = true;
+                        break;
+                    case core::LocalizationPosePolicy::kInitialPose:
+                        vehicle_pose = config.initial_vehicle_pose;
+                        initial_pose_fallback = true;
+                        break;
+                    case core::LocalizationPosePolicy::kHoldLast:
+                        if (const MeasuredPose* previous =
+                                latest_valid_measured_pose_at_or_before(time_ns);
+                            previous != nullptr) {
+                            vehicle_pose = previous->pose;
+                            measured_pose_used = true;
+                            pose_sample_time_ns = previous->time_ns;
+                        } else {
+                            vehicle_pose = config.initial_vehicle_pose;
+                            initial_pose_fallback = true;
+                        }
+                        break;
+                    case core::LocalizationPosePolicy::kInvalidDisplay:
+                        vehicle_pose = config.initial_vehicle_pose;
+                        localization_pose_invalid = true;
+                        initial_pose_fallback = true;
+                        break;
+                }
             }
         }
         core::CameraPose const camera_pose = [&]() -> core::CameraPose {
@@ -498,8 +553,7 @@ struct WorldRenderer::Impl
         {
             BeginTextureMode(target);
             ClearBackground(color_from_rgb(config.background_rgb));
-            BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
-            bool in_3d_mode = true;
+            bool in_3d_mode = false;
             bool in_texture_mode = true;
             struct RenderModeGuard
             {
@@ -522,31 +576,48 @@ struct WorldRenderer::Impl
                     }
                 }
             } mode_guard{in_3d_mode, in_texture_mode};
-            for (auto const& scene_entity : snapshot->scene->entities) {
-                core::EntityDefinition entity = scene_entity;
-                bool entity_active = true;
-                auto apply_runtime_state =
-                    [&](std::vector<core::EntityRuntimeState> const& states) {
-                        for (auto const& state : states) {
-                            if (state.entity_id == entity.id) {
-                                entity_active = state.active;
-                                entity.placement.position_m = state.position_m;
-                                entity.placement.yaw_rad = state.yaw_rad;
-                                return;
-                            }
-                        }
-                    };
-                apply_runtime_state(snapshot->physical.entity_states);
-                if (entity_active) {
-                    apply_runtime_state(snapshot->virtual_world.entity_states);
-                }
-                if (!entity_active || !core::entity_visible_in_view(entity, view)) {
-                    continue;
-                }
-                draw_entity(entity, view, camera_pose, *snapshot->scene);
+            if (localization_pose_invalid) {
+                ClearBackground(Color{42, 8, 12, 255});
+                DrawRectangleLinesEx(Rectangle{0.0f, 0.0f, static_cast<float>(target.texture.width),
+                                               static_cast<float>(target.texture.height)},
+                                     6.0f, Color{236, 92, 96, 255});
+                const char* message = "LOCALIZATION INVALID";
+                const int font_size = std::max(14, target.texture.width / 24);
+                const int text_w = MeasureText(message, font_size);
+                DrawText(message, (target.texture.width - text_w) / 2,
+                         target.texture.height / 2 - font_size / 2, font_size,
+                         Color{255, 220, 220, 255});
+            } else {
+                BeginMode3D(make_raylib_camera(camera_pose, config.vertical_fov_deg));
+                in_3d_mode = true;
             }
-            if (view == core::ViewKind::kDeveloper) {
-                draw_debug_overlay(snapshot, config);
+            if (!localization_pose_invalid) {
+                for (auto const& scene_entity : snapshot->scene->entities) {
+                    core::EntityDefinition entity = scene_entity;
+                    bool entity_active = true;
+                    auto apply_runtime_state =
+                        [&](std::vector<core::EntityRuntimeState> const& states) {
+                            for (auto const& state : states) {
+                                if (state.entity_id == entity.id) {
+                                    entity_active = state.active;
+                                    entity.placement.position_m = state.position_m;
+                                    entity.placement.yaw_rad = state.yaw_rad;
+                                    return;
+                                }
+                            }
+                        };
+                    apply_runtime_state(snapshot->physical.entity_states);
+                    if (entity_active) {
+                        apply_runtime_state(snapshot->virtual_world.entity_states);
+                    }
+                    if (!entity_active || !core::entity_visible_in_view(entity, view)) {
+                        continue;
+                    }
+                    draw_entity(entity, view, camera_pose, *snapshot->scene);
+                }
+                if (view == core::ViewKind::kDeveloper) {
+                    draw_debug_overlay(snapshot, config);
+                }
             }
         }
 
@@ -591,6 +662,9 @@ struct WorldRenderer::Impl
         rendered.algorithm_input_allowed = core::view_is_algorithm_input(view);
         rendered.optics_calibrated = false;
         rendered.measured_pose_used = measured_pose_used;
+        rendered.localization_pose_invalid = localization_pose_invalid;
+        rendered.ground_truth_pose_fallback = ground_truth_pose_fallback;
+        rendered.initial_pose_fallback = initial_pose_fallback;
         rendered.pose_sample_time_ns = pose_sample_time_ns;
         rendered.frame_id = frame_id;
 
@@ -703,9 +777,9 @@ auto WorldRenderer::display_history_size() const noexcept -> std::size_t
 }
 
 void WorldRenderer::record_measured_vehicle_pose(core::TimeNs sample_time_ns,
-                                                 core::Pose2D virtual_pose)
+                                                 core::Pose2D virtual_pose, bool valid)
 {
-    impl_->record_measured_pose(sample_time_ns, virtual_pose);
+    impl_->record_measured_pose(sample_time_ns, virtual_pose, valid);
 }
 
 void WorldRenderer::clear_measured_vehicle_poses() noexcept

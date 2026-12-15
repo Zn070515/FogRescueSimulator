@@ -83,6 +83,20 @@ auto AlgorithmSlot::on_shutdown() -> void
     shutdown_active();
 }
 
+auto AlgorithmSlot::accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool
+{
+    try {
+        std::shared_ptr<Entry> entry;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            entry = current_;
+        }
+        return entry && entry->algorithm && entry->algorithm->accepts_task_kind(kind);
+    } catch (...) {
+        return false;
+    }
+}
+
 void AlgorithmSlot::shutdown_active() noexcept
 {
     try {

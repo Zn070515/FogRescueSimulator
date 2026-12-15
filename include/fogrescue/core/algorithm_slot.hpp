@@ -28,6 +28,7 @@ class AlgorithmSlot : public IAlgorithm
         -> AlgorithmResult override;
     auto on_reset() -> void override;
     auto on_shutdown() -> void override;
+    auto accepts_task_kind(AlgorithmTaskKind kind) const noexcept -> bool override;
 
     /// Replaces the active backend after initializing the candidate. Returns
     /// false (and keeps the current backend active) if initialization fails.
