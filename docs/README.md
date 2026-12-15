@@ -41,6 +41,7 @@
 - [`adr/020-algorithm-workspace.md`](adr/020-algorithm-workspace.md) — 图形化算法工作区（C ABI v1 插件加载、失败安全热重载、真实指令/DebugOutput 展示）
 - [`adr/021-observation-causality-and-fidelity-sprint2.md`](adr/021-observation-causality-and-fidelity-sprint2.md) — 观测因果链与渲染调度修正（快照历史、曝光/滚动快门完成时间、跨刷新拍屏、观测防乱序、雾区 yaw、字节预算、GUI CI 构建）
 - [`adr/022-active-algorithm-and-world-sensor-slice.md`](adr/022-active-algorithm-and-world-sensor-slice.md) — Active Algorithm Selection、异步主算法执行、动态实体运行时状态与 IMU/编码器/距离传感器切片
+- [`adr/023-unified-async-workspace-service.md`](adr/023-unified-async-workspace-service.md) — 统一异步工作台推理服务（latest-wins worker、UI 结果订阅、页面无关 Auto-run）
 
 ## 验证报告
 
@@ -73,6 +74,7 @@
 - [`reports/2026-12-14-test-ci-workflow-hardening.md`](reports/2026-12-14-test-ci-workflow-hardening.md) — 测试体系、覆盖率门禁、CI Release/Sanitizer 与 Workflow 安全 lint 加强验证报告
 - [`reports/2026-12-14-world-observation-fidelity-sprint2.md`](reports/2026-12-14-world-observation-fidelity-sprint2.md) — World & Observation Fidelity Sprint II（P1 因果链、雾几何、历史预算与 GUI CI 构建）验证报告
 - [`reports/2026-12-14-active-algorithm-world-sensor-slice.md`](reports/2026-12-14-active-algorithm-world-sensor-slice.md) — 优先级 1/2 验证报告（活动插件/异步执行、动态实体与 IMU/编码器/ToF/雷达传感器切片）
+- [`reports/2026-12-15-unified-async-workspace-service.md`](reports/2026-12-15-unified-async-workspace-service.md) — 统一异步工作台推理服务（Model/Algorithm Workspace 后台 latest-wins 执行与 UI 订阅）验证报告
 
 ## 基线与配置
 

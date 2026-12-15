@@ -12,6 +12,7 @@
 
 #include "fogrescue/core/image_preprocess.hpp"
 #include "fogrescue/core/model_profile.hpp"
+#include "latest_wins_task_runner.hpp"
 
 namespace fogrescue::workbench_ui {
 namespace {
@@ -113,6 +114,31 @@ auto elapsed_ms(std::chrono::steady_clock::time_point start,
 
 }  // namespace
 
+struct ModelWorkspace::RunResult
+{
+    bool ok = false;
+    std::string error;
+    double wall_ms = 0.0;
+    std::uint64_t frame_id = 0;
+    std::uint64_t generation = 0;
+    std::vector<std::string> texts;
+    std::vector<fogrescue::core::DebugDetection> detections;
+    bool has_probabilities = false;
+    std::vector<std::pair<std::string, double>> probabilities;
+    ModelPreviewImage preview;
+    std::string preview_note;
+};
+
+struct ModelWorkspace::AsyncState
+{
+    explicit AsyncState(ModelWorkspace* owner)
+        : runner([owner](fogrescue::core::Frame const& frame) { return owner->compute_run(frame); })
+    {
+    }
+
+    LatestWinsTaskRunner<ModelWorkspace::RunResult> runner;
+};
+
 auto model_backend_name(ModelBackend backend) noexcept -> char const*
 {
     switch (backend) {
@@ -128,6 +154,7 @@ auto model_backend_name(ModelBackend backend) noexcept -> char const*
 
 ModelWorkspace::ModelWorkspace(ModelWorkspaceConfig config) : config_(std::move(config))
 {
+    async_ = std::make_unique<AsyncState>(this);
     if (config_.supplied_any_option) {
         reload();
     }
@@ -135,6 +162,7 @@ ModelWorkspace::ModelWorkspace(ModelWorkspaceConfig config) : config_(std::move(
 
 ModelWorkspace::~ModelWorkspace()
 {
+    async_.reset();
     clear_backend();
 }
 
@@ -175,8 +203,24 @@ void ModelWorkspace::clear_results()
     state_.run_error.clear();
 }
 
+void ModelWorkspace::sync_async_busy()
+{
+    if (!async_) {
+        state_.async_busy = false;
+        return;
+    }
+    const auto status = async_->runner.status();
+    state_.async_busy = status.pending || status.in_flight;
+}
+
 void ModelWorkspace::reload()
 {
+    if (async_) {
+        async_->runner.cancel_and_wait();
+        async_->runner.discard_completed();
+    }
+    state_.async_busy = false;
+    state_.replaced_count = 0;
     clear_backend();
     clear_results();
     ++state_.reload_count;
@@ -350,21 +394,18 @@ auto ModelWorkspace::build_preview(fogrescue::core::Frame const& frame,
     return {};
 }
 
-auto ModelWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
+auto ModelWorkspace::compute_run(fogrescue::core::Frame const& frame) const -> RunResult
 {
-    clear_results();
-    if (state_.status != "ready") {
-        state_.run_error = "model is not ready (status=" + state_.status + ")";
-        return false;
-    }
+    RunResult out;
+    out.frame_id = frame.frame_id();
+    out.generation = frame.session_generation();
     fogrescue::core::IAlgorithm* algorithm =
         onnx_ ? static_cast<fogrescue::core::IAlgorithm*>(onnx_.get())
               : static_cast<fogrescue::core::IAlgorithm*>(tflite_.get());
     if (algorithm == nullptr) {
-        state_.run_error = "no model backend loaded";
-        return false;
+        out.error = "no model backend loaded";
+        return out;
     }
-    ++state_.attempt_count;
 
     fogrescue::core::ObservationBundle bundle;
     bundle.session_generation = frame.session_generation();
@@ -374,49 +415,135 @@ auto ModelWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
     try {
         result = algorithm->on_step(bundle, frame.capture_time_ns());
     } catch (std::exception const& error) {
-        state_.run_error = std::string("inference exception: ") + error.what();
-        return false;
+        out.error = std::string("inference exception: ") + error.what();
+        return out;
     } catch (...) {
-        state_.run_error = "inference exception: unknown";
-        return false;
+        out.error = "inference exception: unknown";
+        return out;
     }
     const auto finished = std::chrono::steady_clock::now();
-    state_.wall_ms = elapsed_ms(started, finished);
+    out.wall_ms = elapsed_ms(started, finished);
     if (result.status != fogrescue::core::AlgorithmStatus::kOk) {
         std::string message = "inference failed";
         if (!result.debug.texts.empty()) {
             message = result.debug.texts.back();
         }
-        state_.run_error = message;
-        return false;
+        out.error = std::move(message);
+        return out;
     }
 
-    state_.has_result = true;
-    ++state_.success_count;
-    state_.result_frame_id = frame.frame_id();
-    state_.result_generation = frame.session_generation();
-    state_.texts = result.debug.texts;
-    state_.detections = result.debug.detections;
+    out.ok = true;
+    out.texts = result.debug.texts;
+    out.detections = result.debug.detections;
 
     if (onnx_) {
         const auto& details = onnx_->last_classification();
         if (details.has_value() && details->probabilities.size() == state_.profile.labels.size()) {
-            state_.has_probabilities = true;
-            state_.probabilities.reserve(state_.profile.labels.size());
+            out.has_probabilities = true;
+            out.probabilities.reserve(state_.profile.labels.size());
             for (std::size_t i = 0; i < state_.profile.labels.size(); ++i) {
-                state_.probabilities.emplace_back(state_.profile.labels[i],
-                                                  details->probabilities[i]);
+                out.probabilities.emplace_back(state_.profile.labels[i], details->probabilities[i]);
             }
             std::stable_sort(
-                state_.probabilities.begin(), state_.probabilities.end(),
+                out.probabilities.begin(), out.probabilities.end(),
                 [](auto const& left, auto const& right) { return left.second > right.second; });
         }
     }
 
     if (state_.has_profile) {
-        state_.preview_note = build_preview(frame, state_.profile, state_.preview);
+        try {
+            out.preview_note = build_preview(frame, state_.profile, out.preview);
+        } catch (std::exception const& error) {
+            out.error = std::string("preview error: ") + error.what();
+        } catch (...) {
+            out.error = "preview error: unknown";
+        }
     }
+    return out;
+}
+
+void ModelWorkspace::apply_run_result(RunResult&& result)
+{
+    clear_results();
+    state_.wall_ms = result.wall_ms;
+    if (!result.ok) {
+        state_.run_error = std::move(result.error);
+        return;
+    }
+    state_.has_result = true;
+    ++state_.success_count;
+    state_.result_frame_id = result.frame_id;
+    state_.result_generation = result.generation;
+    state_.texts = std::move(result.texts);
+    state_.detections = std::move(result.detections);
+    state_.has_probabilities = result.has_probabilities;
+    state_.probabilities = std::move(result.probabilities);
+    state_.preview = std::move(result.preview);
+    state_.preview_note = std::move(result.preview_note);
+}
+
+auto ModelWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
+{
+    if (async_) {
+        async_->runner.cancel_and_wait();
+        async_->runner.discard_completed();
+    }
+    state_.async_busy = false;
+    clear_results();
+    if (state_.status != "ready" || (!onnx_ && !tflite_)) {
+        state_.run_error = "model is not ready (status=" + state_.status + ")";
+        return false;
+    }
+    ++state_.attempt_count;
+    RunResult result = compute_run(frame);
+    const bool ok = result.ok;
+    apply_run_result(std::move(result));
+    return ok;
+}
+
+auto ModelWorkspace::submit_frame(fogrescue::core::Frame const& frame) -> bool
+{
+    clear_results();
+    if (state_.status != "ready" || (!onnx_ && !tflite_) || !async_) {
+        state_.run_error = "model is not ready (status=" + state_.status + ")";
+        return false;
+    }
+    async_->runner.discard_completed();
+    const auto outcome = async_->runner.submit(frame);
+    if (!outcome.accepted) {
+        state_.run_error = "model async worker is stopped";
+        return false;
+    }
+    ++state_.attempt_count;
+    if (outcome.replaced) {
+        ++state_.replaced_count;
+    }
+    sync_async_busy();
     return true;
+}
+
+auto ModelWorkspace::poll_async() -> bool
+{
+    if (!async_) {
+        state_.async_busy = false;
+        return false;
+    }
+    auto completed = async_->runner.take_completed();
+    bool applied = false;
+    for (auto& result : completed) {
+        apply_run_result(std::move(result));
+        applied = true;
+    }
+    sync_async_busy();
+    return applied;
+}
+
+void ModelWorkspace::wait_async_idle()
+{
+    if (async_) {
+        async_->runner.wait_idle();
+    }
+    sync_async_busy();
 }
 
 auto ModelWorkspace::is_result_stale(bool has_latest, std::uint64_t latest_frame_id,
@@ -476,6 +603,9 @@ auto ModelWorkspace::state_json(bool has_latest, std::uint64_t latest_frame_id,
     root["reload_count"] = state_.reload_count;
     root["attempt_count"] = state_.attempt_count;
     root["success_count"] = state_.success_count;
+    root["execution"] = "async_worker";
+    root["async_busy"] = state_.async_busy;
+    root["replaced_count"] = state_.replaced_count;
     root["has_result"] = state_.has_result;
     root["result_frame_id"] = state_.result_frame_id;
     root["result_generation"] = state_.result_generation;

@@ -62,6 +62,9 @@ struct ModelWorkspaceState
     std::uint64_t reload_count = 0;
     std::uint64_t attempt_count = 0;
     std::uint64_t success_count = 0;
+    /// Background execution telemetry (latest-wins async worker).
+    bool async_busy = false;
+    std::uint64_t replaced_count = 0;
 
     bool has_result = false;
     std::uint64_t result_frame_id = 0;
@@ -98,8 +101,21 @@ class ModelWorkspace
     /// as ERROR state with an error message; previous success results are cleared.
     void reload();
 
-    /// Runs real inference on one frame. Returns true on successful inference.
+    /// Runs real inference synchronously on one frame (tests/auto mode helper).
+    /// Cancels any pending async job and waits for an in-flight job first.
+    /// Returns true on successful inference.
     auto run_on_frame(fogrescue::core::Frame const& frame) -> bool;
+
+    /// Queues real inference on the background latest-wins worker. Returns
+    /// immediately; results are merged by poll_async() on the UI thread.
+    auto submit_frame(fogrescue::core::Frame const& frame) -> bool;
+
+    /// Merges completed background results into state. Returns true when at
+    /// least one completed result was applied.
+    auto poll_async() -> bool;
+
+    /// Blocks until the background worker has no pending or in-flight job.
+    void wait_async_idle();
 
     auto is_result_stale(bool has_latest, std::uint64_t latest_frame_id,
                          std::uint64_t latest_generation) const noexcept -> bool;
@@ -108,8 +124,14 @@ class ModelWorkspace
                     std::uint64_t latest_generation) const -> std::string;
 
    private:
+    struct RunResult;
+    struct AsyncState;
+
     void clear_backend();
     void clear_results();
+    void sync_async_busy();
+    auto compute_run(fogrescue::core::Frame const& frame) const -> RunResult;
+    void apply_run_result(RunResult&& result);
     auto build_preview(fogrescue::core::Frame const& frame,
                        fogrescue::core::ModelProfile const& profile, ModelPreviewImage& out) const
         -> std::string;
@@ -118,6 +140,7 @@ class ModelWorkspace
     ModelWorkspaceState state_;
     std::unique_ptr<fogrescue::algorithms::OnnxModelAlgorithm> onnx_;
     std::unique_ptr<fogrescue::algorithms::TfliteModelAlgorithm> tflite_;
+    std::unique_ptr<AsyncState> async_;
 };
 
 auto model_backend_name(ModelBackend backend) noexcept -> char const*;

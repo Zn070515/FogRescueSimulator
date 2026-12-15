@@ -6,6 +6,8 @@
 #include <string>
 #include <utility>
 
+#include "latest_wins_task_runner.hpp"
+
 namespace fogrescue::workbench_ui {
 namespace {
 
@@ -32,10 +34,36 @@ auto elapsed_ms(std::chrono::steady_clock::time_point start,
 
 }  // namespace
 
+struct AlgorithmWorkspace::RunResult
+{
+    bool ok = false;
+    std::string error;
+    double wall_ms = 0.0;
+    std::uint64_t frame_id = 0;
+    std::uint64_t generation = 0;
+    bool has_command = false;
+    double command_speed_mps = 0.0;
+    std::string steering_kind;
+    double command_steering_value = 0.0;
+    std::vector<std::string> texts;
+    std::vector<fogrescue::core::DebugDetection> detections;
+};
+
+struct AlgorithmWorkspace::AsyncState
+{
+    explicit AsyncState(AlgorithmWorkspace* owner)
+        : runner([owner](fogrescue::core::Frame const& frame) { return owner->compute_run(frame); })
+    {
+    }
+
+    LatestWinsTaskRunner<AlgorithmWorkspace::RunResult> runner;
+};
+
 AlgorithmWorkspace::AlgorithmWorkspace(AlgorithmWorkspaceConfig config) : config_(std::move(config))
 {
     state_.configured = config_.supplied_any_option;
     state_.plugin_file = config_.plugin_path.filename().string();
+    async_ = std::make_unique<AsyncState>(this);
     if (config_.supplied_any_option) {
         (void)reload();
     }
@@ -43,6 +71,7 @@ AlgorithmWorkspace::AlgorithmWorkspace(AlgorithmWorkspaceConfig config) : config
 
 AlgorithmWorkspace::~AlgorithmWorkspace()
 {
+    async_.reset();
     if (algorithm_) {
         algorithm_->on_shutdown();
         algorithm_.reset();
@@ -74,8 +103,24 @@ void AlgorithmWorkspace::clear_results()
     state_.run_error.clear();
 }
 
+void AlgorithmWorkspace::sync_async_busy()
+{
+    if (!async_) {
+        state_.async_busy = false;
+        return;
+    }
+    const auto status = async_->runner.status();
+    state_.async_busy = status.pending || status.in_flight;
+}
+
 auto AlgorithmWorkspace::reload() -> bool
 {
+    if (async_) {
+        async_->runner.cancel_and_wait();
+        async_->runner.discard_completed();
+    }
+    state_.async_busy = false;
+    state_.replaced_count = 0;
     ++state_.reload_count;
     state_.reload_error.clear();
     clear_results();
@@ -128,14 +173,15 @@ auto AlgorithmWorkspace::reload() -> bool
     }
 }
 
-auto AlgorithmWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
+auto AlgorithmWorkspace::compute_run(fogrescue::core::Frame const& frame) const -> RunResult
 {
-    clear_results();
-    if (state_.status != "ready" || !algorithm_) {
-        state_.run_error = "algorithm plugin is not ready (status=" + state_.status + ")";
-        return false;
+    RunResult out;
+    out.frame_id = frame.frame_id();
+    out.generation = frame.session_generation();
+    if (!algorithm_) {
+        out.error = "algorithm plugin is not ready (status=" + state_.status + ")";
+        return out;
     }
-    ++state_.attempt_count;
     fogrescue::core::ObservationBundle bundle;
     bundle.session_generation = frame.session_generation();
     bundle.frame = frame;
@@ -144,35 +190,116 @@ auto AlgorithmWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bo
     try {
         result = algorithm_->on_step(bundle, frame.capture_time_ns());
     } catch (std::exception const& error) {
-        state_.run_error = std::string("algorithm exception: ") + error.what();
-        return false;
+        out.error = std::string("algorithm exception: ") + error.what();
+        return out;
     } catch (...) {
-        state_.run_error = "algorithm exception: unknown";
-        return false;
+        out.error = "algorithm exception: unknown";
+        return out;
     }
     const auto finished = std::chrono::steady_clock::now();
-    state_.wall_ms = elapsed_ms(started, finished);
+    out.wall_ms = elapsed_ms(started, finished);
     if (result.status != fogrescue::core::AlgorithmStatus::kOk) {
         std::string message = "algorithm returned error";
         if (!result.debug.texts.empty()) {
             message = result.debug.texts.back();
         }
-        state_.run_error = message;
-        return false;
+        out.error = std::move(message);
+        return out;
+    }
+    out.ok = true;
+    out.texts = result.debug.texts;
+    out.detections = result.debug.detections;
+    if (result.command.has_value()) {
+        out.has_command = true;
+        out.command_speed_mps = result.command->speed_mps;
+        out.steering_kind = steering_kind_name(result.command->steering_kind);
+        out.command_steering_value = result.command->steering_value;
+    }
+    return out;
+}
+
+void AlgorithmWorkspace::apply_run_result(RunResult&& result)
+{
+    clear_results();
+    state_.wall_ms = result.wall_ms;
+    if (!result.ok) {
+        state_.run_error = std::move(result.error);
+        return;
     }
     state_.has_result = true;
     ++state_.success_count;
-    state_.result_frame_id = frame.frame_id();
-    state_.result_generation = frame.session_generation();
-    state_.texts = result.debug.texts;
-    state_.detections = result.debug.detections;
-    if (result.command.has_value()) {
-        state_.has_command = true;
-        state_.command_speed_mps = result.command->speed_mps;
-        state_.steering_kind = steering_kind_name(result.command->steering_kind);
-        state_.command_steering_value = result.command->steering_value;
+    state_.result_frame_id = result.frame_id;
+    state_.result_generation = result.generation;
+    state_.texts = std::move(result.texts);
+    state_.detections = std::move(result.detections);
+    state_.has_command = result.has_command;
+    state_.command_speed_mps = result.command_speed_mps;
+    state_.steering_kind = std::move(result.steering_kind);
+    state_.command_steering_value = result.command_steering_value;
+}
+
+auto AlgorithmWorkspace::run_on_frame(fogrescue::core::Frame const& frame) -> bool
+{
+    if (async_) {
+        async_->runner.cancel_and_wait();
+        async_->runner.discard_completed();
     }
+    state_.async_busy = false;
+    clear_results();
+    if (state_.status != "ready" || !algorithm_) {
+        state_.run_error = "algorithm plugin is not ready (status=" + state_.status + ")";
+        return false;
+    }
+    ++state_.attempt_count;
+    RunResult result = compute_run(frame);
+    const bool ok = result.ok;
+    apply_run_result(std::move(result));
+    return ok;
+}
+
+auto AlgorithmWorkspace::submit_frame(fogrescue::core::Frame const& frame) -> bool
+{
+    clear_results();
+    if (state_.status != "ready" || !algorithm_ || !async_) {
+        state_.run_error = "algorithm plugin is not ready (status=" + state_.status + ")";
+        return false;
+    }
+    async_->runner.discard_completed();
+    const auto outcome = async_->runner.submit(frame);
+    if (!outcome.accepted) {
+        state_.run_error = "algorithm async worker is stopped";
+        return false;
+    }
+    ++state_.attempt_count;
+    if (outcome.replaced) {
+        ++state_.replaced_count;
+    }
+    sync_async_busy();
     return true;
+}
+
+auto AlgorithmWorkspace::poll_async() -> bool
+{
+    if (!async_) {
+        state_.async_busy = false;
+        return false;
+    }
+    auto completed = async_->runner.take_completed();
+    bool applied = false;
+    for (auto& result : completed) {
+        apply_run_result(std::move(result));
+        applied = true;
+    }
+    sync_async_busy();
+    return applied;
+}
+
+void AlgorithmWorkspace::wait_async_idle()
+{
+    if (async_) {
+        async_->runner.wait_idle();
+    }
+    sync_async_busy();
 }
 
 auto AlgorithmWorkspace::is_result_stale(bool has_latest, std::uint64_t latest_frame_id,
@@ -203,6 +330,9 @@ auto AlgorithmWorkspace::state_json(bool has_latest, std::uint64_t latest_frame_
     root["reload_count"] = state_.reload_count;
     root["attempt_count"] = state_.attempt_count;
     root["success_count"] = state_.success_count;
+    root["execution"] = "async_worker";
+    root["async_busy"] = state_.async_busy;
+    root["replaced_count"] = state_.replaced_count;
     root["has_result"] = state_.has_result;
     root["result_frame_id"] = state_.result_frame_id;
     root["result_generation"] = state_.result_generation;

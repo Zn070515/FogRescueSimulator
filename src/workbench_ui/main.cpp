@@ -179,6 +179,8 @@ struct UiState
     bool algorithm_auto_run = false;
     std::uint64_t algorithm_auto_frame_id = 0;
     std::uint64_t algorithm_auto_generation = 0;
+    bool model_manual_pending = false;
+    bool algorithm_manual_pending = false;
 };
 
 struct UiActions
@@ -1450,6 +1452,9 @@ void draw_model_info_panel(Font font, ModelWorkspace const* workspace,
                       static_cast<unsigned long long>(model_state->attempt_count),
                       static_cast<unsigned long long>(model_state->success_count)),
                   kColorMuted, 12.0f);
+        draw_line(fmt("worker=async busy=%d replaced=%llu", model_state->async_busy ? 1 : 0,
+                      static_cast<unsigned long long>(model_state->replaced_count)),
+                  kColorMuted, 12.0f);
     }
     if (!model_state->error_message.empty()) {
         y += 2.0f;
@@ -1698,6 +1703,9 @@ void draw_algorithm_info_panel(Font font, AlgorithmWorkspace const* workspace,
                       static_cast<unsigned long long>(algo_state->reload_count),
                       static_cast<unsigned long long>(algo_state->attempt_count),
                       static_cast<unsigned long long>(algo_state->success_count)),
+                  kColorMuted, 12.0f);
+        draw_line(fmt("worker=async busy=%d replaced=%llu", algo_state->async_busy ? 1 : 0,
+                      static_cast<unsigned long long>(algo_state->replaced_count)),
                   kColorMuted, 12.0f);
         if (!algo_state->reload_error.empty()) {
             y += 2.0f;
@@ -2039,6 +2047,7 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         state.status_error = false;
     }
     if (actions.algorithm_reload && algorithm_workspace != nullptr) {
+        state.algorithm_manual_pending = false;
         (void)algorithm_workspace->reload();
         const auto& algo_state = algorithm_workspace->state();
         if (algo_state.status == "ready") {
@@ -2063,18 +2072,14 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         if (!observation.has_value()) {
             state.status_message = "Algorithm run failed: no delivered observation frame yet";
             state.status_error = true;
+        } else if (algorithm_workspace->submit_frame(observation->frame)) {
+            state.algorithm_manual_pending = true;
+            state.status_message = fmt("Algorithm plugin queued frame #%llu (async worker)",
+                                       static_cast<unsigned long long>(observation->frame_id));
+            state.status_error = false;
         } else {
-            const bool success = algorithm_workspace->run_on_frame(observation->frame);
-            if (success) {
-                state.status_message = fmt("Algorithm plugin frame #%llu: %.3f ms (PC)",
-                                           static_cast<unsigned long long>(observation->frame_id),
-                                           algorithm_workspace->state().wall_ms);
-                state.status_error = false;
-            } else {
-                state.status_message =
-                    "Algorithm run error: " + algorithm_workspace->state().run_error;
-                state.status_error = true;
-            }
+            state.status_message = "Algorithm run error: " + algorithm_workspace->state().run_error;
+            state.status_error = true;
         }
     }
     if (actions.algorithm_toggle_auto) {
@@ -2119,6 +2124,7 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         }
     }
     if (actions.model_reload && model_workspace != nullptr) {
+        state.model_manual_pending = false;
         model_workspace->reload();
         state.have_model_preview = false;
         const auto& model_state = model_workspace->state();
@@ -2139,17 +2145,14 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         if (!observation.has_value()) {
             state.status_message = "Model run failed: no delivered observation frame yet";
             state.status_error = true;
+        } else if (model_workspace->submit_frame(observation->frame)) {
+            state.model_manual_pending = true;
+            state.status_message = fmt("Model inference queued frame #%llu (async worker)",
+                                       static_cast<unsigned long long>(observation->frame_id));
+            state.status_error = false;
         } else {
-            const bool success = model_workspace->run_on_frame(observation->frame);
-            if (success) {
-                state.status_message = fmt("Model inference frame #%llu: %.3f ms (PC)",
-                                           static_cast<unsigned long long>(observation->frame_id),
-                                           model_workspace->state().wall_ms);
-                state.status_error = false;
-            } else {
-                state.status_message = "Model run error: " + model_workspace->state().run_error;
-                state.status_error = true;
-            }
+            state.status_message = "Model run error: " + model_workspace->state().run_error;
+            state.status_error = true;
         }
     }
     if (actions.model_toggle_auto) {
@@ -2213,6 +2216,39 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         } else {
             state.status_message = "Parameter rejected: " + error;
             state.status_error = true;
+        }
+    }
+}
+
+void poll_workspaces(ModelWorkspace* model_workspace, AlgorithmWorkspace* algorithm_workspace,
+                     UiState& state)
+{
+    if (model_workspace != nullptr && model_workspace->poll_async()) {
+        const auto& ms = model_workspace->state();
+        if (!ms.run_error.empty()) {
+            state.status_message = "Model async error: " + ms.run_error;
+            state.status_error = true;
+            state.model_manual_pending = false;
+        } else if (state.model_manual_pending) {
+            state.model_manual_pending = false;
+            state.status_message =
+                fmt("Model inference frame #%llu: %.3f ms (PC, async worker)",
+                    static_cast<unsigned long long>(ms.result_frame_id), ms.wall_ms);
+            state.status_error = false;
+        }
+    }
+    if (algorithm_workspace != nullptr && algorithm_workspace->poll_async()) {
+        const auto& as = algorithm_workspace->state();
+        if (!as.run_error.empty()) {
+            state.status_message = "Algorithm async error: " + as.run_error;
+            state.status_error = true;
+            state.algorithm_manual_pending = false;
+        } else if (state.algorithm_manual_pending) {
+            state.algorithm_manual_pending = false;
+            state.status_message =
+                fmt("Algorithm plugin frame #%llu: %.3f ms (PC, async worker)",
+                    static_cast<unsigned long long>(as.result_frame_id), as.wall_ms);
+            state.status_error = false;
         }
     }
 }
@@ -2366,18 +2402,24 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     update_timeline(session, state);
     update_visuals(session, state, view_tex, obs_tex, 0.0, true);
     if (state.page == 1) {
-        // Exercise the reload path, then run real inference on the latest delivered frame.
+        // Exercise the reload path, then run real inference on the latest delivered frame
+        // through the background latest-wins worker (deterministic wait for auto mode).
         model_workspace.reload();
         const auto observation = session.latest_delivered_observation();
-        if (model_workspace.state().status == "ready" && observation.has_value()) {
-            (void)model_workspace.run_on_frame(observation->frame);
+        if (model_workspace.state().status == "ready" && observation.has_value() &&
+            model_workspace.submit_frame(observation->frame)) {
+            model_workspace.wait_async_idle();
+            (void)model_workspace.poll_async();
         }
     } else if (state.page == 2) {
-        // Exercise hot reload, then run the plugin on the latest delivered frame.
+        // Exercise hot reload, then run the plugin on the latest delivered frame
+        // through the background latest-wins worker (deterministic wait for auto mode).
         (void)algorithm_workspace.reload();
         const auto observation = session.latest_delivered_observation();
-        if (algorithm_workspace.state().status == "ready" && observation.has_value()) {
-            (void)algorithm_workspace.run_on_frame(observation->frame);
+        if (algorithm_workspace.state().status == "ready" && observation.has_value() &&
+            algorithm_workspace.submit_frame(observation->frame)) {
+            algorithm_workspace.wait_async_idle();
+            (void)algorithm_workspace.poll_async();
         }
     }
     update_model_preview_texture(&model_workspace, state, model_preview_tex);
@@ -2656,6 +2698,7 @@ int main(int argc, char** argv)
             }
             apply_actions(*session, state, actions, options, model_workspace.get(),
                           algorithm_workspace.get());
+            poll_workspaces(model_workspace.get(), algorithm_workspace.get(), state);
 
             if (state.running && !session->is_paused()) {
                 const double step_seconds =
@@ -2676,36 +2719,35 @@ int main(int argc, char** argv)
                 }
             }
 
-            if (state.page == 1 && state.model_auto_run &&
-                model_workspace->state().status == "ready") {
+            if (state.model_auto_run && model_workspace->state().status == "ready") {
                 const auto observation = session->latest_delivered_observation();
                 if (observation.has_value() &&
                     (observation->frame_id != state.model_auto_frame_id ||
                      observation->session_generation != state.model_auto_generation)) {
                     state.model_auto_frame_id = observation->frame_id;
                     state.model_auto_generation = observation->session_generation;
-                    if (!model_workspace->run_on_frame(observation->frame)) {
+                    if (!model_workspace->submit_frame(observation->frame)) {
                         state.status_message =
                             "Model auto-run error: " + model_workspace->state().run_error;
                         state.status_error = true;
                     }
                 }
             }
-            if (state.page == 2 && state.algorithm_auto_run &&
-                algorithm_workspace->state().status == "ready") {
+            if (state.algorithm_auto_run && algorithm_workspace->state().status == "ready") {
                 const auto observation = session->latest_delivered_observation();
                 if (observation.has_value() &&
                     (observation->frame_id != state.algorithm_auto_frame_id ||
                      observation->session_generation != state.algorithm_auto_generation)) {
                     state.algorithm_auto_frame_id = observation->frame_id;
                     state.algorithm_auto_generation = observation->session_generation;
-                    if (!algorithm_workspace->run_on_frame(observation->frame)) {
+                    if (!algorithm_workspace->submit_frame(observation->frame)) {
                         state.status_message =
                             "Algorithm auto-run error: " + algorithm_workspace->state().run_error;
                         state.status_error = true;
                     }
                 }
             }
+            poll_workspaces(model_workspace.get(), algorithm_workspace.get(), state);
 
             update_timeline(*session, state);
             const double now_seconds =

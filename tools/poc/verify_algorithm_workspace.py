@@ -76,6 +76,9 @@ def main() -> int:
         check(int(state.get("success_count", 0)) >= 1, "at least one real plugin run succeeded")
         check(int(state.get("attempt_count", 0)) >= int(state.get("success_count", 0)),
               "attempt_count >= success_count")
+        check(state.get("execution") == "async_worker", "algorithm runs via async worker service")
+        check(state.get("async_busy") is False, "algorithm async worker is idle after wait")
+        check(int(state.get("replaced_count", -1)) >= 0, "algorithm replaced_count is recorded")
         check(state.get("has_result") is True, "algorithm has plugin result")
         check(state.get("result_stale") is False, "result is fresh for latest observation frame")
         check(int(state.get("result_frame_id", -1)) == int(latest_obs.get("frame_id", -2)),

@@ -69,6 +69,9 @@ def main() -> int:
         check(int(model.get("success_count", 0)) >= 1, "at least one real inference succeeded")
         check(int(model.get("attempt_count", 0)) >= int(model.get("success_count", 0)),
               "attempt_count >= success_count")
+        check(model.get("execution") == "async_worker", "model runs via async worker service")
+        check(model.get("async_busy") is False, "model async worker is idle after wait")
+        check(int(model.get("replaced_count", -1)) >= 0, "model replaced_count is recorded")
         check(model.get("has_result") is True, "model has inference result")
         check(model.get("result_stale") is False, "result is fresh for latest observation frame")
         check(int(model.get("result_frame_id", -1)) == int(latest_obs.get("frame_id", -2)),

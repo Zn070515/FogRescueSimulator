@@ -1,7 +1,10 @@
 // Non-GL workbench logic smoke tests (built when FOGRE_BUILD_WORKBENCH_GUI=ON):
 // model/algorithm workspace configuration, error states, plugin lifecycle and
 // state JSON without requiring an OpenGL context.
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -12,6 +15,7 @@
 #include "fogrescue/core/dynamic_algorithm.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/world.hpp"
+#include "latest_wins_task_runner.hpp"
 #include "model_workspace.hpp"
 
 using fogrescue::core::Frame;
@@ -32,11 +36,81 @@ Frame make_frame()
                  std::vector<std::uint8_t>{1, 2, 3, 4});
 }
 
+Frame make_frame_with_id(std::uint64_t frame_id)
+{
+    return Frame(1, frame_id, 1, 0, 0, ObservationSource::kVirtualCamera, 2, 2, PixelFormat::kGray8,
+                 std::vector<std::uint8_t>{1, 2, 3, 4});
+}
+
+struct TaskGate
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool started = false;
+    bool release = false;
+    std::vector<std::uint64_t> executed;
+};
+
 }  // namespace
 
 int main()
 {
     const Frame frame = make_frame();
+
+    // Latest-wins task runner: one in-flight job is preserved, the pending slot
+    // keeps only the newest submission, and results are delivered to the caller.
+    {
+        auto gate = std::make_shared<TaskGate>();
+        fogrescue::workbench_ui::LatestWinsTaskRunner<std::uint64_t> runner(
+            [gate](Frame const& submitted) -> std::uint64_t {
+                {
+                    std::unique_lock<std::mutex> lock(gate->mutex);
+                    gate->executed.push_back(submitted.frame_id());
+                    gate->started = true;
+                    gate->cv.notify_all();
+                    gate->cv.wait(lock, [&gate] { return gate->release; });
+                }
+                return submitted.frame_id() * 10U;
+            });
+        const auto first = runner.submit(make_frame_with_id(1));
+        FOGRE_CHECK(first.accepted);
+        FOGRE_CHECK(!first.replaced);
+        {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->cv.wait(lock, [&gate] { return gate->started; });
+        }
+        const auto second = runner.submit(make_frame_with_id(2));
+        FOGRE_CHECK(second.accepted);
+        FOGRE_CHECK(!second.replaced);
+        const auto third = runner.submit(make_frame_with_id(3));
+        FOGRE_CHECK(third.accepted);
+        FOGRE_CHECK(third.replaced);
+        {
+            std::lock_guard<std::mutex> lock(gate->mutex);
+            gate->release = true;
+        }
+        gate->cv.notify_all();
+        runner.wait_idle();
+        const auto completed = runner.take_completed();
+        FOGRE_CHECK(completed.size() == 2U);
+        if (completed.size() == 2U) {
+            FOGRE_CHECK(completed[0] == 10U);
+            FOGRE_CHECK(completed[1] == 30U);
+        }
+        FOGRE_CHECK(gate->executed.size() == 2U);
+        if (gate->executed.size() == 2U) {
+            FOGRE_CHECK(gate->executed[0] == 1U);
+            FOGRE_CHECK(gate->executed[1] == 3U);
+        }
+        const auto status = runner.status();
+        FOGRE_CHECK(!status.pending);
+        FOGRE_CHECK(!status.in_flight);
+        FOGRE_CHECK(status.submitted_count == 3U);
+        FOGRE_CHECK(status.replaced_count == 1U);
+        FOGRE_CHECK(status.completed_count == 2U);
+        runner.stop();
+        FOGRE_CHECK(!runner.submit(make_frame_with_id(5)).accepted);
+    }
 
     // Model workspace: not configured.
     {
@@ -45,6 +119,8 @@ int main()
         FOGRE_CHECK(state.status == "not_configured");
         FOGRE_CHECK(!state.configured);
         FOGRE_CHECK(!workspace.run_on_frame(frame));
+        FOGRE_CHECK(!workspace.submit_frame(frame));
+        FOGRE_CHECK(!workspace.poll_async());
         FOGRE_CHECK(!state.has_result);
         FOGRE_CHECK(state.reload_count == 0);
         const std::string json = workspace.state_json(true, 1, 1);
@@ -86,6 +162,8 @@ int main()
         AlgorithmWorkspace workspace(AlgorithmWorkspaceConfig{});
         FOGRE_CHECK(workspace.state().status == "not_configured");
         FOGRE_CHECK(!workspace.run_on_frame(frame));
+        FOGRE_CHECK(!workspace.submit_frame(frame));
+        FOGRE_CHECK(!workspace.poll_async());
         FOGRE_CHECK(workspace.state().reload_count == 0);
         FOGRE_CHECK(workspace.state_json(true, 1, 1).find("\"abi_version\": 1") !=
                     std::string::npos);
@@ -161,6 +239,41 @@ int main()
         FOGRE_CHECK(!workspace.state().has_result);
         FOGRE_CHECK(workspace.run_on_frame(frame));
         FOGRE_CHECK(workspace.state().success_count == 1);
+    }
+
+    // Algorithm workspace: async latest-wins worker runs real plugin off the caller thread.
+    {
+        AlgorithmWorkspaceConfig config;
+        config.supplied_any_option = true;
+        config.plugin_path = FOGRE_PLUGIN_A_PATH;
+        AlgorithmWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "ready");
+        const Frame async_frame = make_frame_with_id(2);
+        FOGRE_CHECK(workspace.submit_frame(async_frame));
+        FOGRE_CHECK(workspace.state().attempt_count == 1);
+        FOGRE_CHECK(workspace.state().async_busy);
+        workspace.wait_async_idle();
+        FOGRE_CHECK(!workspace.state().async_busy);
+        FOGRE_CHECK(workspace.poll_async());
+        const auto& async_state = workspace.state();
+        FOGRE_CHECK(async_state.has_result);
+        FOGRE_CHECK(async_state.success_count == 1);
+        FOGRE_CHECK(async_state.result_frame_id == 2);
+        FOGRE_CHECK(async_state.result_generation == 1);
+        FOGRE_CHECK(async_state.has_command);
+        FOGRE_CHECK_NEAR(async_state.command_speed_mps, 0.4, 1e-12);
+        FOGRE_CHECK(!async_state.texts.empty());
+        if (!async_state.texts.empty()) {
+            FOGRE_CHECK(async_state.texts[0].find("plugin_a step=1 gen=1") != std::string::npos);
+        }
+        FOGRE_CHECK(!workspace.poll_async());
+        const std::string async_json = workspace.state_json(true, 2, 1);
+        FOGRE_CHECK(async_json.find("\"execution\": \"async_worker\"") != std::string::npos);
+        FOGRE_CHECK(async_json.find("\"async_busy\": false") != std::string::npos);
+        FOGRE_CHECK(async_json.find("\"replaced_count\": 0") != std::string::npos);
+        // Sync helper after async use remains consistent.
+        FOGRE_CHECK(workspace.run_on_frame(frame));
+        FOGRE_CHECK(workspace.state().result_frame_id == 1);
     }
 #endif
 
