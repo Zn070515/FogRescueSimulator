@@ -510,6 +510,10 @@ SimulationRuntime::SimulationRuntime(RuntimeConfig config, IAlgorithm& algorithm
         localization_pipeline_->reset(session_.now_ns(),
                                       session_.current_snapshot()->physical.vehicle_pose);
     }
+    if (config_.localization_fusion.has_value() && config_.localization_fusion->enabled) {
+        localization_fusion_ = std::make_unique<LocalizationFusion>(*config_.localization_fusion);
+        localization_fusion_->reset(session_.now_ns());
+    }
     if (config_.collisions.has_value()) {
         collision_detector_ =
             std::make_unique<CollisionDetector>(*config_.session.scene, *config_.collisions);
@@ -628,6 +632,11 @@ auto SimulationRuntime::latest_localization() const noexcept -> LocalizationSamp
     return has_localization_ ? &latest_localization_ : nullptr;
 }
 
+auto SimulationRuntime::latest_fused_localization() const noexcept -> FusedLocalizationSample const*
+{
+    return has_fused_localization_ ? &latest_fused_localization_ : nullptr;
+}
+
 auto SimulationRuntime::collision_events() const noexcept
     -> std::vector<EntityCollisionEvent> const&
 {
@@ -700,6 +709,7 @@ auto SimulationRuntime::step_physics() -> bool
 
     // Off-board localization measurement is sampled at the new authoritative
     // physical pose before virtual task/entity/collision judgement for this step.
+    bool localization_fresh_this_step = false;
     if (config_.fixed_localization_tape_provider) {
         std::optional<LocalizationSample> tape_sample =
             config_.fixed_localization_tape_provider(step_target);
@@ -712,6 +722,7 @@ auto SimulationRuntime::step_physics() -> bool
             has_localization_ = true;
             if (fresh) {
                 latest_localization_sample_id_ = tape_sample->sample_id;
+                localization_fresh_this_step = true;
                 MeasurementDeliveryEvent event;
                 event.time_ns = tape_sample->sample_time_ns;
                 event.generation = session_.generation();
@@ -733,6 +744,7 @@ auto SimulationRuntime::step_physics() -> bool
             latest_localization_ = *localization_sample;
             latest_localization_sample_id_ = localization_sample->sample_id;
             has_localization_ = true;
+            localization_fresh_this_step = true;
             MeasurementDeliveryEvent event;
             event.time_ns = localization_sample->sample_time_ns;
             event.generation = session_.generation();
@@ -861,6 +873,21 @@ auto SimulationRuntime::step_physics() -> bool
                                   latest_sensor_output_.range_fresh;
     } else {
         sensor_fresh_this_step_ = false;
+    }
+    if (localization_fusion_ != nullptr) {
+        std::optional<LocalizationSample> fusion_localization;
+        if (localization_fresh_this_step && has_localization_) {
+            fusion_localization = latest_localization_;
+        }
+        std::optional<EncoderSample> fusion_encoder;
+        std::optional<ImuSample> fusion_imu;
+        if (has_sensor_output_) {
+            fusion_encoder = latest_sensor_output_.encoder;
+            fusion_imu = latest_sensor_output_.imu;
+        }
+        latest_fused_localization_ = localization_fusion_->update(
+            session_.now_ns(), fusion_localization, fusion_encoder, fusion_imu);
+        has_fused_localization_ = true;
     }
     for (auto const& collision : new_collision_events) {
         push_bounded(collision_events_, collision, config_.history.max_collision_events,
@@ -1016,6 +1043,7 @@ void SimulationRuntime::reset(TimeNs start_ns)
     observation_pipeline_.reset();
     command_channel_.reset();
     localization_pipeline_.reset();
+    localization_fusion_.reset();
     // Sensor suite holds pointers into the session RNG streams; destroy it before
     // the registry reset invalidates those stream references.
     sensor_suite_.reset();
@@ -1059,6 +1087,8 @@ void SimulationRuntime::reset(TimeNs start_ns)
     sensor_fresh_this_step_ = false;
     latest_localization_ = LocalizationSample{};
     has_localization_ = false;
+    latest_fused_localization_ = FusedLocalizationSample{};
+    has_fused_localization_ = false;
     last_imu_sample_time_.reset();
     last_encoder_sample_time_.reset();
     latest_imu_sample_id_ = 0;
@@ -1072,6 +1102,12 @@ void SimulationRuntime::reset(TimeNs start_ns)
                                       session_.current_snapshot()->physical.vehicle_pose);
     } else {
         localization_pipeline_.reset();
+    }
+    if (config_.localization_fusion.has_value() && config_.localization_fusion->enabled) {
+        localization_fusion_ = std::make_unique<LocalizationFusion>(*config_.localization_fusion);
+        localization_fusion_->reset(start_ns);
+    } else {
+        localization_fusion_.reset();
     }
     current_sim_time_ns_.store(session_.now_ns());
     if (collision_detector_ != nullptr) {

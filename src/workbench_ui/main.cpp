@@ -151,6 +151,7 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     int frame_store_max_inter_frames = 30;
     double range_fog_extinction = 0.0;
     bool localization_enabled = false;
+    bool localization_fusion_enabled = false;
     bool dual_view_enabled = false;
     bool dual_view_tuning_given = false;
     fogrescue::core::DualViewCorner dual_view_corner = fogrescue::core::DualViewCorner::kTopRight;
@@ -405,7 +406,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--frame-store-overflow=drop_oldest|drop_new] "
             "[--frame-store-compression=auto_frsq_inter|auto_frsq|raw] "
             "[--frame-store-gop=N] [--range-fog=<1/m>] "
-            "[--localization=on|off] [--localization-policy=hold|initial|invalid|truth] "
+            "[--localization=on|off] [--localization-fusion=on|off] "
+            "[--localization-policy=hold|initial|invalid|truth] "
             "[--display-layout=single|dual] [--dual-view-corner=tr|tl|br|bl] "
             "[--dual-view-fraction=F] [--dual-view-margin=F] [--dual-view-border-px=N] "
             "[--virtual-task-pose=ground_truth|observed] "
@@ -623,6 +625,15 @@ CliOptions parse_args(int argc, char** argv)
                 options.localization_enabled = false;
             } else {
                 throw std::invalid_argument("--localization must be on or off");
+            }
+        } else if (arg.rfind("--localization-fusion=", 0) == 0) {
+            const std::string value = arg.substr(22U);
+            if (value == "on") {
+                options.localization_fusion_enabled = true;
+            } else if (value == "off") {
+                options.localization_fusion_enabled = false;
+            } else {
+                throw std::invalid_argument("--localization-fusion must be on or off");
             }
         } else if (arg.rfind("--localization-policy=", 0) == 0) {
             options.localization_policy = arg.substr(22U);
@@ -3879,7 +3890,7 @@ auto build_session_config(CliOptions const& options,
         collisions.detect_entity_pairs = options.entity_collisions_enabled;
         config.collisions = collisions;
     }
-    if (options.localization_enabled) {
+    if (options.localization_enabled || options.localization_fusion_enabled) {
         fogrescue::core::LocalizationConfig localization;
         localization.enabled = true;
         localization.period_ns = 20'000'000;
@@ -3891,6 +3902,14 @@ auto build_session_config(CliOptions const& options,
         localization.drift_ou_tau_s = 5.0;
         localization.dropout_probability = 0.02;
         config.localization = localization;
+    }
+    if (options.localization_fusion_enabled) {
+        fogrescue::core::LocalizationFusionConfig fusion;
+        fusion.enabled = true;
+        fusion.position_gain = 0.3;
+        fusion.yaw_gain = 0.3;
+        fusion.max_extrapolation_ns = 200'000'000;
+        config.localization_fusion = fusion;
     }
     if (options.localization_policy == "initial") {
         config.localization_pose_policy = fogrescue::core::LocalizationPosePolicy::kInitialPose;

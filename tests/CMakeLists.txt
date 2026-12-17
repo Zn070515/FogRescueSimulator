@@ -54,6 +54,7 @@ target_compile_definitions(test_entity_dynamics PRIVATE
     FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_sensors test_sensors.cpp core.sensors)
 fogrescue_add_test(test_localization test_localization.cpp core.localization)
+fogrescue_add_test(test_localization_fusion test_localization_fusion.cpp core.localization_fusion)
 fogrescue_add_test(test_collision test_collision.cpp core.collision)
 fogrescue_add_test(test_geometry test_geometry.cpp core.geometry)
 fogrescue_add_test(test_target_timing test_target_timing.cpp core.target_timing)

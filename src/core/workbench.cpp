@@ -402,6 +402,15 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
                  {"recovery_delay_ns", loc.burst_fault.recovery_delay_ns}};
         localization["calibrated"] = false;
     }
+    if (config.runtime.localization_fusion.has_value()) {
+        const LocalizationFusionConfig& fusion = *config.runtime.localization_fusion;
+        localization["fusion"] = Json{{"enabled", fusion.enabled},
+                                      {"position_gain", fusion.position_gain},
+                                      {"yaw_gain", fusion.yaw_gain},
+                                      {"max_extrapolation_ns", fusion.max_extrapolation_ns},
+                                      {"history_capacity", fusion.history_capacity},
+                                      {"calibrated", false}};
+    }
     run["localization"] = std::move(localization);
 
     Json target_timing = Json::object();

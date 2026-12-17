@@ -48,6 +48,7 @@ using fogrescue::core::load_mission_from_file;
 using fogrescue::core::load_resimulation_plan;
 using fogrescue::core::load_scene_from_file;
 using fogrescue::core::LocalizationConfig;
+using fogrescue::core::LocalizationFusionConfig;
 using fogrescue::core::MissionDefinition;
 using fogrescue::core::MissionRule;
 using fogrescue::core::MissionRuleType;
@@ -302,6 +303,13 @@ int main()
         localization.periodic_error.phase_rad = 0.1;
         localization.burst_fault = BurstFaultConfig{0.2, 20'000'000, 30'000'000};
         config.runtime.localization = localization;
+        LocalizationFusionConfig fusion;
+        fusion.enabled = true;
+        fusion.position_gain = 0.25;
+        fusion.yaw_gain = 0.4;
+        fusion.max_extrapolation_ns = 150'000'000;
+        fusion.history_capacity = 64U;
+        config.runtime.localization_fusion = fusion;
 
         CollisionConfig collisions;
         collisions.enabled = true;
@@ -439,6 +447,15 @@ int main()
         FOGRE_CHECK_NEAR(loc.burst_fault.enter_probability, 0.2, 1e-12);
         FOGRE_CHECK(loc.burst_fault.fault_duration_ns == 20'000'000);
         FOGRE_CHECK(loc.burst_fault.recovery_delay_ns == 30'000'000);
+    }
+    FOGRE_CHECK(plan.workbench_config.runtime.localization_fusion.has_value());
+    if (plan.workbench_config.runtime.localization_fusion.has_value()) {
+        const auto& fusion = *plan.workbench_config.runtime.localization_fusion;
+        FOGRE_CHECK(fusion.enabled);
+        FOGRE_CHECK_NEAR(fusion.position_gain, 0.25, 1e-12);
+        FOGRE_CHECK_NEAR(fusion.yaw_gain, 0.4, 1e-12);
+        FOGRE_CHECK(fusion.max_extrapolation_ns == 150'000'000);
+        FOGRE_CHECK(fusion.history_capacity == 64U);
     }
     FOGRE_CHECK(plan.workbench_config.runtime.collisions.has_value() &&
                 plan.workbench_config.runtime.collisions->enabled);

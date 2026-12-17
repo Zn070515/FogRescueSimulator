@@ -324,6 +324,7 @@ WorkbenchSession::WorkbenchSession(WorkbenchSessionConfig config)
     workbench_config.runtime.entity_dynamics = config_.entity_dynamics;
     workbench_config.runtime.sensors = config_.sensors;
     workbench_config.runtime.localization = config_.localization;
+    workbench_config.runtime.localization_fusion = config_.localization_fusion;
     workbench_config.runtime.collisions = config_.collisions;
     workbench_config.runtime.target_timing = config_.target_timing;
     workbench_config.runtime.mission = config_.mission;
@@ -1291,6 +1292,23 @@ auto WorkbenchSession::export_state_json() const -> std::string
         root["localization"] = std::move(entry);
     } else {
         root["localization"] = nullptr;
+    }
+    if (const auto* fused = runtime().latest_fused_localization(); fused != nullptr) {
+        root["fused_localization"] = {{"valid", fused->valid},
+                                      {"time_ns", fused->time_ns},
+                                      {"x_m", fused->x_m},
+                                      {"y_m", fused->y_m},
+                                      {"yaw_rad", fused->yaw_rad},
+                                      {"dead_reckoning_only", fused->dead_reckoning_only},
+                                      {"localization_applied", fused->localization_applied},
+                                      {"correction_x_m", fused->correction_x_m},
+                                      {"correction_y_m", fused->correction_y_m},
+                                      {"correction_yaw_rad", fused->correction_yaw_rad},
+                                      {"speed_mps", fused->speed_mps},
+                                      {"yaw_rate_radps", fused->yaw_rate_radps},
+                                      {"uncalibrated", true}};
+    } else {
+        root["fused_localization"] = nullptr;
     }
     return root.dump(2);
 }

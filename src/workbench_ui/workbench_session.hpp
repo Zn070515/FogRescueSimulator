@@ -90,6 +90,7 @@ struct WorkbenchSessionConfig
     std::optional<core::EntityDynamicsConfig> entity_dynamics;
     std::optional<core::SensorSuiteConfig> sensors;
     std::optional<core::LocalizationConfig> localization;
+    std::optional<core::LocalizationFusionConfig> localization_fusion;
     std::optional<core::CollisionConfig> collisions;
     std::optional<core::TargetTimingConfig> target_timing;
     /// Optional versioned experimental mission definition.

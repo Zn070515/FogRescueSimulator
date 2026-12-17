@@ -17,6 +17,7 @@ add_library(fogrescue_core STATIC
     image_preprocess.cpp
     litert_model.cpp
     localization.cpp
+    localization_fusion.cpp
     mission.cpp
     model_profile.cpp
     observation.cpp

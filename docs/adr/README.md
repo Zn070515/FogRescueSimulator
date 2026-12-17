@@ -50,3 +50,4 @@
 | [047](047-feature-surface-sprint.md) | 文档功能面补齐冲刺（ONNX 检测、场景参数编辑、回放增强） | Accepted | 2026-12-16 | `OnnxModelAlgorithm` yolo_grid 检测与夹具/Profile、`core/scene_editor` 与 Scene Workspace 离线参数编辑/校验/原子保存、Replay 倍速/录制帧步进/事件过滤搜索与验证脚本 |
 | [048](048-sensor-stochastic-fidelity-sprint.md) | 传感器与随机过程真实性补齐（共享源扰动、突发丢失、随机游走、周期项） | Accepted | 2026-12-17 | `PeriodicTerm`/`RandomWalkProcess`/`BurstFaultModel`、`SensorSuite` 8 通道共享源 PSD 扰动与 IMU/编码器/距离突发丢失、定位随机游走/周期误差/突发故障及 Manifest/重仿真重建 |
 | [049](049-world-interactions-sprint.md) | 世界交互补齐（实体-实体重叠事件与实验性实体避让行为） | Accepted | 2026-12-17 | `entity_vs_entity_xy`（OBB SAT/圆柱）、`CollisionConfig.detect_entity_pairs` 沿触发事件与 Runtime/Workbench/Manifest/重仿真集成、`avoid_entities` 离散避让行为与示例 JSON |
+| [050](050-localization-fusion-sprint.md) | 场外定位融合实验模型 | Accepted | 2026-12-17 | `LocalizationFusion`（单轮车编码器/IMU 航位推算 + 延迟源时刻历史插值互补增益校正、超时失效）、Runtime 访问器/复位、Workbench 状态导出、Manifest/重仿真重建与 CLI 选项 |

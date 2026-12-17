@@ -16,6 +16,7 @@
 #include "fogrescue/core/command_channel.hpp"
 #include "fogrescue/core/entity_dynamics.hpp"
 #include "fogrescue/core/localization.hpp"
+#include "fogrescue/core/localization_fusion.hpp"
 #include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/observation.hpp"
 #include "fogrescue/core/observation_pipeline.hpp"
@@ -263,6 +264,11 @@ struct RuntimeConfig
     /// Optional independent off-board localization chain attached to
     /// ObservationBundle; measurement state never writes back to WorldState.
     std::optional<LocalizationConfig> localization;
+    /// Optional experimental off-board localization fusion (delayed-localization
+    /// complementary correction + encoder/IMU dead reckoning). Purely a
+    /// measurement-state estimator; never writes back to WorldState and is not
+    /// exposed through ObservationBundle.
+    std::optional<LocalizationFusionConfig> localization_fusion;
     /// Fallback policy when virtual_task_pose_source == kVirtualObservedPose and
     /// no valid localization sample exists (matches renderer pose policy; never
     /// silently falls back to virtual ground truth unless kGroundTruthFallback).
@@ -345,6 +351,9 @@ class SimulationRuntime
     /// Latest off-board localization measurement (nullptr before first sample or
     /// when localization is not configured/reset).
     auto latest_localization() const noexcept -> LocalizationSample const*;
+    /// Latest experimental fused localization estimate (nullptr when fusion is
+    /// not configured/reset).
+    auto latest_fused_localization() const noexcept -> FusedLocalizationSample const*;
 
     /// Bounded history and monotonic total of objective collision events.
     auto collision_events() const noexcept -> std::vector<EntityCollisionEvent> const&;
@@ -478,6 +487,9 @@ class SimulationRuntime
     std::unique_ptr<LocalizationPipeline> localization_pipeline_;
     LocalizationSample latest_localization_;
     bool has_localization_ = false;
+    std::unique_ptr<LocalizationFusion> localization_fusion_;
+    FusedLocalizationSample latest_fused_localization_;
+    bool has_fused_localization_ = false;
     bool has_last_valid_virtual_observed_ = false;
     Pose2D last_valid_virtual_observed_pose_{};
     Pose2D initial_virtual_pose_{};

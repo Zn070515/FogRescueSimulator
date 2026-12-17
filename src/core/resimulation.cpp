@@ -391,6 +391,24 @@ auto parse_localization(Json const& run, std::string const& context)
     return config;
 }
 
+auto parse_localization_fusion(Json const& run) -> std::optional<LocalizationFusionConfig>
+{
+    const Json loc = object_or(run, "localization");
+    if (!loc.contains("fusion") || !loc.at("fusion").is_object()) {
+        return std::nullopt;
+    }
+    const Json fusion = loc.at("fusion");
+    LocalizationFusionConfig config;
+    config.enabled = bool_or(fusion, "enabled", false);
+    config.position_gain = number_or(fusion, "position_gain", 0.3);
+    config.yaw_gain = number_or(fusion, "yaw_gain", 0.3);
+    config.max_extrapolation_ns =
+        static_cast<DurationNs>(i64_or(fusion, "max_extrapolation_ns", 0));
+    config.history_capacity = static_cast<std::size_t>(
+        std::max<std::int64_t>(1, i64_or(fusion, "history_capacity", 2048)));
+    return config;
+}
+
 auto parse_entity_dynamics(Json const& run, std::string const& context)
     -> std::optional<EntityDynamicsConfig>
 {
@@ -1157,6 +1175,7 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
 
     workbench.runtime.sensors = parse_sensors(run, "manifest");
     workbench.runtime.localization = parse_localization(run, "manifest");
+    workbench.runtime.localization_fusion = parse_localization_fusion(run);
     workbench.runtime.expose_localization_to_algorithm =
         bool_or(object_or(run, "localization"), "exposed_to_algorithm", false);
     workbench.runtime.entity_dynamics = parse_entity_dynamics(run, "manifest");
