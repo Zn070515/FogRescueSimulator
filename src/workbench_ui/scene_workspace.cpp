@@ -159,6 +159,8 @@ void SceneWorkspace::refresh()
         state_.edit_count = 0;
         state_.validation_ok = true;
         state_.validation_error.clear();
+        state_.undo_depth = 0;
+        state_.redo_depth = 0;
         return;
     }
     const auto& definition = editor_->scene();
@@ -196,6 +198,8 @@ void SceneWorkspace::refresh()
     }
     state_.dirty = editor_->dirty();
     state_.edit_count = editor_->edit_count();
+    state_.undo_depth = editor_->undo_depth();
+    state_.redo_depth = editor_->redo_depth();
     std::string validation_error;
     state_.validation_ok = editor_->validate(&validation_error);
     state_.validation_error = std::move(validation_error);
@@ -495,6 +499,58 @@ auto SceneWorkspace::remove_selected() -> bool
     return ok;
 }
 
+auto SceneWorkspace::move_selected_to(double x_m, double y_m) -> bool
+{
+    const SceneEntityInfo* entity = selected_entity();
+    if (!editor_.has_value() || entity == nullptr) {
+        apply_outcome("move", false, "no scene/entity selected");
+        return false;
+    }
+    std::string error;
+    const bool ok = editor_->set_entity_position(
+        entity->id, fogrescue::core::Vec3{x_m, y_m, entity->z_m}, error);
+    apply_outcome("move", ok, std::move(error));
+    return ok;
+}
+
+auto SceneWorkspace::undo() -> bool
+{
+    if (!editor_.has_value()) {
+        apply_outcome("undo", false, "no scene loaded");
+        return false;
+    }
+    if (!editor_->undo()) {
+        apply_outcome("undo", false, "nothing to undo");
+        return false;
+    }
+    saved_once_ = false;
+    state_.saved = false;
+    state_.save_error.clear();
+    state_.last_edit = "undo";
+    state_.error.clear();
+    refresh();
+    return true;
+}
+
+auto SceneWorkspace::redo() -> bool
+{
+    if (!editor_.has_value()) {
+        apply_outcome("redo", false, "no scene loaded");
+        return false;
+    }
+    if (!editor_->redo()) {
+        apply_outcome("redo", false, "nothing to redo");
+        return false;
+    }
+    saved_once_ = false;
+    state_.saved = false;
+    state_.save_error.clear();
+    state_.last_edit = "redo";
+    state_.error.clear();
+    refresh();
+    return true;
+}
+
 auto SceneWorkspace::reset_edits() -> bool
 {
     if (!editor_.has_value()) {
@@ -578,6 +634,8 @@ auto SceneWorkspace::state_json() const -> std::string
     root["last_edit"] = state_.last_edit;
     root["saved"] = state_.saved;
     root["save_count"] = state_.save_count;
+    root["undo_depth"] = state_.undo_depth;
+    root["redo_depth"] = state_.redo_depth;
     return root.dump(2);
 }
 

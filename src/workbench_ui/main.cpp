@@ -31,6 +31,7 @@
 #include "model_workspace.hpp"
 #include "raylib.h"
 #include "replay_workspace.hpp"
+#include "scene_map.hpp"
 #include "scene_workspace.hpp"
 #include "ui_canvas.hpp"
 #include "workbench_session.hpp"
@@ -81,7 +82,10 @@ using fogrescue::workbench_ui::RectF;
 using fogrescue::workbench_ui::ReplayWorkspace;
 using fogrescue::workbench_ui::ReplayWorkspaceConfig;
 using fogrescue::workbench_ui::ReplayWorkspaceState;
+using fogrescue::workbench_ui::scene_entity_contains;
 using fogrescue::workbench_ui::SceneEntityInfo;
+using fogrescue::workbench_ui::SceneMapInteraction;
+using fogrescue::workbench_ui::SceneMapTransform;
 using fogrescue::workbench_ui::SceneWorkspace;
 using fogrescue::workbench_ui::SceneWorkspaceConfig;
 using fogrescue::workbench_ui::SceneWorkspaceState;
@@ -254,6 +258,9 @@ struct UiState
     std::uint64_t replay_tex_width = 0;
     std::uint64_t replay_tex_height = 0;
     std::uint64_t replay_tex_load_serial = 0;
+
+    // Scene Workspace map view/drag state (persists across UI frames).
+    SceneMapInteraction scene_map;
 };
 
 struct UiActions
@@ -311,6 +318,11 @@ struct UiActions
     bool scene_save = false;
     bool scene_reload = false;
     std::string scene_entity_op;
+    bool scene_undo = false;
+    bool scene_redo = false;
+    bool scene_move_active = false;
+    double scene_move_x_m = 0.0;
+    double scene_move_y_m = 0.0;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -2934,19 +2946,6 @@ void draw_replay_page(Font font, WorkbenchSession& session, UiState& state,
     draw_replay_detail_panel(font, workspace, RectF{right_x, ry, right_w_col, detail_h});
 }
 
-struct SceneMapTransform
-{
-    float scale = 0.0f;
-    float origin_x = 0.0f;
-    float origin_y = 0.0f;  // screen y of world y = 0 (world y points up on screen)
-
-    auto to_screen(double wx, double wy) const noexcept -> Vector2
-    {
-        return Vector2{origin_x + static_cast<float>(wx) * scale,
-                       origin_y - static_cast<float>(wy) * scale};
-    }
-};
-
 auto scene_kind_color(std::string const& kind) -> Color
 {
     if (kind == "road") {
@@ -2973,26 +2972,11 @@ auto scene_kind_color(std::string const& kind) -> Color
     return kColorAccent;
 }
 
-auto scene_entity_contains(SceneEntityInfo const& entity, double wx, double wy) -> bool
-{
-    const double dx = wx - entity.x_m;
-    const double dy = wy - entity.y_m;
-    if (entity.shape == "cylinder") {
-        const double radius = entity.extent_x_m * 0.5;
-        return dx * dx + dy * dy <= radius * radius;
-    }
-    const double cos_yaw = std::cos(entity.yaw_rad);
-    const double sin_yaw = std::sin(entity.yaw_rad);
-    const double local_x = cos_yaw * dx + sin_yaw * dy;
-    const double local_y = -sin_yaw * dx + cos_yaw * dy;
-    return std::fabs(local_x) <= entity.extent_x_m * 0.5 &&
-           std::fabs(local_y) <= entity.extent_y_m * 0.5;
-}
-
 void draw_scene_map(Font font, SceneWorkspace const* workspace, RectF rect, bool interactive,
-                    UiActions& actions)
+                    SceneMapInteraction* interaction, UiActions& actions)
 {
-    const RectF content = draw_panel(font, rect, "SCENE MAP (top-down, click selects)");
+    const RectF content =
+        draw_panel(font, rect, "SCENE MAP (top-down, wheel zoom, RMB pan, drag entity)");
     const SceneWorkspaceState* sw = workspace != nullptr ? &workspace->state() : nullptr;
     const bool loaded = sw != nullptr && sw->loaded;
     if (!loaded) {
@@ -3005,57 +2989,161 @@ void draw_scene_map(Font font, SceneWorkspace const* workspace, RectF rect, bool
                   kColorRed);
         return;
     }
-    const float pad = 8.0f;
-    const float avail_w = std::max(1.0f, content.w - pad * 2.0f);
-    const float avail_h = std::max(1.0f, content.h - pad * 2.0f - 16.0f);
-    const float scale = std::min(avail_w / static_cast<float>(sw->arena_width_m),
-                                 avail_h / static_cast<float>(sw->arena_height_m));
-    SceneMapTransform transform;
-    transform.scale = scale;
-    transform.origin_x =
-        content.x + pad + (avail_w - static_cast<float>(sw->arena_width_m) * scale) * 0.5f;
-    const float arena_px_h = static_cast<float>(sw->arena_height_m) * scale;
-    transform.origin_y = content.y + pad + (avail_h - arena_px_h) * 0.5f + arena_px_h;
+    SceneMapInteraction local_interaction;
+    SceneMapInteraction& map = interaction != nullptr ? *interaction : local_interaction;
+    map.ensure(sw->arena_width_m, sw->arena_height_m);
+    const RectF map_rect{content.x, content.y, content.w, std::max(1.0f, content.h - 16.0f)};
+    if (map_rect.w < 40.0f || map_rect.h < 40.0f) {
+        draw_text(font, "map area too small", content.x + 4.0f, content.y + 4.0f, 12.0f, kColorRed);
+        return;
+    }
+    const double pad = 8.0;
+    SceneMapTransform transform =
+        SceneMapTransform::fitted(map_rect.x + pad, map_rect.y + pad, map_rect.w - pad * 2.0,
+                                  map_rect.h - pad * 2.0, sw->arena_width_m, sw->arena_height_m);
+    transform.zoom = map.zoom;
+    transform.center_x_m = map.center_x_m;
+    transform.center_y_m = map.center_y_m;
+    auto sync_view = [&]() {
+        map.zoom = transform.zoom;
+        map.center_x_m = transform.center_x_m;
+        map.center_y_m = transform.center_y_m;
+    };
 
-    DrawRectangleRec(Rectangle{content.x, content.y, content.w, content.h - 16.0f},
+    const Vector2 mouse = GetMousePosition();
+    const bool mouse_in_map = interactive && map_rect.contains(mouse);
+    if (interactive) {
+        if (mouse_in_map) {
+            const float wheel = GetMouseWheelMove();
+            if (wheel != 0.0f) {
+                transform.zoom_at(mouse.x, mouse.y, std::pow(1.15, static_cast<double>(wheel)));
+                sync_view();
+            }
+        }
+        if (mouse_in_map && (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) ||
+                             IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))) {
+            map.panning = true;
+            map.pan_last_screen_x = mouse.x;
+            map.pan_last_screen_y = mouse.y;
+        }
+        if (map.panning) {
+            if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT) || IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)) {
+                const double dx = static_cast<double>(mouse.x) - map.pan_last_screen_x;
+                const double dy = static_cast<double>(mouse.y) - map.pan_last_screen_y;
+                if (dx != 0.0 || dy != 0.0) {
+                    transform.pan(dx, dy);
+                    sync_view();
+                }
+                map.pan_last_screen_x = mouse.x;
+                map.pan_last_screen_y = mouse.y;
+            } else {
+                map.panning = false;
+            }
+        }
+        if (!map.dragging && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && mouse_in_map) {
+            const auto world = transform.to_world(mouse.x, mouse.y);
+            for (std::size_t index = sw->entities.size(); index-- > 0U;) {
+                if (scene_entity_contains(sw->entities[index], world.first, world.second)) {
+                    actions.scene_select_index = static_cast<int>(index);
+                    map.dragging = true;
+                    map.drag_entity_index = static_cast<int>(index);
+                    map.drag_start_screen_x = mouse.x;
+                    map.drag_start_screen_y = mouse.y;
+                    map.drag_origin_x_m = sw->entities[index].x_m;
+                    map.drag_origin_y_m = sw->entities[index].y_m;
+                    map.drag_preview_x_m = map.drag_origin_x_m;
+                    map.drag_preview_y_m = map.drag_origin_y_m;
+                    map.drag_moved = false;
+                    break;
+                }
+            }
+        }
+        if (map.dragging) {
+            if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                const double dx = static_cast<double>(mouse.x) - map.drag_start_screen_x;
+                const double dy = static_cast<double>(mouse.y) - map.drag_start_screen_y;
+                if (std::fabs(dx) > 3.0 || std::fabs(dy) > 3.0) {
+                    map.drag_moved = true;
+                }
+                const double scale = transform.scale_px_per_m();
+                if (map.drag_moved && scale > 0.0) {
+                    map.drag_preview_x_m = map.drag_origin_x_m + dx / scale;
+                    map.drag_preview_y_m = map.drag_origin_y_m - dy / scale;
+                }
+            }
+            if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+                if (map.drag_moved) {
+                    actions.scene_move_active = true;
+                    actions.scene_move_x_m = map.drag_preview_x_m;
+                    actions.scene_move_y_m = map.drag_preview_y_m;
+                }
+                map.dragging = false;
+                map.drag_entity_index = -1;
+                map.drag_moved = false;
+            } else if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                // Focus/context loss: cancel the drag without committing.
+                map.dragging = false;
+                map.drag_entity_index = -1;
+                map.drag_moved = false;
+            }
+        }
+    }
+
+    const double scale = transform.scale_px_per_m();
+    BeginScissorMode(static_cast<int>(map_rect.x), static_cast<int>(map_rect.y),
+                     static_cast<int>(map_rect.w), static_cast<int>(map_rect.h));
+    DrawRectangleRec(Rectangle{map_rect.x, map_rect.y, map_rect.w, map_rect.h},
                      Color{12, 15, 21, 255});
-    const Vector2 arena_min = transform.to_screen(0.0, 0.0);
-    const Vector2 arena_max = transform.to_screen(sw->arena_width_m, sw->arena_height_m);
-    const Rectangle arena_rect{arena_min.x, arena_max.y, arena_max.x - arena_min.x,
-                               arena_min.y - arena_max.y};
+    const auto arena_min = transform.to_screen(0.0, 0.0);
+    const auto arena_max = transform.to_screen(sw->arena_width_m, sw->arena_height_m);
+    const Rectangle arena_rect{static_cast<float>(arena_min.first),
+                               static_cast<float>(arena_max.second),
+                               static_cast<float>(arena_max.first - arena_min.first),
+                               static_cast<float>(arena_min.second - arena_max.second)};
     DrawRectangleRec(arena_rect, Color{20, 24, 32, 255});
     const double grid_step = std::max(sw->arena_width_m, sw->arena_height_m) <= 6.0 ? 0.5 : 1.0;
     for (double gx = grid_step; gx < sw->arena_width_m; gx += grid_step) {
-        const Vector2 top = transform.to_screen(gx, sw->arena_height_m);
-        const Vector2 bottom = transform.to_screen(gx, 0.0);
-        DrawLineEx(top, bottom, 1.0f, Color{36, 42, 54, 255});
+        const auto top = transform.to_screen(gx, sw->arena_height_m);
+        const auto bottom = transform.to_screen(gx, 0.0);
+        DrawLineEx(Vector2{static_cast<float>(top.first), static_cast<float>(top.second)},
+                   Vector2{static_cast<float>(bottom.first), static_cast<float>(bottom.second)},
+                   1.0f, Color{36, 42, 54, 255});
     }
     for (double gy = grid_step; gy < sw->arena_height_m; gy += grid_step) {
-        const Vector2 left = transform.to_screen(0.0, gy);
-        const Vector2 right = transform.to_screen(sw->arena_width_m, gy);
-        DrawLineEx(left, right, 1.0f, Color{36, 42, 54, 255});
+        const auto left = transform.to_screen(0.0, gy);
+        const auto right = transform.to_screen(sw->arena_width_m, gy);
+        DrawLineEx(Vector2{static_cast<float>(left.first), static_cast<float>(left.second)},
+                   Vector2{static_cast<float>(right.first), static_cast<float>(right.second)}, 1.0f,
+                   Color{36, 42, 54, 255});
     }
     DrawRectangleLinesEx(arena_rect, 1.5f, kColorAccent);
 
     constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    const float scale_px = static_cast<float>(scale);
     for (std::size_t index = 0; index < sw->entities.size(); ++index) {
         const SceneEntityInfo& entity = sw->entities[index];
-        const Vector2 center = transform.to_screen(entity.x_m, entity.y_m);
+        const bool is_drag_entity =
+            map.dragging && static_cast<int>(index) == map.drag_entity_index;
+        const double ex = is_drag_entity && map.drag_moved ? map.drag_preview_x_m : entity.x_m;
+        const double ey = is_drag_entity && map.drag_moved ? map.drag_preview_y_m : entity.y_m;
+        const auto center_pair = transform.to_screen(ex, ey);
+        const Vector2 center{static_cast<float>(center_pair.first),
+                             static_cast<float>(center_pair.second)};
         Color color = scene_kind_color(entity.kind);
         if (!entity.visible) {
             color = Color{96, 102, 116, 150};
         }
-        const bool selected = index == sw->selected_index;
+        const bool selected = index == sw->selected_index || is_drag_entity;
         if (entity.shape == "cylinder") {
             const float radius =
-                std::max(2.0f, static_cast<float>(entity.extent_x_m * 0.5) * scale);
+                std::max(2.0f, static_cast<float>(entity.extent_x_m * 0.5) * scale_px);
             if (selected) {
                 DrawCircleV(center, radius + 3.0f, kColorAccent);
             }
             DrawCircleV(center, radius, color);
         } else {
-            const float w = std::max(2.0f, static_cast<float>(entity.extent_x_m) * scale);
-            const float h = std::max(2.0f, static_cast<float>(entity.extent_y_m) * scale);
+            const float w = std::max(2.0f, static_cast<float>(entity.extent_x_m) * scale_px);
+            const float h = std::max(2.0f, static_cast<float>(entity.extent_y_m) * scale_px);
             const float angle_deg = static_cast<float>(-entity.yaw_rad * kRadToDeg);
             // DrawRectanglePro treats rec.x/rec.y as the pivot and origin as the
             // vector from the rectangle's top-left to that pivot.
@@ -3068,33 +3156,26 @@ void draw_scene_map(Font font, SceneWorkspace const* workspace, RectF rect, bool
                              angle_deg, color);
         }
     }
+    EndScissorMode();
 
-    if (interactive && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-        arena_rect.x <= GetMousePosition().x &&
-        GetMousePosition().x <= arena_rect.x + arena_rect.width &&
-        arena_rect.y <= GetMousePosition().y &&
-        GetMousePosition().y <= arena_rect.y + arena_rect.height) {
-        const Vector2 mouse = GetMousePosition();
-        const double wx = (static_cast<double>(mouse.x) - transform.origin_x) / transform.scale;
-        const double wy = (static_cast<double>(transform.origin_y) - mouse.y) / transform.scale;
-        for (std::size_t index = sw->entities.size(); index-- > 0U;) {
-            if (scene_entity_contains(sw->entities[index], wx, wy)) {
-                actions.scene_select_index = static_cast<int>(index);
-                break;
-            }
-        }
+    std::string footer;
+    if (map.dragging && map.drag_moved && map.drag_entity_index >= 0 &&
+        static_cast<std::size_t>(map.drag_entity_index) < sw->entities.size()) {
+        footer = fmt("drag %s -> (%.2f, %.2f) m (release to commit)",
+                     sw->entities[static_cast<std::size_t>(map.drag_entity_index)].id.c_str(),
+                     map.drag_preview_x_m, map.drag_preview_y_m);
+    } else {
+        footer =
+            fmt("arena %.2fx%.2f m | zoom x%.2f (%.1f px/m) | wheel zoom | RMB pan | drag entity",
+                sw->arena_width_m, sw->arena_height_m, map.zoom, scale);
     }
-
-    const std::string footer =
-        fmt("arena %.2fx%.2f m  scale %.1f px/m  world x->right, y->up  click footprint to select",
-            sw->arena_width_m, sw->arena_height_m, scale);
     draw_text(font, trim_to_width(font, footer, 11.0f, content.w), content.x,
               content.bottom() - 13.0f, 11.0f, kColorMuted);
 }
 
 void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, float height,
                      float top_h, float bottom_h, float margin, bool interactive,
-                     UiActions& actions)
+                     SceneMapInteraction* scene_map, UiActions& actions)
 {
     const float content_y = top_h + margin;
     const float content_h = height - top_h - bottom_h - margin * 2.0f;
@@ -3165,7 +3246,7 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
     }
     if (show_map) {
         draw_scene_map(font, workspace, RectF{left_x, content_y + list_h + margin, list_w, map_h},
-                       interactive, actions);
+                       interactive, scene_map, actions);
     }
 
     // Right: selected entity parameters and flags.
@@ -3320,6 +3401,16 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
     y += 4.0f;
     if (y + 28.0f <= detail.bottom()) {
         float bx = detail.x;
+        if (draw_button(font, RectF{bx, y, 60.0f, 25.0f}, "Undo", false, sw->undo_depth > 0U,
+                        interactive)) {
+            actions.scene_undo = true;
+        }
+        bx += 66.0f;
+        if (draw_button(font, RectF{bx, y, 60.0f, 25.0f}, "Redo", false, sw->redo_depth > 0U,
+                        interactive)) {
+            actions.scene_redo = true;
+        }
+        bx += 66.0f;
         if (draw_button(font, RectF{bx, y, 68.0f, 25.0f}, "Reset", false, true, interactive)) {
             actions.scene_reset = true;
         }
@@ -3472,7 +3563,8 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                          margin, interactive, actions);
     } else if (state.page == 4) {
         draw_scene_page(font, scene_workspace, static_cast<float>(width),
-                        static_cast<float>(height), top_h, bottom_h, margin, interactive, actions);
+                        static_cast<float>(height), top_h, bottom_h, margin, interactive,
+                        &state.scene_map, actions);
     } else {
         const float left_top_h = content_h * 0.58f;
         const float lower_y = content_y + left_top_h + margin;
@@ -3516,7 +3608,7 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         : state.page == 3
             ? "P Main  Space Play/Pause  [ ] Speed  , . Frame  F Filter  Drag timeline  Esc Quit"
         : state.page == 4
-            ? "C Main  Click entity/map / Prev Next  +/- Edit  Dup Del Add  Save  Esc Quit"
+            ? "C Main  Map: drag entity/wheel/RMB pan  Ctrl+Z/Y Undo/Redo  +/- Edit  Save  Esc"
             : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  A Algo  "
               "P Replay  C Scene  Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
@@ -3768,6 +3860,33 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
                          scene_workspace->state().edit_count)
                    : "Scene " + actions.scene_entity_op +
                          " rejected: " + scene_workspace->state().error;
+        }
+        if (actions.scene_undo) {
+            const bool ok = scene_workspace->undo();
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene undo (edits=%zu undo=%zu redo=%zu)",
+                         scene_workspace->state().edit_count, scene_workspace->state().undo_depth,
+                         scene_workspace->state().redo_depth)
+                   : "Scene undo unavailable: " + scene_workspace->state().error;
+        }
+        if (actions.scene_redo) {
+            const bool ok = scene_workspace->redo();
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene redo (edits=%zu undo=%zu redo=%zu)",
+                         scene_workspace->state().edit_count, scene_workspace->state().undo_depth,
+                         scene_workspace->state().redo_depth)
+                   : "Scene redo unavailable: " + scene_workspace->state().error;
+        }
+        if (actions.scene_move_active) {
+            const bool ok =
+                scene_workspace->move_selected_to(actions.scene_move_x_m, actions.scene_move_y_m);
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene moved entity to (%.2f, %.2f) m (edits=%zu)", actions.scene_move_x_m,
+                         actions.scene_move_y_m, scene_workspace->state().edit_count)
+                   : "Scene move rejected: " + scene_workspace->state().error;
         }
         if (actions.scene_reset) {
             const bool ok = scene_workspace->reset_edits();
@@ -4332,6 +4451,9 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
                 (void)scene_workspace.duplicate_selected();
                 (void)scene_workspace.add_obstacle();
                 (void)scene_workspace.remove_selected();
+                // Exercise undo/redo round-trip; final document is unchanged.
+                (void)scene_workspace.undo();
+                (void)scene_workspace.redo();
             }
             (void)scene_workspace.validate();
             (void)scene_workspace.save();
@@ -4634,6 +4756,14 @@ auto run_application(int argc, char** argv) -> int
             }
             if (IsKeyPressed(KEY_C)) {
                 actions.scene_toggle_page = true;
+            }
+            if (state.page == 4 && IsKeyDown(KEY_LEFT_CONTROL)) {
+                if (IsKeyPressed(KEY_Z)) {
+                    actions.scene_undo = true;
+                }
+                if (IsKeyPressed(KEY_Y)) {
+                    actions.scene_redo = true;
+                }
             }
             if (state.page == 3) {
                 if (IsKeyPressed(KEY_LEFT_BRACKET)) {

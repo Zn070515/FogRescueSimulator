@@ -58,6 +58,16 @@ class SceneEditor
     auto duplicate_entity(std::string_view entity_id, std::string new_id, Vec3 offset_m,
                           std::string& error) -> bool;
 
+    /// Bounded undo/redo history over committed edits. Successful mutations
+    /// push the previous document+edit count; a new edit clears redo. save()/
+    /// validate() do not alter history; reset() clears both stacks.
+    auto undo() -> bool;
+    auto redo() -> bool;
+    auto can_undo() const noexcept -> bool;
+    auto can_redo() const noexcept -> bool;
+    auto undo_depth() const noexcept -> std::size_t;
+    auto redo_depth() const noexcept -> std::size_t;
+
     /// Re-validates the current document by strict round-trip loading.
     auto validate(std::string* error = nullptr) const -> bool;
 
@@ -70,12 +80,22 @@ class SceneEditor
    private:
     SceneEditor(std::string source_json, SceneDefinition scene);
 
+    struct HistoryEntry
+    {
+        SceneDefinition scene;
+        std::size_t edit_count = 0;
+    };
+
     auto commit(SceneDefinition candidate, std::string& error) -> bool;
+
+    static constexpr std::size_t kMaxUndoEntries = 128U;
 
     std::string source_json_;
     SceneDefinition scene_;
     SceneDefinition original_;
     std::size_t edit_count_ = 0;
+    std::vector<HistoryEntry> undo_stack_;
+    std::vector<HistoryEntry> redo_stack_;
 };
 
 /// Serializes a SceneDefinition to the strict schema v1 JSON document accepted

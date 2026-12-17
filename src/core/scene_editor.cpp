@@ -175,10 +175,67 @@ auto SceneEditor::commit(SceneDefinition candidate, std::string& error) -> bool
         error = validation_error.what();
         return false;
     }
+    undo_stack_.push_back(HistoryEntry{scene_, edit_count_});
+    if (undo_stack_.size() > kMaxUndoEntries) {
+        undo_stack_.erase(undo_stack_.begin());
+    }
+    redo_stack_.clear();
     scene_ = std::move(candidate);
     ++edit_count_;
     error.clear();
     return true;
+}
+
+auto SceneEditor::undo() -> bool
+{
+    if (undo_stack_.empty()) {
+        return false;
+    }
+    HistoryEntry previous = std::move(undo_stack_.back());
+    undo_stack_.pop_back();
+    if (redo_stack_.size() >= kMaxUndoEntries) {
+        redo_stack_.erase(redo_stack_.begin());
+    }
+    redo_stack_.push_back(HistoryEntry{std::move(scene_), edit_count_});
+    scene_ = std::move(previous.scene);
+    edit_count_ = previous.edit_count;
+    return true;
+}
+
+auto SceneEditor::redo() -> bool
+{
+    if (redo_stack_.empty()) {
+        return false;
+    }
+    HistoryEntry next = std::move(redo_stack_.back());
+    redo_stack_.pop_back();
+    if (undo_stack_.size() >= kMaxUndoEntries) {
+        undo_stack_.erase(undo_stack_.begin());
+    }
+    undo_stack_.push_back(HistoryEntry{std::move(scene_), edit_count_});
+    scene_ = std::move(next.scene);
+    edit_count_ = next.edit_count;
+    return true;
+}
+
+auto SceneEditor::can_undo() const noexcept -> bool
+{
+    return !undo_stack_.empty();
+}
+
+auto SceneEditor::can_redo() const noexcept -> bool
+{
+    return !redo_stack_.empty();
+}
+
+auto SceneEditor::undo_depth() const noexcept -> std::size_t
+{
+    return undo_stack_.size();
+}
+
+auto SceneEditor::redo_depth() const noexcept -> std::size_t
+{
+    return redo_stack_.size();
 }
 
 auto SceneEditor::validate(std::string* error) const -> bool
@@ -260,6 +317,8 @@ void SceneEditor::reset()
 {
     scene_ = original_;
     edit_count_ = 0;
+    undo_stack_.clear();
+    redo_stack_.clear();
 }
 
 auto SceneEditor::save_to_file(std::filesystem::path const& path, std::string& error) const -> bool

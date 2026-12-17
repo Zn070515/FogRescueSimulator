@@ -7,6 +7,7 @@ Usage:
         [--expect-dirty] [--expect-saved] [--expect-entity-count N] \
         [--expect-save-count N] [--expect-selected-id ID] \
         [--expect-entity-id ID] [--expect-absent-entity-id ID] \
+        [--expect-undo-depth N] [--expect-redo-depth N] \
         [--saved-scene <edited_scene.json>] [--width 1600] [--height 900]
 """
 
@@ -34,6 +35,8 @@ def main() -> int:
     parser.add_argument("--expect-selected-id", type=str, default=None)
     parser.add_argument("--expect-entity-id", action="append", default=[])
     parser.add_argument("--expect-absent-entity-id", action="append", default=[])
+    parser.add_argument("--expect-undo-depth", type=int, default=None)
+    parser.add_argument("--expect-redo-depth", type=int, default=None)
     parser.add_argument("--saved-scene", type=str, default=None)
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
@@ -94,6 +97,12 @@ def main() -> int:
         if args.expect_dirty:
             check(state.get("dirty") is True, "scene dirty=true")
             check(int(state.get("edit_count", 0)) >= 1, "scene edit_count >= 1")
+        if args.expect_undo_depth is not None:
+            check(int(state.get("undo_depth", -1)) == args.expect_undo_depth,
+                  f"scene undo_depth == {args.expect_undo_depth}")
+        if args.expect_redo_depth is not None:
+            check(int(state.get("redo_depth", -1)) == args.expect_redo_depth,
+                  f"scene redo_depth == {args.expect_redo_depth}")
         if args.expect_saved:
             check(state.get("saved") is True, "scene saved=true")
             check(not (state.get("save_error") or ""), "scene save_error is empty")

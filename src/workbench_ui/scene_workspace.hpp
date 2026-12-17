@@ -65,6 +65,8 @@ struct SceneWorkspaceState
     std::string last_edit;
     bool saved = false;
     std::uint64_t save_count = 0;
+    std::size_t undo_depth = 0;
+    std::size_t redo_depth = 0;
 };
 
 /// Scene editing workspace (docs/06_WORKBENCH.md; phase 1 parameters + phase 2
@@ -104,6 +106,12 @@ class SceneWorkspace
     auto duplicate_selected() -> bool;
     auto add_obstacle() -> bool;
     auto remove_selected() -> bool;
+    /// Moves the selected entity to an absolute world XY position as one edit
+    /// (used by map drag-release); z is preserved.
+    auto move_selected_to(double x_m, double y_m) -> bool;
+    /// Undo/redo the last committed edit; save() state is cleared on change.
+    auto undo() -> bool;
+    auto redo() -> bool;
 
     auto reset_edits() -> bool;
     auto validate() -> bool;

@@ -340,5 +340,76 @@ int main()
         FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_test") == nullptr);
     }
 
+    // Bounded undo/redo history across parameter and entity lifecycle edits.
+    {
+        SceneEditor history = SceneEditor::from_file(demo);
+        FOGRE_CHECK(!history.can_undo());
+        FOGRE_CHECK(!history.can_redo());
+        FOGRE_CHECK(history.undo_depth() == 0U);
+        FOGRE_CHECK(!history.undo());
+        FOGRE_CHECK(!history.redo());
+        const std::size_t original_count = history.scene().entities.size();
+        FOGRE_CHECK(history.set_entity_position("obstacle_barrel_1", Vec3{2.5, 1.4, 0.0}, error));
+        fogrescue::core::EntityDefinition added;
+        added.id = "history_added";
+        added.layer = WorldLayer::kPhysical;
+        added.kind = EntityKind::kRealObstacle;
+        added.shape = fogrescue::core::EntityShape::kBox;
+        added.placement.position_m = Vec3{1.0, 1.0, 0.0};
+        added.extent_x_m = 0.4;
+        added.extent_y_m = 0.4;
+        added.extent_z_m = 0.5;
+        added.collidable = true;
+        FOGRE_CHECK(history.add_entity(added, error));
+        FOGRE_CHECK(
+            history.duplicate_entity("history_added", "history_copy", Vec3{0.1, 0.0, 0.0}, error));
+        FOGRE_CHECK(history.remove_entity("history_added", error));
+        FOGRE_CHECK(history.edit_count() == 4U);
+        FOGRE_CHECK(history.undo_depth() == 4U);
+        FOGRE_CHECK(history.redo_depth() == 0U);
+        FOGRE_CHECK(history.scene().entities.size() == original_count + 1U);
+        FOGRE_CHECK(history.scene().find_entity("history_added") == nullptr);
+        FOGRE_CHECK(history.scene().find_entity("history_copy") != nullptr);
+
+        FOGRE_CHECK(history.undo());
+        FOGRE_CHECK(history.edit_count() == 3U);
+        FOGRE_CHECK(history.scene().find_entity("history_added") != nullptr);
+        FOGRE_CHECK(history.can_redo());
+        FOGRE_CHECK(history.redo_depth() == 1U);
+        FOGRE_CHECK(history.undo());
+        FOGRE_CHECK(history.scene().find_entity("history_copy") == nullptr);
+        FOGRE_CHECK(history.scene().find_entity("history_added") != nullptr);
+        FOGRE_CHECK(history.edit_count() == 2U);
+        FOGRE_CHECK(history.undo());
+        FOGRE_CHECK(history.scene().find_entity("history_added") == nullptr);
+        FOGRE_CHECK(history.edit_count() == 1U);
+        const auto* barrel = history.scene().find_entity("obstacle_barrel_1");
+        FOGRE_CHECK(barrel != nullptr);
+        if (barrel != nullptr) {
+            FOGRE_CHECK_NEAR(barrel->placement.position_m.x, 2.5, 1e-12);
+        }
+        FOGRE_CHECK(history.undo());
+        FOGRE_CHECK(history.edit_count() == 0U);
+        FOGRE_CHECK(!history.dirty());
+        FOGRE_CHECK(!history.can_undo());
+        FOGRE_CHECK(history.undo_depth() == 0U);
+        FOGRE_CHECK(history.redo_depth() == 4U);
+        FOGRE_CHECK(!history.undo());
+        FOGRE_CHECK(history.redo());
+        FOGRE_CHECK(history.edit_count() == 1U);
+        FOGRE_CHECK(history.dirty());
+        // A new edit after undo clears the redo stack.
+        FOGRE_CHECK(history.set_arena(4.0, 3.0, error));
+        FOGRE_CHECK(!history.can_redo());
+        FOGRE_CHECK(history.redo_depth() == 0U);
+        FOGRE_CHECK(history.edit_count() == 2U);
+        // Reset clears both stacks and restores the original document.
+        history.reset();
+        FOGRE_CHECK(!history.can_undo());
+        FOGRE_CHECK(!history.can_redo());
+        FOGRE_CHECK(history.scene().entities.size() == original_count);
+        FOGRE_CHECK(history.validate());
+    }
+
     return fogrescue::test::summary("test_scene_editor");
 }

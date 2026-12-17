@@ -4,6 +4,7 @@ add_executable(fogrescue_workbench_gui
     main.cpp
     model_workspace.cpp
     replay_workspace.cpp
+    scene_map.cpp
     scene_workspace.cpp
     ui_canvas.cpp
     workbench_session.cpp

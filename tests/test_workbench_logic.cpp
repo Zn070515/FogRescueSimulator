@@ -27,6 +27,7 @@
 #include "latest_wins_task_runner.hpp"
 #include "model_workspace.hpp"
 #include "replay_workspace.hpp"
+#include "scene_map.hpp"
 #include "scene_workspace.hpp"
 
 using fogrescue::core::Frame;
@@ -40,6 +41,10 @@ using fogrescue::workbench_ui::ModelWorkspace;
 using fogrescue::workbench_ui::ModelWorkspaceConfig;
 using fogrescue::workbench_ui::ReplayWorkspace;
 using fogrescue::workbench_ui::ReplayWorkspaceConfig;
+using fogrescue::workbench_ui::scene_entity_contains;
+using fogrescue::workbench_ui::SceneEntityInfo;
+using fogrescue::workbench_ui::SceneMapInteraction;
+using fogrescue::workbench_ui::SceneMapTransform;
 using fogrescue::workbench_ui::SceneWorkspace;
 using fogrescue::workbench_ui::SceneWorkspaceConfig;
 
@@ -1221,6 +1226,156 @@ int main()
         FOGRE_CHECK(no_save_workspace.state().save_error.find("--scene-save") != std::string::npos);
         FOGRE_CHECK(!no_save_workspace.state().saved);
 
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
+
+    // Scene map transform: fit, round-trip, zoom around cursor, pan clamp and
+    // footprint hit testing (pure math, no GL context).
+    {
+        SceneMapTransform transform = SceneMapTransform::fitted(0.0, 0.0, 320.0, 240.0, 3.2, 2.4);
+        FOGRE_CHECK_NEAR(transform.scale_px_per_m(), 100.0, 1e-9);
+        auto screen = transform.to_screen(1.6, 1.2);
+        FOGRE_CHECK_NEAR(screen.first, 160.0, 1e-9);
+        FOGRE_CHECK_NEAR(screen.second, 120.0, 1e-9);
+        screen = transform.to_screen(0.0, 0.0);
+        FOGRE_CHECK_NEAR(screen.first, 0.0, 1e-9);
+        FOGRE_CHECK_NEAR(screen.second, 240.0, 1e-9);
+        screen = transform.to_screen(3.2, 2.4);
+        FOGRE_CHECK_NEAR(screen.first, 320.0, 1e-9);
+        FOGRE_CHECK_NEAR(screen.second, 0.0, 1e-9);
+        const auto world = transform.to_world(160.0, 120.0);
+        FOGRE_CHECK_NEAR(world.first, 1.6, 1e-9);
+        FOGRE_CHECK_NEAR(world.second, 1.2, 1e-9);
+        const auto round_trip = transform.to_screen(2.4, 0.6);
+        const auto world2 = transform.to_world(round_trip.first, round_trip.second);
+        FOGRE_CHECK_NEAR(world2.first, 2.4, 1e-9);
+        FOGRE_CHECK_NEAR(world2.second, 0.6, 1e-9);
+
+        transform.zoom_at(160.0, 120.0, 2.0);
+        FOGRE_CHECK_NEAR(transform.scale_px_per_m(), 200.0, 1e-9);
+        FOGRE_CHECK_NEAR(transform.center_x_m, 1.6, 1e-9);
+        FOGRE_CHECK_NEAR(transform.center_y_m, 1.2, 1e-9);
+        const auto anchor_before = transform.to_world(0.0, 240.0);
+        transform.zoom_at(0.0, 240.0, 2.0);
+        FOGRE_CHECK_NEAR(transform.scale_px_per_m(), 400.0, 1e-9);
+        const auto anchor_after = transform.to_screen(anchor_before.first, anchor_before.second);
+        FOGRE_CHECK_NEAR(anchor_after.first, 0.0, 1e-6);
+        FOGRE_CHECK_NEAR(anchor_after.second, 240.0, 1e-6);
+
+        const double before_center = transform.center_x_m;
+        const double scale = transform.scale_px_per_m();
+        transform.pan(10.0, 0.0);
+        FOGRE_CHECK_NEAR(transform.center_x_m, before_center - 10.0 / scale, 1e-9);
+        transform.pan(100000.0, 100000.0);
+        FOGRE_CHECK_NEAR(transform.center_x_m, 0.0, 1e-9);
+        FOGRE_CHECK_NEAR(transform.center_y_m, 2.4, 1e-9);
+        // Zoom clamps to [0.5, 8.0].
+        transform.zoom_at(160.0, 120.0, 1000.0);
+        FOGRE_CHECK_NEAR(transform.zoom, 8.0, 1e-9);
+        transform.zoom_at(160.0, 120.0, 0.0001);
+        FOGRE_CHECK_NEAR(transform.zoom, 0.5, 1e-9);
+
+        SceneMapInteraction interaction;
+        interaction.ensure(3.2, 2.4);
+        interaction.zoom = 2.5;
+        interaction.center_x_m = 1.0;
+        interaction.ensure(3.2, 2.4);
+        FOGRE_CHECK_NEAR(interaction.zoom, 2.5, 1e-9);
+        interaction.ensure(4.0, 3.0);
+        FOGRE_CHECK_NEAR(interaction.zoom, 1.0, 1e-9);
+        FOGRE_CHECK_NEAR(interaction.center_x_m, 2.0, 1e-9);
+        interaction.dragging = true;
+        interaction.panning = true;
+        interaction.reset();
+        FOGRE_CHECK(!interaction.initialized);
+        FOGRE_CHECK(!interaction.dragging);
+        FOGRE_CHECK(!interaction.panning);
+
+        SceneEntityInfo box;
+        box.shape = "box";
+        box.x_m = 1.0;
+        box.y_m = 1.0;
+        box.yaw_rad = 3.14159265358979323846 / 2.0;
+        box.extent_x_m = 2.0;
+        box.extent_y_m = 0.5;
+        FOGRE_CHECK(scene_entity_contains(box, 1.1, 1.8));
+        FOGRE_CHECK(!scene_entity_contains(box, 1.9, 1.0));
+        SceneEntityInfo cylinder;
+        cylinder.shape = "cylinder";
+        cylinder.x_m = 2.0;
+        cylinder.y_m = 1.0;
+        cylinder.extent_x_m = 0.4;
+        FOGRE_CHECK(scene_entity_contains(cylinder, 2.1, 1.1));
+        FOGRE_CHECK(!scene_entity_contains(cylinder, 2.3, 1.0));
+    }
+
+    // Scene workspace undo/redo/move lifecycle.
+    {
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_scene_workspace_history_test";
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+        std::filesystem::create_directories(temp_dir);
+        SceneWorkspaceConfig config;
+        config.scene_path =
+            std::filesystem::path(FOGRE_SOURCE_DIR) / "config" / "scenes" / "demo_fog_rescue.json";
+        config.save_path = temp_dir / "saved.json";
+        config.supplied_any_option = true;
+        SceneWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "loaded");
+        FOGRE_CHECK(!workspace.undo());
+        FOGRE_CHECK(!workspace.redo());
+        workspace.select_index(4);  // obstacle_barrel_1
+        FOGRE_CHECK(workspace.adjust_position(0, 0.1));
+        FOGRE_CHECK(workspace.duplicate_selected());
+        FOGRE_CHECK(workspace.add_obstacle());
+        FOGRE_CHECK(workspace.state().entities.size() == 9U);
+        FOGRE_CHECK(workspace.state().edit_count == 3U);
+        FOGRE_CHECK(workspace.state().undo_depth == 3U);
+        FOGRE_CHECK(workspace.state().redo_depth == 0U);
+        FOGRE_CHECK(workspace.undo());
+        FOGRE_CHECK(workspace.state().entities.size() == 8U);
+        FOGRE_CHECK(workspace.state().edit_count == 2U);
+        FOGRE_CHECK(workspace.state().undo_depth == 2U);
+        FOGRE_CHECK(workspace.state().redo_depth == 1U);
+        FOGRE_CHECK(workspace.state().last_edit == "undo");
+        FOGRE_CHECK(workspace.scene()->find_entity("obstacle_added_1") == nullptr);
+        FOGRE_CHECK(workspace.redo());
+        FOGRE_CHECK(workspace.state().entities.size() == 9U);
+        FOGRE_CHECK(workspace.scene()->find_entity("obstacle_added_1") != nullptr);
+        FOGRE_CHECK(workspace.state().edit_count == 3U);
+        FOGRE_CHECK(workspace.state().undo_depth == 3U);
+        FOGRE_CHECK(workspace.state().redo_depth == 0U);
+        FOGRE_CHECK(workspace.state().last_edit == "redo");
+
+        workspace.select_index(4);
+        FOGRE_CHECK(workspace.move_selected_to(2.0, 1.0));
+        FOGRE_CHECK(workspace.state().edit_count == 4U);
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].x_m, 2.0, 1e-9);
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].y_m, 1.0, 1e-9);
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].z_m, 0.0, 1e-9);
+        const std::string state_json = workspace.state_json();
+        FOGRE_CHECK(state_json.find("\"undo_depth\": 4") != std::string::npos);
+        FOGRE_CHECK(state_json.find("\"redo_depth\": 0") != std::string::npos);
+
+        FOGRE_CHECK(workspace.save());
+        FOGRE_CHECK(workspace.state().saved);
+        FOGRE_CHECK(workspace.undo());
+        FOGRE_CHECK(!workspace.state().saved);
+        FOGRE_CHECK(workspace.state().last_edit == "undo");
+        FOGRE_CHECK(workspace.adjust_position(0, 0.05));
+        FOGRE_CHECK(workspace.state().redo_depth == 0U);
+        FOGRE_CHECK(!workspace.redo());
+        FOGRE_CHECK(workspace.reset_edits());
+        FOGRE_CHECK(workspace.state().undo_depth == 0U);
+        FOGRE_CHECK(workspace.state().redo_depth == 0U);
+        FOGRE_CHECK(!workspace.move_selected_to(std::numeric_limits<double>::quiet_NaN(), 0.0));
+        FOGRE_CHECK(!workspace.state().error.empty());
+
+        SceneWorkspace un(SceneWorkspaceConfig{});
+        FOGRE_CHECK(!un.undo());
+        FOGRE_CHECK(!un.redo());
+        FOGRE_CHECK(!un.move_selected_to(0.0, 0.0));
         std::filesystem::remove_all(temp_dir, ignored);
     }
 
