@@ -3268,7 +3268,8 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
     y += 20.0f;
     draw_text(font,
               trim_to_width(font,
-                            fmt("validation=%s save=%s", sw->validation_ok ? "VALID" : "INVALID",
+                            fmt("validation=%s layout_warnings=%zu save=%s",
+                                sw->validation_ok ? "VALID" : "INVALID", sw->layout_warnings.size(),
                                 sw->save_file.empty() ? "(not configured)" : sw->save_file.c_str()),
                             12.0f, detail.w),
               detail.x, y, 12.0f, sw->validation_ok ? kColorGreen : kColorRed);
@@ -3277,6 +3278,15 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
         draw_text(font,
                   trim_to_width(font, "validation error: " + sw->validation_error, 12.0f, detail.w),
                   detail.x, y, 12.0f, kColorRed);
+    }
+    if (!sw->layout_warnings.empty()) {
+        y += 18.0f;
+        std::string warning = "layout: " + sw->layout_warnings.front().message;
+        if (sw->layout_warnings.size() > 1U) {
+            warning += fmt(" (+%zu more)", sw->layout_warnings.size() - 1U);
+        }
+        draw_text(font, trim_to_width(font, warning, 12.0f, detail.w), detail.x, y, 12.0f,
+                  kColorYellow);
     }
     y += 20.0f;
     if (!sw->error.empty()) {
@@ -3362,6 +3372,7 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
         numeric_row("extent_x_m", selected->extent_x_m, "extent_x", 0.05);
         numeric_row("extent_y_m", selected->extent_y_m, "extent_y", 0.05);
         numeric_row("extent_z_m", selected->extent_z_m, "extent_z", 0.05);
+        numeric_row("range_reflectivity", selected->range_reflectivity, "reflectivity", 0.1);
         numeric_row("arena.width_m", sw->arena_width_m, "arena_w", 0.1);
         numeric_row("arena.height_m", sw->arena_height_m, "arena_h", 0.1);
 
@@ -3814,6 +3825,8 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
                 ok = scene_workspace->adjust_extent(1, delta);
             } else if (actions.scene_edit == "extent_z") {
                 ok = scene_workspace->adjust_extent(2, delta);
+            } else if (actions.scene_edit == "reflectivity") {
+                ok = scene_workspace->adjust_reflectivity(delta);
             } else if (actions.scene_edit == "arena_w") {
                 ok = scene_workspace->adjust_arena(0, delta);
             } else if (actions.scene_edit == "arena_h") {

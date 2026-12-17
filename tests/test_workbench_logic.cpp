@@ -1052,6 +1052,7 @@ int main()
         FOGRE_CHECK(!unconfigured.adjust_position(0, 0.1));
         FOGRE_CHECK(!unconfigured.adjust_yaw(0.1));
         FOGRE_CHECK(!unconfigured.adjust_extent(0, 0.1));
+        FOGRE_CHECK(!unconfigured.adjust_reflectivity(0.1));
         FOGRE_CHECK(!unconfigured.adjust_arena(0, 0.1));
         FOGRE_CHECK(!unconfigured.toggle_visible());
         FOGRE_CHECK(!unconfigured.toggle_observation_visible());
@@ -1371,6 +1372,43 @@ int main()
         FOGRE_CHECK(workspace.state().redo_depth == 0U);
         FOGRE_CHECK(!workspace.move_selected_to(std::numeric_limits<double>::quiet_NaN(), 0.0));
         FOGRE_CHECK(!workspace.state().error.empty());
+
+        // Reflectivity adjust clamps to [0, 1] and is exported in state JSON.
+        workspace.select_index(4);
+        FOGRE_CHECK(workspace.adjust_reflectivity(-0.95));
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].range_reflectivity, 0.05, 1e-9);
+        FOGRE_CHECK(workspace.state_json().find("\"range_reflectivity\": 0.05") !=
+                    std::string::npos);
+        FOGRE_CHECK(workspace.adjust_reflectivity(2.0));
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].range_reflectivity, 1.0, 1e-9);
+
+        // Layout diagnostics: default demo is clean; out-of-arena move warns;
+        // overlapping physical obstacles warn; Reset clears warnings.
+        FOGRE_CHECK(workspace.state().layout_warnings.empty());
+        FOGRE_CHECK(workspace.state_json().find("\"layout_warning_count\": 0") !=
+                    std::string::npos);
+        workspace.select_index(4);
+        FOGRE_CHECK(workspace.move_selected_to(3.1, 1.5));
+        FOGRE_CHECK(workspace.state().layout_warnings.size() == 1U);
+        if (workspace.state().layout_warnings.size() == 1U) {
+            FOGRE_CHECK(workspace.state().layout_warnings[0].code == "out_of_arena");
+            FOGRE_CHECK(workspace.state().layout_warnings[0].entity_id == "obstacle_barrel_1");
+        }
+        FOGRE_CHECK(workspace.state_json().find("out_of_arena") != std::string::npos);
+        FOGRE_CHECK(workspace.reset_edits());
+        FOGRE_CHECK(workspace.state().layout_warnings.empty());
+        workspace.select_index(4);
+        FOGRE_CHECK(workspace.add_obstacle());
+        FOGRE_CHECK(workspace.move_selected_to(2.35, 1.55));
+        FOGRE_CHECK(!workspace.state().layout_warnings.empty());
+        bool saw_overlap = false;
+        for (const auto& warning : workspace.state().layout_warnings) {
+            if (warning.code == "physical_overlap" && warning.entity_id == "obstacle_barrel_1" &&
+                warning.other_entity_id == "obstacle_added_1") {
+                saw_overlap = true;
+            }
+        }
+        FOGRE_CHECK(saw_overlap);
 
         SceneWorkspace un(SceneWorkspaceConfig{});
         FOGRE_CHECK(!un.undo());

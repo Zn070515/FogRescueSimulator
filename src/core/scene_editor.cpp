@@ -1,5 +1,6 @@
 #include "fogrescue/core/scene_editor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -8,6 +9,7 @@
 #include <utility>
 
 #include "fogrescue/core/file_replace.hpp"
+#include "fogrescue/core/geometry.hpp"
 
 namespace fogrescue::core {
 namespace {
@@ -106,6 +108,7 @@ auto scene_to_json(SceneDefinition const& scene, int indent) -> std::string
         item["visible"] = entity.visible;
         item["observation_visible"] = entity.observation_visible;
         item["sensor_visible"] = entity.sensor_visible;
+        item["range_reflectivity"] = entity.range_reflectivity;
         item["label"] = entity.label;
         entities.push_back(std::move(item));
     }
@@ -311,6 +314,64 @@ auto SceneEditor::duplicate_entity(std::string_view entity_id, std::string new_i
     SceneDefinition candidate = scene_;
     candidate.entities.push_back(std::move(copy));
     return commit(std::move(candidate), error);
+}
+
+auto SceneEditor::layout_warnings() const -> std::vector<SceneLayoutWarning>
+{
+    std::vector<SceneLayoutWarning> warnings;
+    constexpr double kTolerance = 1e-9;
+    for (const auto& entity : scene_.entities) {
+        const Vec3& pos = entity.placement.position_m;
+        double half_x = 0.0;
+        double half_y = 0.0;
+        if (entity.shape == EntityShape::kCylinder) {
+            half_x = entity.extent_x_m * 0.5;
+            half_y = entity.extent_x_m * 0.5;
+        } else {
+            const double c = std::fabs(std::cos(entity.placement.yaw_rad));
+            const double s = std::fabs(std::sin(entity.placement.yaw_rad));
+            half_x = c * entity.extent_x_m * 0.5 + s * entity.extent_y_m * 0.5;
+            half_y = s * entity.extent_x_m * 0.5 + c * entity.extent_y_m * 0.5;
+        }
+        const double min_x = pos.x - half_x;
+        const double max_x = pos.x + half_x;
+        const double min_y = pos.y - half_y;
+        const double max_y = pos.y + half_y;
+        if (min_x < -kTolerance || min_y < -kTolerance ||
+            max_x > scene_.arena_width_m + kTolerance ||
+            max_y > scene_.arena_height_m + kTolerance) {
+            SceneLayoutWarning warning;
+            warning.code = "out_of_arena";
+            warning.entity_id = entity.id;
+            warning.message = "entity '" + entity.id + "' footprint extends outside arena";
+            warnings.push_back(std::move(warning));
+        }
+    }
+    for (std::size_t i = 0; i < scene_.entities.size(); ++i) {
+        const auto& a = scene_.entities[i];
+        if (a.layer != WorldLayer::kPhysical || !a.collidable) {
+            continue;
+        }
+        for (std::size_t j = i + 1; j < scene_.entities.size(); ++j) {
+            const auto& b = scene_.entities[j];
+            if (b.layer != WorldLayer::kPhysical || !b.collidable) {
+                continue;
+            }
+            const auto overlap =
+                entity_vs_entity_xy(a, a.placement.position_m, a.placement.yaw_rad, b,
+                                    b.placement.position_m, b.placement.yaw_rad);
+            if (!overlap.overlapping) {
+                continue;
+            }
+            SceneLayoutWarning warning;
+            warning.code = "physical_overlap";
+            warning.entity_id = a.id;
+            warning.other_entity_id = b.id;
+            warning.message = "physical obstacles '" + a.id + "' and '" + b.id + "' overlap";
+            warnings.push_back(std::move(warning));
+        }
+    }
+    return warnings;
 }
 
 void SceneEditor::reset()
@@ -543,6 +604,32 @@ auto SceneEditor::set_entity_virtual_collidable(std::string_view entity_id, bool
         error = "unknown entity '" + std::string(entity_id) + "'";
         return false;
     }
+    return commit(std::move(candidate), error);
+}
+
+auto SceneEditor::set_entity_range_reflectivity(std::string_view entity_id, double reflectivity,
+                                                std::string& error) -> bool
+{
+    if (!finite_or_error(reflectivity, "range_reflectivity", error)) {
+        return false;
+    }
+    if (reflectivity < 0.0 || reflectivity > 1.0) {
+        error = "range_reflectivity must be in [0, 1]";
+        return false;
+    }
+    SceneDefinition candidate = scene_;
+    EntityDefinition* target = nullptr;
+    for (auto& entity : candidate.entities) {
+        if (entity.id == entity_id) {
+            target = &entity;
+            break;
+        }
+    }
+    if (target == nullptr) {
+        error = "$.entities: unknown entity '" + std::string(entity_id) + "'";
+        return false;
+    }
+    target->range_reflectivity = reflectivity;
     return commit(std::move(candidate), error);
 }
 

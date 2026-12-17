@@ -8,6 +8,7 @@ Usage:
         [--expect-save-count N] [--expect-selected-id ID] \
         [--expect-entity-id ID] [--expect-absent-entity-id ID] \
         [--expect-undo-depth N] [--expect-redo-depth N] \
+        [--expect-layout-warning-count N] \
         [--saved-scene <edited_scene.json>] [--width 1600] [--height 900]
 """
 
@@ -37,6 +38,7 @@ def main() -> int:
     parser.add_argument("--expect-absent-entity-id", action="append", default=[])
     parser.add_argument("--expect-undo-depth", type=int, default=None)
     parser.add_argument("--expect-redo-depth", type=int, default=None)
+    parser.add_argument("--expect-layout-warning-count", type=int, default=None)
     parser.add_argument("--saved-scene", type=str, default=None)
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
@@ -103,6 +105,10 @@ def main() -> int:
         if args.expect_redo_depth is not None:
             check(int(state.get("redo_depth", -1)) == args.expect_redo_depth,
                   f"scene redo_depth == {args.expect_redo_depth}")
+        if args.expect_layout_warning_count is not None:
+            check(int(state.get("layout_warning_count", -1)) ==
+                  args.expect_layout_warning_count,
+                  f"scene layout_warning_count == {args.expect_layout_warning_count}")
         if args.expect_saved:
             check(state.get("saved") is True, "scene saved=true")
             check(not (state.get("save_error") or ""), "scene save_error is empty")

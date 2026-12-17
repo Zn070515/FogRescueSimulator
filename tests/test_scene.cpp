@@ -101,6 +101,7 @@ int main()
         FOGRE_CHECK(barrel->observation_visible);
         FOGRE_CHECK(barrel->sensor_visible);
         FOGRE_CHECK(barrel->distance_sensor_visible());
+        FOGRE_CHECK_NEAR(barrel->range_reflectivity, 1.0, 1e-12);
         FOGRE_CHECK(barrel->label == "real_barrel");
     }
 
@@ -122,6 +123,41 @@ int main()
         FOGRE_CHECK(!pedestrian->distance_sensor_visible());
         FOGRE_CHECK(pedestrian->label.empty());
     }
+
+    // Optional experimental range reflectivity in [0, 1]; omitted defaults to 1.
+    {
+        const SceneDefinition reflected = load_scene_from_json(R"json({
+          "schema_version": 1, "id": "reflect", "status": "experimental",
+          "arena": {"width_m": 2.0, "height_m": 2.0},
+          "entities": [
+            {"id": "matte", "layer": "physical", "kind": "real_obstacle",
+             "shape": "cylinder", "position_m": [1.0, 1.0, 0.0],
+             "extent_m": [0.4, 0.4, 0.5], "range_reflectivity": 0.25},
+            {"id": "default", "layer": "physical", "kind": "real_obstacle",
+             "shape": "box", "position_m": [0.5, 0.5, 0.0], "extent_m": [0.2, 0.2, 0.3]}
+          ]
+        })json");
+        const auto* matte = reflected.find_entity("matte");
+        FOGRE_CHECK(matte != nullptr);
+        if (matte != nullptr) {
+            FOGRE_CHECK_NEAR(matte->range_reflectivity, 0.25, 1e-12);
+        }
+        const auto* default_entity = reflected.find_entity("default");
+        FOGRE_CHECK(default_entity != nullptr);
+        if (default_entity != nullptr) {
+            FOGRE_CHECK_NEAR(default_entity->range_reflectivity, 1.0, 1e-12);
+        }
+    }
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1},
+        "entities": [{"id": "a", "layer": "physical", "kind": "real_obstacle",
+          "shape": "cylinder", "position_m": [0.5,0.5,0], "extent_m": [0.2,0.2,0.2],
+          "range_reflectivity": 1.5}]})"));
+    FOGRE_CHECK(throws_scene_error(R"({"schema_version": 1, "id": "x", "status": "s",
+        "arena": {"width_m": 1, "height_m": 1},
+        "entities": [{"id": "a", "layer": "physical", "kind": "real_obstacle",
+          "shape": "cylinder", "position_m": [0.5,0.5,0], "extent_m": [0.2,0.2,0.2],
+          "range_reflectivity": -0.1}]})"));
 
     // Dual-world separation.
     const auto physical = scene.entities_in_layer(WorldLayer::kPhysical);

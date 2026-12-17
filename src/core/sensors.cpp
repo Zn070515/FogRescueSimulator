@@ -163,6 +163,12 @@ SensorSuite::SensorSuite(SensorSuiteConfig config, SceneDefinition const& scene,
     : config_(std::move(config)), scene_(&scene), rng_(&rng)
 {
     validate_config(config_);
+    for (const auto& entity : scene.entities) {
+        if (!finite(entity.range_reflectivity) || entity.range_reflectivity < 0.0 ||
+            entity.range_reflectivity > 1.0) {
+            throw std::invalid_argument("scene entity range_reflectivity must be in [0, 1]");
+        }
+    }
     imu_accel_stream_ = &rng_->random_stream("sensor_imu_accel");
     imu_gyro_stream_ = &rng_->random_stream("sensor_imu_gyro");
     encoder_stream_ = &rng_->random_stream("sensor_encoder");
@@ -414,6 +420,7 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
             const double dir_x = std::cos(angle);
             const double dir_y = std::sin(angle);
             double best_range = std::numeric_limits<double>::infinity();
+            double best_reflectivity = 0.0;
             for (auto const& entity : scene_->entities) {
                 if (!entity.distance_sensor_visible()) {
                     continue;
@@ -427,20 +434,22 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
                     origin_z, dir_x, dir_y, state.config.max_range_m);
                 if (hit.has_value() && *hit < best_range) {
                     best_range = *hit;
+                    best_reflectivity = entity.range_reflectivity;
                 }
             }
             if (!std::isfinite(best_range)) {
                 continue;
             }
+            double return_probability = best_reflectivity;
             if (config_.atmospheric_fog.enabled && config_.atmospheric_fog.extinction_per_m > 0.0) {
-                const double transmittance =
+                return_probability *=
                     std::exp(-config_.atmospheric_fog.extinction_per_m * best_range);
-                if (transmittance <= 0.0) {
-                    continue;
-                }
-                if (transmittance < 1.0 && state.stream->next_uniform01() >= transmittance) {
-                    continue;
-                }
+            }
+            if (return_probability <= 0.0) {
+                continue;
+            }
+            if (return_probability < 1.0 && state.stream->next_uniform01() >= return_probability) {
+                continue;
             }
             if (state.config.dropout_probability > 0.0 &&
                 state.stream->next_uniform01() < state.config.dropout_probability) {

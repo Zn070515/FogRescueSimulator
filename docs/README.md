@@ -74,6 +74,7 @@
 - [`adr/053-scene-entity-editing-and-map.md`](adr/053-scene-entity-editing-and-map.md) — 场景实体增删复制与俯视地图（Scene Workspace 二期：`SceneEditor` 生命周期 API、工作区实体操作、GUI 地图预览/点选与按钮、`--scene-auto-ops=entities`）
 - [`adr/054-feature-sprint-review-fixes.md`](adr/054-feature-sprint-review-fixes.md) — 近期功能冲刺审核修复（R-01–R-09：代际起始 manifest epoch、回放帧时间排序、固定 tape 零 sample_id 与距离传感器顺序、便利重载身份保留、rerender 代际起点对齐/ONNX 检测、状态导出完整性同步、LocalizationFusion enabled 语义）
 - [`adr/055-scene-workspace-undo-and-map-interaction.md`](adr/055-scene-workspace-undo-and-map-interaction.md) — Scene Workspace 三期（`SceneEditor` 有界撤销/重做、`SceneWorkspace` undo/redo/绝对坐标移动、纯逻辑 `scene_map` 缩放/平移/足迹命中、GUI 地图缩放/平移/实体拖拽与 Undo/Redo）
+- [`adr/056-scene-reflectivity-and-layout-diagnostics.md`](adr/056-scene-reflectivity-and-layout-diagnostics.md) — 场景实体距离反射率（`range_reflectivity` 返回概率）与 Scene Workspace 非阻塞布局诊断（越界/物理障碍重叠）
 
 ## 验证报告
 
@@ -144,6 +145,7 @@
 - [`reports/2026-12-17-scene-entity-edit-sprint.md`](reports/2026-12-17-scene-entity-edit-sprint.md) — Scene Workspace 二期（实体增删复制与俯视地图）验证报告
 - [`reports/2026-12-17-review-fixes-sprint.md`](reports/2026-12-17-review-fixes-sprint.md) — 近期功能冲刺代码审核修复验证报告
 - [`reports/2026-12-17-scene-workspace-undo-map-sprint.md`](reports/2026-12-17-scene-workspace-undo-map-sprint.md) — Scene Workspace 三期（撤销/重做与地图交互）验证报告
+- [`reports/2026-12-17-scene-reflectivity-layout-sprint.md`](reports/2026-12-17-scene-reflectivity-layout-sprint.md) — 场景反射率与布局诊断验证报告
 
 ## 其他文档
 

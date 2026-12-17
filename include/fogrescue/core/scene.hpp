@@ -70,6 +70,10 @@ struct EntityDefinition
     /// Distance-sensor (radar/ToF) detection eligibility. Virtual road/signs/
     /// pedestrians are false by default; real obstacles are true by default.
     bool sensor_visible = true;
+    /// Experimental distance-sensor return reflectivity coefficient in [0, 1]
+    /// (docs/04: reflection): per-entity detection return probability. 1.0
+    /// (default) preserves legacy behaviour; 0.0 is never returned. Uncalibrated.
+    double range_reflectivity = 1.0;
     std::string label;  // QR payload, sign type, task tag, etc.
 
     auto physical_collision() const noexcept -> bool

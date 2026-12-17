@@ -176,11 +176,11 @@ auto parse_shape(std::string const& text, std::string const& path) -> EntityShap
 
 auto parse_entity(Json const& value, std::string const& path) -> EntityDefinition
 {
-    require_allowed_keys(
-        value,
-        {"id", "layer", "kind", "shape", "position_m", "yaw_rad", "extent_m", "collidable",
-         "virtual_collidable", "visible", "observation_visible", "sensor_visible", "label"},
-        path);
+    require_allowed_keys(value,
+                         {"id", "layer", "kind", "shape", "position_m", "yaw_rad", "extent_m",
+                          "collidable", "virtual_collidable", "visible", "observation_visible",
+                          "sensor_visible", "range_reflectivity", "label"},
+                         path);
 
     EntityDefinition entity;
     entity.id = require_string(value, "id", path, true);
@@ -211,6 +211,14 @@ auto parse_entity(Json const& value, std::string const& path) -> EntityDefinitio
     entity.observation_visible = parse_optional_bool(value, "observation_visible", path, true);
     entity.sensor_visible =
         parse_optional_bool(value, "sensor_visible", path, entity.layer == WorldLayer::kPhysical);
+
+    if (value.contains("range_reflectivity")) {
+        entity.range_reflectivity =
+            require_number(value.at("range_reflectivity"), path + ".range_reflectivity");
+        if (entity.range_reflectivity < 0.0 || entity.range_reflectivity > 1.0) {
+            throw error_at(path + ".range_reflectivity", "must be in [0, 1]");
+        }
+    }
 
     if (value.contains("label")) {
         auto const& label = value.at("label");

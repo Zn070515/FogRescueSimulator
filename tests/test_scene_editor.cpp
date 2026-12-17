@@ -72,6 +72,8 @@ int main()
             FOGRE_CHECK(reloaded.entities[i].observation_visible ==
                         scene.entities[i].observation_visible);
             FOGRE_CHECK(reloaded.entities[i].sensor_visible == scene.entities[i].sensor_visible);
+            FOGRE_CHECK_NEAR(reloaded.entities[i].range_reflectivity,
+                             scene.entities[i].range_reflectivity, 1e-12);
             FOGRE_CHECK(reloaded.entities[i].label == scene.entities[i].label);
         }
     }
@@ -409,6 +411,64 @@ int main()
         FOGRE_CHECK(!history.can_redo());
         FOGRE_CHECK(history.scene().entities.size() == original_count);
         FOGRE_CHECK(history.validate());
+    }
+
+    // Range reflectivity editing and non-blocking layout diagnostics.
+    {
+        SceneEditor layout = SceneEditor::from_file(demo);
+        FOGRE_CHECK(layout.layout_warnings().empty());
+        FOGRE_CHECK(layout.set_entity_range_reflectivity("obstacle_barrel_1", 0.35, error));
+        const auto* barrel = layout.scene().find_entity("obstacle_barrel_1");
+        FOGRE_CHECK(barrel != nullptr);
+        if (barrel != nullptr) {
+            FOGRE_CHECK_NEAR(barrel->range_reflectivity, 0.35, 1e-12);
+        }
+        FOGRE_CHECK(layout.validate());
+        FOGRE_CHECK(layout.to_json().find("\"range_reflectivity\": 0.35") != std::string::npos);
+        const std::size_t before = layout.edit_count();
+        FOGRE_CHECK(!layout.set_entity_range_reflectivity("obstacle_barrel_1", -0.1, error));
+        FOGRE_CHECK(!error.empty());
+        FOGRE_CHECK(!layout.set_entity_range_reflectivity("obstacle_barrel_1", 1.1, error));
+        FOGRE_CHECK(!layout.set_entity_range_reflectivity(
+            "obstacle_barrel_1", std::numeric_limits<double>::quiet_NaN(), error));
+        FOGRE_CHECK(!layout.set_entity_range_reflectivity("missing_entity", 0.5, error));
+        FOGRE_CHECK(error.find("unknown entity") != std::string::npos);
+        FOGRE_CHECK(layout.edit_count() == before);
+
+        // Out-of-arena footprint warning (barrel radius 0.2 at x=3.1 > arena 3.2).
+        FOGRE_CHECK(layout.set_entity_position("obstacle_barrel_1", Vec3{3.1, 1.5, 0.0}, error));
+        auto warnings = layout.layout_warnings();
+        FOGRE_CHECK(warnings.size() == 1U);
+        if (warnings.size() == 1U) {
+            FOGRE_CHECK(warnings[0].code == "out_of_arena");
+            FOGRE_CHECK(warnings[0].entity_id == "obstacle_barrel_1");
+            FOGRE_CHECK(warnings[0].message.find("obstacle_barrel_1") != std::string::npos);
+        }
+        FOGRE_CHECK(layout.undo());
+        FOGRE_CHECK(layout.layout_warnings().empty());
+
+        // Overlapping physical collidable obstacles warn without blocking edits.
+        fogrescue::core::EntityDefinition extra;
+        extra.id = "overlap_barrel";
+        extra.layer = WorldLayer::kPhysical;
+        extra.kind = EntityKind::kRealObstacle;
+        extra.shape = fogrescue::core::EntityShape::kBox;
+        extra.placement.position_m = Vec3{2.35, 1.55, 0.0};
+        extra.extent_x_m = 0.4;
+        extra.extent_y_m = 0.4;
+        extra.extent_z_m = 0.5;
+        extra.collidable = true;
+        FOGRE_CHECK(layout.add_entity(extra, error));
+        warnings = layout.layout_warnings();
+        FOGRE_CHECK(warnings.size() == 1U);
+        if (warnings.size() == 1U) {
+            FOGRE_CHECK(warnings[0].code == "physical_overlap");
+            FOGRE_CHECK(warnings[0].entity_id == "obstacle_barrel_1");
+            FOGRE_CHECK(warnings[0].other_entity_id == "overlap_barrel");
+        }
+        FOGRE_CHECK(layout.validate());
+        layout.reset();
+        FOGRE_CHECK(layout.layout_warnings().empty());
     }
 
     return fogrescue::test::summary("test_scene_editor");

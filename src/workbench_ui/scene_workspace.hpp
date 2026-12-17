@@ -35,6 +35,7 @@ struct SceneEntityInfo
     double extent_x_m = 0.0;
     double extent_y_m = 0.0;
     double extent_z_m = 0.0;
+    double range_reflectivity = 1.0;
     bool collidable = false;
     bool virtual_collidable = false;
     bool visible = true;
@@ -62,6 +63,7 @@ struct SceneWorkspaceState
     std::size_t edit_count = 0;
     bool validation_ok = true;
     std::string validation_error;
+    std::vector<fogrescue::core::SceneLayoutWarning> layout_warnings;
     std::string last_edit;
     bool saved = false;
     std::uint64_t save_count = 0;
@@ -92,6 +94,7 @@ class SceneWorkspace
     auto adjust_position(int axis, double delta) -> bool;
     auto adjust_yaw(double delta) -> bool;
     auto adjust_extent(int axis, double delta) -> bool;
+    auto adjust_reflectivity(double delta) -> bool;
     auto adjust_arena(int axis, double delta) -> bool;
     auto toggle_visible() -> bool;
     auto toggle_observation_visible() -> bool;

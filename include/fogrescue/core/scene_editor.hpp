@@ -11,6 +11,16 @@
 
 namespace fogrescue::core {
 
+/// Non-blocking spatial/layout diagnostic for Scene Workspace validation.
+struct SceneLayoutWarning
+{
+    /// "out_of_arena" | "physical_overlap"
+    std::string code;
+    std::string entity_id;
+    std::string other_entity_id;
+    std::string message;
+};
+
 /// Phase-1 scene parameter editing (docs/06_WORKBENCH.md): the data file stays
 /// authoritative. Edits are applied to an in-memory SceneDefinition, validated
 /// by a strict JSON round-trip through load_scene_from_json (same layer/kind/
@@ -46,6 +56,9 @@ class SceneEditor
         -> bool;
     auto set_entity_virtual_collidable(std::string_view entity_id, bool virtual_collidable,
                                        std::string& error) -> bool;
+    /// Experimental distance-sensor return reflectivity in [0, 1].
+    auto set_entity_range_reflectivity(std::string_view entity_id, double reflectivity,
+                                       std::string& error) -> bool;
     auto set_arena(double width_m, double height_m, std::string& error) -> bool;
 
     /// Entity lifecycle edits (Scene Workspace phase 2). All operations are
@@ -67,6 +80,10 @@ class SceneEditor
     auto can_redo() const noexcept -> bool;
     auto undo_depth() const noexcept -> std::size_t;
     auto redo_depth() const noexcept -> std::size_t;
+
+    /// Non-blocking layout diagnostics for the current document (warnings, not
+    /// load errors): out-of-arena footprints and overlapping physical obstacles.
+    auto layout_warnings() const -> std::vector<SceneLayoutWarning>;
 
     /// Re-validates the current document by strict round-trip loading.
     auto validate(std::string* error = nullptr) const -> bool;

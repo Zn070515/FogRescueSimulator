@@ -99,6 +99,7 @@ auto entity_to_json(SceneEntityInfo const& entity) -> Json
                 {"extent_x_m", entity.extent_x_m},
                 {"extent_y_m", entity.extent_y_m},
                 {"extent_z_m", entity.extent_z_m},
+                {"range_reflectivity", entity.range_reflectivity},
                 {"collidable", entity.collidable},
                 {"virtual_collidable", entity.virtual_collidable},
                 {"visible", entity.visible},
@@ -159,6 +160,7 @@ void SceneWorkspace::refresh()
         state_.edit_count = 0;
         state_.validation_ok = true;
         state_.validation_error.clear();
+        state_.layout_warnings.clear();
         state_.undo_depth = 0;
         state_.redo_depth = 0;
         return;
@@ -184,6 +186,7 @@ void SceneWorkspace::refresh()
         info.extent_x_m = source.extent_x_m;
         info.extent_y_m = source.extent_y_m;
         info.extent_z_m = source.extent_z_m;
+        info.range_reflectivity = source.range_reflectivity;
         info.collidable = source.collidable;
         info.virtual_collidable = source.virtual_collidable;
         info.visible = source.visible;
@@ -203,6 +206,7 @@ void SceneWorkspace::refresh()
     std::string validation_error;
     state_.validation_ok = editor_->validate(&validation_error);
     state_.validation_error = std::move(validation_error);
+    state_.layout_warnings = editor_->layout_warnings();
     if (state_.edit_count == 0) {
         saved_once_ = false;
     }
@@ -332,6 +336,20 @@ auto SceneWorkspace::adjust_extent(int axis, double delta) -> bool
     const char* axis_name = axis == 0 ? "x" : (axis == 1 ? "y" : "z");
     apply_outcome(std::string("extent.") + axis_name + (delta >= 0.0 ? "+=" : "-="), ok,
                   std::move(error));
+    return ok;
+}
+
+auto SceneWorkspace::adjust_reflectivity(double delta) -> bool
+{
+    const SceneEntityInfo* entity = selected_entity();
+    if (!editor_.has_value() || entity == nullptr) {
+        apply_outcome("reflectivity", false, "no scene/entity selected");
+        return false;
+    }
+    const double value = std::clamp(entity->range_reflectivity + delta, 0.0, 1.0);
+    std::string error;
+    const bool ok = editor_->set_entity_range_reflectivity(entity->id, value, error);
+    apply_outcome(std::string("reflectivity") + (delta >= 0.0 ? "+=" : "-="), ok, std::move(error));
     return ok;
 }
 
@@ -631,6 +649,15 @@ auto SceneWorkspace::state_json() const -> std::string
     root["validation_ok"] = state_.validation_ok;
     root["validation_error"] = state_.validation_error;
     root["validation_state"] = state_.validation_ok ? "valid" : "invalid";
+    Json layout_warnings = Json::array();
+    for (const auto& warning : state_.layout_warnings) {
+        layout_warnings.push_back(Json{{"code", warning.code},
+                                       {"entity_id", warning.entity_id},
+                                       {"other_entity_id", warning.other_entity_id},
+                                       {"message", warning.message}});
+    }
+    root["layout_warning_count"] = state_.layout_warnings.size();
+    root["layout_warnings"] = std::move(layout_warnings);
     root["last_edit"] = state_.last_edit;
     root["saved"] = state_.saved;
     root["save_count"] = state_.save_count;

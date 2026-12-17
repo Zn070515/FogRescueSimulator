@@ -265,6 +265,49 @@ int main()
         FOGRE_CHECK(threw);
     }
 
+    // Distance sensor reflectivity: per-entity return probability multiplies
+    // atmospheric transmittance; 1.0 keeps legacy behaviour, 0.0 never returns.
+    {
+        auto reflect_scene = make_scene();
+        reflect_scene->entities[1].range_reflectivity = 0.25;
+        SensorSuiteConfig clear_config = make_sensor_config();
+        clear_config.atmospheric_fog = AtmosphericFogConfig{false, 0.0};
+        int detected = 0;
+        constexpr int kTrials = 400;
+        for (int i = 0; i < kTrials; ++i) {
+            RngRegistry rng(static_cast<std::uint64_t>(2000 + i));
+            SensorSuite suite(clear_config, *reflect_scene, rng);
+            const SensorSuiteOutput out = suite.update(snap0);
+            if (out.range_sensors.size() == 1 && !out.range_sensors[0].detections.empty()) {
+                ++detected;
+            }
+        }
+        const double ratio = static_cast<double>(detected) / static_cast<double>(kTrials);
+        FOGRE_CHECK(ratio > 0.17 && ratio < 0.33);
+
+        auto black_scene = make_scene();
+        black_scene->entities[1].range_reflectivity = 0.0;
+        RngRegistry black_rng(21);
+        SensorSuite black_suite(clear_config, *black_scene, black_rng);
+        const SensorSuiteOutput black_out = black_suite.update(snap0);
+        FOGRE_CHECK(black_out.range_sensors.size() == 1);
+        if (black_out.range_sensors.size() == 1) {
+            FOGRE_CHECK(black_out.range_sensors[0].detections.empty());
+        }
+
+        auto invalid_scene = make_scene();
+        invalid_scene->entities[1].range_reflectivity = 1.5;
+        bool threw = false;
+        try {
+            RngRegistry invalid_rng(22);
+            SensorSuite rejected(clear_config, *invalid_scene, invalid_rng);
+            (void)rejected;
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
+    }
+
     // Deterministic noise + OU gyro bias: same seed produces identical sequences.
     {
         SensorSuiteConfig noisy = make_sensor_config();
