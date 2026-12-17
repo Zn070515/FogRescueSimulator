@@ -76,6 +76,15 @@ struct ImuSensorConfig
     double gyro_bias_radps = 0.0;
     double gyro_bias_ou_sigma_radps = 0.0;
     double gyro_bias_ou_tau_s = 5.0;
+    /// Dimensionless multiplicative scale error (docs/04: 比例误差):
+    /// measured = ideal * (1 + scale_error) + bias + disturbance + noise.
+    /// Must be finite and > -1 (preserves measurement sign); 0 disables.
+    double accel_scale_error = 0.0;
+    double gyro_scale_error = 0.0;
+    /// Fixed accelerometer bias in body axes (m/s^2), added after scaling.
+    double accel_bias_forward_mps2 = 0.0;
+    double accel_bias_left_mps2 = 0.0;
+    double accel_bias_up_mps2 = 0.0;
     double gravity_mps2 = 9.80665;
     /// Experimental anomaly/burst/loss state machine (default disabled).
     BurstFaultConfig burst_fault{};

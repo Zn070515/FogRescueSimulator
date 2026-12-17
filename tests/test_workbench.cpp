@@ -841,6 +841,52 @@ void test_atomic_log_save()
     std::filesystem::remove_all(dir, ignored);
 }
 
+void test_cross_line_workbench_integration(SceneDefinition const& scene)
+{
+    fogrescue::core::MissionDefinition mission;
+    mission.schema_version = 1;
+    mission.id = "cross_line_wb";
+    mission.status = "experimental_not_official";
+    fogrescue::core::MissionRule rule;
+    rule.id = "cross_line_rule";
+    rule.type = fogrescue::core::MissionRuleType::kCrossLine;
+    rule.line_start_x_m = 0.0;
+    rule.line_start_y_m = 1.0;
+    rule.line_end_x_m = 2.0;
+    rule.line_end_y_m = 1.0;
+    rule.event_label = "crossed_line";
+    mission.rules.push_back(rule);
+
+    WorkbenchConfig config = base_config(scene);
+    config.runtime.session.physics_step_ns = 100'000'000;
+    config.runtime.mission = mission;
+    TestPoseProvider provider(Pose2D{1.0, 0.0, 0.0});
+    // The first step anchors the side below the line; the second crosses it.
+    provider.add_waypoint(100'000'000, Pose2D{1.0, 0.0, 0.0});
+    provider.add_waypoint(200'000'000, Pose2D{1.0, 2.0, 0.0});
+    config.runtime.vehicle = &provider;
+    ScriptedAlgorithm algorithm;
+    WorkbenchController controller(std::move(config), algorithm);
+
+    FOGRE_CHECK(controller.advance_to(200'000'000) == 2);
+    FOGRE_CHECK(controller.runtime().mission_events_recorded() == 1);
+    FOGRE_CHECK(count_events(controller, "mission_event") == 1);
+    const auto* event = find_first_event(controller, "mission_event");
+    FOGRE_CHECK(event != nullptr);
+    if (event != nullptr) {
+        const Json payload = Json::parse(event->payload_json);
+        FOGRE_CHECK(payload.at("type") == "cross_line");
+        FOGRE_CHECK(payload.at("rule_id") == "cross_line_rule");
+        FOGRE_CHECK(payload.at("event_label") == "crossed_line");
+    }
+    const Json root = Json::parse(controller.export_json());
+    const Json& rules = root.at("metadata").at("mission").at("rules");
+    FOGRE_CHECK(rules.size() == 1U);
+    FOGRE_CHECK(rules.at(0).at("type") == "cross_line");
+    FOGRE_CHECK(rules.at(0).at("line_start_m") == Json::array({0.0, 1.0}));
+    FOGRE_CHECK(rules.at(0).at("line_end_m") == Json::array({2.0, 1.0}));
+}
+
 }  // namespace
 
 int main()
@@ -852,6 +898,7 @@ int main()
     test_bounded_runtime_history(scene);
     test_observation_byte_budget(scene);
     test_world_mission_integration(scene);
+    test_cross_line_workbench_integration(scene);
     test_generation_manifests(scene);
     test_atomic_log_save();
     return fogrescue::test::summary("test_workbench");

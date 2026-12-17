@@ -87,7 +87,11 @@ void validate_config(SensorSuiteConfig const& config)
         !finite(config.imu.gyro_noise_sigma_radps) || config.imu.gyro_noise_sigma_radps < 0.0 ||
         !finite(config.imu.gyro_bias_radps) || !finite(config.imu.gyro_bias_ou_sigma_radps) ||
         config.imu.gyro_bias_ou_sigma_radps < 0.0 || !finite(config.imu.gyro_bias_ou_tau_s) ||
-        config.imu.gyro_bias_ou_tau_s <= 0.0 || !finite(config.imu.gravity_mps2)) {
+        config.imu.gyro_bias_ou_tau_s <= 0.0 || !finite(config.imu.gravity_mps2) ||
+        !finite(config.imu.accel_scale_error) || config.imu.accel_scale_error <= -1.0 ||
+        !finite(config.imu.gyro_scale_error) || config.imu.gyro_scale_error <= -1.0 ||
+        !finite(config.imu.accel_bias_forward_mps2) || !finite(config.imu.accel_bias_left_mps2) ||
+        !finite(config.imu.accel_bias_up_mps2)) {
         throw std::invalid_argument("invalid IMU sensor configuration");
     }
     if (config.imu.period_ns <= 0 || config.encoder.period_ns <= 0) {
@@ -312,17 +316,22 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         sample.sample_time_ns = now;
         sample.delivery_time_ns = now;
         sample.valid = !lost;
+        const double accel_gain = 1.0 + config_.imu.accel_scale_error;
+        const double gyro_gain = 1.0 + config_.imu.gyro_scale_error;
         sample.accel_forward_mps2 =
-            accel_forward_mps2 + disturbance(SensorDisturbanceChannel::kImuAccelForward) +
+            accel_forward_mps2 * accel_gain + config_.imu.accel_bias_forward_mps2 +
+            disturbance(SensorDisturbanceChannel::kImuAccelForward) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.accel_left_mps2 =
-            speed_mps * yaw_rate_radps + disturbance(SensorDisturbanceChannel::kImuAccelLeft) +
+            speed_mps * yaw_rate_radps * accel_gain + config_.imu.accel_bias_left_mps2 +
+            disturbance(SensorDisturbanceChannel::kImuAccelLeft) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.accel_up_mps2 =
-            config_.imu.gravity_mps2 + disturbance(SensorDisturbanceChannel::kImuAccelUp) +
+            config_.imu.gravity_mps2 * accel_gain + config_.imu.accel_bias_up_mps2 +
+            disturbance(SensorDisturbanceChannel::kImuAccelUp) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.gyro_yaw_radps =
-            yaw_rate_radps + config_.imu.gyro_bias_radps + ou_bias +
+            yaw_rate_radps * gyro_gain + config_.imu.gyro_bias_radps + ou_bias +
             disturbance(SensorDisturbanceChannel::kImuGyroYaw) +
             sample_gaussian(imu_gyro_stream_, config_.imu.gyro_noise_sigma_radps);
         cached_imu_ = sample;

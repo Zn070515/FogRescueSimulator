@@ -59,6 +59,8 @@ auto mission_rule_type_name(MissionRuleType type) -> char const*
             return "timeout";
         case MissionRuleType::kCollision:
             return "collision";
+        case MissionRuleType::kCrossLine:
+            return "cross_line";
     }
     return "unknown";
 }
@@ -316,6 +318,11 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         imu["gyro_bias_radps"] = suite.imu.gyro_bias_radps;
         imu["gyro_bias_ou_sigma_radps"] = suite.imu.gyro_bias_ou_sigma_radps;
         imu["gyro_bias_ou_tau_s"] = suite.imu.gyro_bias_ou_tau_s;
+        imu["accel_scale_error"] = suite.imu.accel_scale_error;
+        imu["gyro_scale_error"] = suite.imu.gyro_scale_error;
+        imu["accel_bias_forward_mps2"] = suite.imu.accel_bias_forward_mps2;
+        imu["accel_bias_left_mps2"] = suite.imu.accel_bias_left_mps2;
+        imu["accel_bias_up_mps2"] = suite.imu.accel_bias_up_mps2;
         imu["gravity_mps2"] = suite.imu.gravity_mps2;
         auto burst_fault_json = [](BurstFaultConfig const& fault) {
             return Json{{"enter_probability", fault.enter_probability},
@@ -622,6 +629,10 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
             item["type"] = mission_rule_type_name(rule.type);
             item["zone_entity_id"] = rule.zone_entity_id;
             item["target_entity_id"] = rule.target_entity_id;
+            if (rule.type == MissionRuleType::kCrossLine) {
+                item["line_start_m"] = Json::array({rule.line_start_x_m, rule.line_start_y_m});
+                item["line_end_m"] = Json::array({rule.line_end_x_m, rule.line_end_y_m});
+            }
             item["duration_ns"] = rule.duration_ns;
             item["event_label"] = rule.event_label;
             item["repeat"] = rule.repeat;
@@ -1177,6 +1188,8 @@ void WorkbenchController::record_mission_event(TimeNs event_time_ns, MissionEven
                 return "timeout";
             case MissionRuleType::kCollision:
                 return "collision";
+            case MissionRuleType::kCrossLine:
+                return "cross_line";
         }
         return "unknown";
     }();

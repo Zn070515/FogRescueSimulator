@@ -221,6 +221,9 @@ auto parse_rule_type(std::string const& name) -> MissionRuleType
     if (name == "collision") {
         return MissionRuleType::kCollision;
     }
+    if (name == "cross_line") {
+        return MissionRuleType::kCrossLine;
+    }
     fail("unsupported mission rule type '" + name + "'");
 }
 
@@ -261,6 +264,25 @@ auto parse_mission(Json const& metadata, std::string const& context)
         rule.type = parse_rule_type(string_or(item, "type", ""));
         rule.zone_entity_id = string_or(item, "zone_entity_id", "");
         rule.target_entity_id = string_or(item, "target_entity_id", "");
+        if (item.contains("line_start_m") || item.contains("line_end_m")) {
+            if (!item.contains("line_start_m") || !item.contains("line_end_m") ||
+                !item.at("line_start_m").is_array() || item.at("line_start_m").size() != 2U ||
+                !item.at("line_end_m").is_array() || item.at("line_end_m").size() != 2U) {
+                fail(context + ": mission.rules[" + std::to_string(i) +
+                     "].line_start_m/line_end_m must be 2-element arrays");
+            }
+            auto parse_axis = [&](Json const& point, std::size_t axis) -> double {
+                if (!point[axis].is_number() || !finite(point[axis].get<double>())) {
+                    fail(context + ": mission.rules[" + std::to_string(i) +
+                         "] line endpoints must be finite numbers");
+                }
+                return point[axis].get<double>();
+            };
+            rule.line_start_x_m = parse_axis(item.at("line_start_m"), 0U);
+            rule.line_start_y_m = parse_axis(item.at("line_start_m"), 1U);
+            rule.line_end_x_m = parse_axis(item.at("line_end_m"), 0U);
+            rule.line_end_y_m = parse_axis(item.at("line_end_m"), 1U);
+        }
         rule.duration_ns = static_cast<DurationNs>(i64_or(item, "duration_ns", 0));
         rule.event_label = string_or(item, "event_label", "");
         rule.repeat = bool_or(item, "repeat", false);
@@ -298,6 +320,11 @@ auto parse_sensors(Json const& run, std::string const& context) -> std::optional
     suite.imu.gyro_bias_radps = number_or(imu, "gyro_bias_radps", 0.0);
     suite.imu.gyro_bias_ou_sigma_radps = number_or(imu, "gyro_bias_ou_sigma_radps", 0.0);
     suite.imu.gyro_bias_ou_tau_s = number_or(imu, "gyro_bias_ou_tau_s", 5.0);
+    suite.imu.accel_scale_error = number_or(imu, "accel_scale_error", 0.0);
+    suite.imu.gyro_scale_error = number_or(imu, "gyro_scale_error", 0.0);
+    suite.imu.accel_bias_forward_mps2 = number_or(imu, "accel_bias_forward_mps2", 0.0);
+    suite.imu.accel_bias_left_mps2 = number_or(imu, "accel_bias_left_mps2", 0.0);
+    suite.imu.accel_bias_up_mps2 = number_or(imu, "accel_bias_up_mps2", 0.0);
     suite.imu.gravity_mps2 = number_or(imu, "gravity_mps2", 9.80665);
     suite.imu.burst_fault = parse_burst_fault(object_or(imu, "burst_fault"));
 

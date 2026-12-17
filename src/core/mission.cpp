@@ -90,6 +90,26 @@ auto require_uint64(Json const& value, std::string const& path) -> std::uint64_t
     return static_cast<std::uint64_t>(signed_value);
 }
 
+auto require_number(Json const& value, std::string const& path) -> double
+{
+    if (!value.is_number()) {
+        throw error_at(path, "expected number");
+    }
+    const double number = value.get<double>();
+    if (!std::isfinite(number)) {
+        throw error_at(path, "expected finite number");
+    }
+    return number;
+}
+
+auto parse_point2(Json const& value, std::string const& path) -> std::pair<double, double>
+{
+    if (!value.is_array() || value.size() != 2U) {
+        throw error_at(path, "expected array of 2 finite numbers");
+    }
+    return {require_number(value[0], path + "[0]"), require_number(value[1], path + "[1]")};
+}
+
 auto parse_rule_type(std::string const& text, std::string const& path) -> MissionRuleType
 {
     if (text == "enter_zone") {
@@ -107,6 +127,9 @@ auto parse_rule_type(std::string const& text, std::string const& path) -> Missio
     if (text == "collision") {
         return MissionRuleType::kCollision;
     }
+    if (text == "cross_line") {
+        return MissionRuleType::kCrossLine;
+    }
     throw error_at(path, "unsupported mission rule type '" + text + "'");
 }
 
@@ -123,6 +146,8 @@ auto type_name(MissionRuleType type) -> char const*
             return "timeout";
         case MissionRuleType::kCollision:
             return "collision";
+        case MissionRuleType::kCrossLine:
+            return "cross_line";
     }
     return "unknown";
 }
@@ -136,6 +161,55 @@ auto requires_zone(MissionRuleType type) noexcept -> bool
 auto requires_duration(MissionRuleType type) noexcept -> bool
 {
     return type == MissionRuleType::kStayInZone || type == MissionRuleType::kTimeout;
+}
+
+auto requires_line(MissionRuleType type) noexcept -> bool
+{
+    return type == MissionRuleType::kCrossLine;
+}
+
+auto validate_cross_line_segment(MissionRule const& rule, std::string const& path) -> void
+{
+    if (!std::isfinite(rule.line_start_x_m) || !std::isfinite(rule.line_start_y_m) ||
+        !std::isfinite(rule.line_end_x_m) || !std::isfinite(rule.line_end_y_m)) {
+        throw error_at(path, "cross_line endpoints must be finite numbers");
+    }
+    const double length = std::hypot(rule.line_end_x_m - rule.line_start_x_m,
+                                     rule.line_end_y_m - rule.line_start_y_m);
+    if (!(length > 0.0) || !std::isfinite(length)) {
+        throw error_at(path, "cross_line endpoints must define a non-degenerate segment");
+    }
+}
+
+auto rule_line_side(MissionRule const& rule, Pose2D const& pose) noexcept -> double
+{
+    const double sx = rule.line_end_x_m - rule.line_start_x_m;
+    const double sy = rule.line_end_y_m - rule.line_start_y_m;
+    const double px = pose.x_m - rule.line_start_x_m;
+    const double py = pose.y_m - rule.line_start_y_m;
+    return sx * py - sy * px;
+}
+
+/// True when the pose movement segment P->Q intersects the rule segment A->B
+/// (inclusive endpoints; finite arithmetic only).
+auto segment_crosses_rule_line(MissionRule const& rule, double prev_x_m, double prev_y_m,
+                               Pose2D const& pose) noexcept -> bool
+{
+    const double rx = pose.x_m - prev_x_m;
+    const double ry = pose.y_m - prev_y_m;
+    const double sx = rule.line_end_x_m - rule.line_start_x_m;
+    const double sy = rule.line_end_y_m - rule.line_start_y_m;
+    const double denom = rx * sy - ry * sx;
+    if (!std::isfinite(denom) || denom == 0.0) {
+        return false;
+    }
+    const double qpx = rule.line_start_x_m - prev_x_m;
+    const double qpy = rule.line_start_y_m - prev_y_m;
+    const double t = (qpx * sy - qpy * sx) / denom;  // parameter along P->Q
+    const double u = (qpx * ry - qpy * rx) / denom;  // parameter along A->B
+    constexpr double kTolerance = 1e-12;
+    return std::isfinite(t) && std::isfinite(u) && t >= -kTolerance && t <= 1.0 + kTolerance &&
+           u >= -kTolerance && u <= 1.0 + kTolerance;
 }
 
 auto inside_zone(MissionZoneGeometry const& zone, Pose2D const& pose) noexcept -> bool
@@ -197,8 +271,8 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
         const std::string path = "$.rules[" + std::to_string(i) + "]";
         const Json& item = require_object(rules_value[i], path);
         require_allowed_keys(item,
-                             {"id", "type", "zone_entity_id", "target_entity_id", "duration_ns",
-                              "event_label", "repeat", "on_recovery"},
+                             {"id", "type", "zone_entity_id", "target_entity_id", "line_start_m",
+                              "line_end_m", "duration_ns", "event_label", "repeat", "on_recovery"},
                              path);
         MissionRule rule;
         rule.id = require_nonempty_string(item, "id", path);
@@ -226,6 +300,28 @@ auto load_mission_from_json(std::string_view json_text, SceneDefinition const* s
         } else if (item.contains("target_entity_id")) {
             throw error_at(path + ".target_entity_id",
                            "target_entity_id is only allowed for collision rules");
+        }
+        const auto line_start_it = item.find("line_start_m");
+        const auto line_end_it = item.find("line_end_m");
+        if (requires_line(rule.type)) {
+            if (line_start_it == item.end()) {
+                throw error_at(path + ".line_start_m",
+                               "missing field 'line_start_m' for cross_line rules");
+            }
+            if (line_end_it == item.end()) {
+                throw error_at(path + ".line_end_m",
+                               "missing field 'line_end_m' for cross_line rules");
+            }
+            const auto line_start = parse_point2(*line_start_it, path + ".line_start_m");
+            const auto line_end = parse_point2(*line_end_it, path + ".line_end_m");
+            rule.line_start_x_m = line_start.first;
+            rule.line_start_y_m = line_start.second;
+            rule.line_end_x_m = line_end.first;
+            rule.line_end_y_m = line_end.second;
+            validate_cross_line_segment(rule, path + ".line_start_m");
+        } else if (line_start_it != item.end() || line_end_it != item.end()) {
+            throw error_at(path + ".line_start_m",
+                           "line_start_m/line_end_m are only allowed for cross_line rules");
         }
         const auto duration_it = item.find("duration_ns");
         if (requires_duration(rule.type)) {
@@ -333,6 +429,13 @@ MissionEngine::MissionEngine(SceneDefinition const& scene, MissionDefinition def
         } else if (!rule.target_entity_id.empty()) {
             throw error_at(path + ".target_entity_id",
                            "target_entity_id is only allowed for collision rules");
+        }
+        if (requires_line(rule.type)) {
+            validate_cross_line_segment(rule, path + ".line_start_m");
+        } else if (rule.line_start_x_m != 0.0 || rule.line_start_y_m != 0.0 ||
+                   rule.line_end_x_m != 0.0 || rule.line_end_y_m != 0.0) {
+            throw error_at(path + ".line_start_m",
+                           "line_start_m/line_end_m are only allowed for cross_line rules");
         }
         if (requires_duration(rule.type)) {
             if (rule.duration_ns <= 0) {
@@ -497,6 +600,53 @@ auto MissionEngine::update(TimeNs now_ns, Pose2D const& pose,
                         state.completed = false;
                     }
                 }
+                break;
+            }
+            case MissionRuleType::kCrossLine: {
+                if (!virtual_pose_valid) {
+                    // Virtual observation unavailable: mark a gap so recovery
+                    // does not fabricate a crossing; suppressed by default.
+                    if (state.line_has_pose) {
+                        state.prev_known = false;
+                    }
+                    break;
+                }
+                const double side = rule_line_side(rule.rule, pose);
+                const int sign = side > 0.0 ? 1 : (side < 0.0 ? -1 : 0);
+                const bool allowed = !state.completed || rule.rule.repeat;
+                bool crossed = false;
+                if (!state.prev_known) {
+                    // Unknown -> observed after a localization gap: only an
+                    // opt-in recovery trigger may report a crossing, and only
+                    // when the reconstructed movement segment actually crosses
+                    // the rule segment.
+                    if (rule.rule.recovery_policy == MissionRecoveryPolicy::kTrigger &&
+                        state.line_has_side && state.line_has_pose && sign != 0 &&
+                        sign != state.line_side &&
+                        segment_crosses_rule_line(rule.rule, state.line_last_x_m,
+                                                  state.line_last_y_m, pose)) {
+                        crossed = true;
+                    }
+                    state.prev_known = true;
+                } else if (state.line_has_side && state.line_has_pose && sign != 0 &&
+                           sign != state.line_side &&
+                           segment_crosses_rule_line(rule.rule, state.line_last_x_m,
+                                                     state.line_last_y_m, pose)) {
+                    crossed = true;
+                }
+                if (crossed && allowed) {
+                    emit(rule);
+                    if (rule.rule.repeat) {
+                        state.completed = false;
+                    }
+                }
+                if (sign != 0) {
+                    state.line_side = sign;
+                    state.line_has_side = true;
+                }
+                state.line_has_pose = true;
+                state.line_last_x_m = pose.x_m;
+                state.line_last_y_m = pose.y_m;
                 break;
             }
         }

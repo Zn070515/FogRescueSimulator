@@ -27,6 +27,8 @@ enum class MissionRuleType : std::uint8_t {
     kStayInZone = 3,
     kTimeout = 4,
     kCollision = 5,
+    /// Undirected world-plane line-segment crossing (docs/03_WORLD.md).
+    kCrossLine = 6,
 };
 
 /// Zone observation recovery semantics after localization re-acquisition
@@ -46,6 +48,12 @@ struct MissionRule
     std::string zone_entity_id;
     /// Target entity id for collision rules.
     std::string target_entity_id;
+    /// World-plane segment endpoints for cross_line rules (metres, XY plane).
+    /// JSON schema: `"line_start_m": [x, y]`, `"line_end_m": [x, y]`.
+    double line_start_x_m = 0.0;
+    double line_start_y_m = 0.0;
+    double line_end_x_m = 0.0;
+    double line_end_y_m = 0.0;
     DurationNs duration_ns = 0;
     std::string event_label;
     bool repeat = false;
@@ -117,11 +125,21 @@ class MissionEngine
     struct RuleState
     {
         bool prev_inside = false;
+        /// Zone/cross-line observation validity: false while virtual pose is
+        /// unavailable (Unknown), cleared by recovery semantics.
         bool prev_known = true;
         bool inside = false;
         std::optional<TimeNs> inside_since;
         bool completed = false;
         TimeNs next_timeout_ns = 0;
+        /// Cross-line continuity: last valid pose (XY) and last unambiguous
+        /// side of the rule segment (-1/+1). Poses exactly on the line keep the
+        /// previous side until a clearly opposite side is observed.
+        bool line_has_pose = false;
+        bool line_has_side = false;
+        int line_side = 0;
+        double line_last_x_m = 0.0;
+        double line_last_y_m = 0.0;
     };
     struct CompiledRule
     {

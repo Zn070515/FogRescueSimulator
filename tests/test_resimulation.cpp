@@ -205,7 +205,17 @@ int main()
         kSourceDir / "config" / "missions" / "demo_fog_rescue_experimental.json";
     const std::string scene_json = read_text(scene_path);
     const fogrescue::core::SceneDefinition scene = load_scene_from_file(scene_path.string());
-    const MissionDefinition mission = load_mission_from_file(mission_path.string(), &scene);
+    MissionDefinition mission = load_mission_from_file(mission_path.string(), &scene);
+    MissionRule cross_line;
+    cross_line.id = "cross_line_test";
+    cross_line.type = MissionRuleType::kCrossLine;
+    cross_line.line_start_x_m = 10.0;
+    cross_line.line_start_y_m = -5.0;
+    cross_line.line_end_x_m = 12.0;
+    cross_line.line_end_y_m = -5.0;
+    cross_line.event_label = "crossed_test_line";
+    cross_line.repeat = true;
+    mission.rules.push_back(cross_line);
 
     DemoVisionConfig demo_config;
     demo_config.cruise_speed_mps = 0.6;
@@ -247,6 +257,11 @@ int main()
         sensors.imu.gyro_bias_radps = 0.005;
         sensors.imu.gyro_bias_ou_sigma_radps = 0.003;
         sensors.imu.gyro_bias_ou_tau_s = 2.0;
+        sensors.imu.accel_scale_error = 0.07;
+        sensors.imu.gyro_scale_error = -0.03;
+        sensors.imu.accel_bias_forward_mps2 = 0.15;
+        sensors.imu.accel_bias_left_mps2 = -0.02;
+        sensors.imu.accel_bias_up_mps2 = 0.25;
         sensors.imu.burst_fault = BurstFaultConfig{0.5, 10'000'000, 20'000'000};
         sensors.encoder.enabled = true;
         sensors.encoder.period_ns = 5'000'000;
@@ -422,6 +437,11 @@ int main()
         FOGRE_CHECK_NEAR(suite.imu.burst_fault.enter_probability, 0.5, 1e-12);
         FOGRE_CHECK(suite.imu.burst_fault.fault_duration_ns == 10'000'000);
         FOGRE_CHECK(suite.imu.burst_fault.recovery_delay_ns == 20'000'000);
+        FOGRE_CHECK_NEAR(suite.imu.accel_scale_error, 0.07, 1e-12);
+        FOGRE_CHECK_NEAR(suite.imu.gyro_scale_error, -0.03, 1e-12);
+        FOGRE_CHECK_NEAR(suite.imu.accel_bias_forward_mps2, 0.15, 1e-12);
+        FOGRE_CHECK_NEAR(suite.imu.accel_bias_left_mps2, -0.02, 1e-12);
+        FOGRE_CHECK_NEAR(suite.imu.accel_bias_up_mps2, 0.25, 1e-12);
         FOGRE_CHECK_NEAR(suite.encoder.burst_fault.enter_probability, 0.25, 1e-12);
         FOGRE_CHECK(suite.range_sensors.size() == 1U);
         if (!suite.range_sensors.empty()) {
@@ -463,6 +483,23 @@ int main()
     FOGRE_CHECK(plan.workbench_config.runtime.collisions.has_value() &&
                 plan.workbench_config.runtime.collisions->enabled);
     FOGRE_CHECK(plan.workbench_config.runtime.mission.has_value());
+    if (plan.workbench_config.runtime.mission.has_value()) {
+        bool found_cross_line = false;
+        for (const auto& rule : plan.workbench_config.runtime.mission->rules) {
+            if (rule.id != "cross_line_test") {
+                continue;
+            }
+            found_cross_line = true;
+            FOGRE_CHECK(rule.type == MissionRuleType::kCrossLine);
+            FOGRE_CHECK_NEAR(rule.line_start_x_m, 10.0, 1e-12);
+            FOGRE_CHECK_NEAR(rule.line_start_y_m, -5.0, 1e-12);
+            FOGRE_CHECK_NEAR(rule.line_end_x_m, 12.0, 1e-12);
+            FOGRE_CHECK_NEAR(rule.line_end_y_m, -5.0, 1e-12);
+            FOGRE_CHECK(rule.event_label == "crossed_test_line");
+            FOGRE_CHECK(rule.repeat);
+        }
+        FOGRE_CHECK(found_cross_line);
+    }
     FOGRE_CHECK(plan.workbench_config.runtime.entity_dynamics.has_value());
     FOGRE_CHECK(plan.workbench_config.runtime.multirate.has_value());
     FOGRE_CHECK(plan.workbench_config.runtime.target_timing.has_value() &&

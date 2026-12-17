@@ -192,6 +192,188 @@ void test_repeat_and_rotated_zone()
     }
 }
 
+void test_cross_line_rule()
+{
+    SceneDefinition scene;
+    scene.schema_version = 1;
+    scene.id = "cross_line_scene";
+    scene.status = "test";
+    scene.arena_width_m = 4.0;
+    scene.arena_height_m = 4.0;
+
+    MissionDefinition definition;
+    definition.schema_version = 1;
+    definition.id = "cross_line_rules";
+    definition.status = "experimental_not_official";
+    MissionRule stop_line;
+    stop_line.id = "cross_stop_line";
+    stop_line.type = MissionRuleType::kCrossLine;
+    stop_line.line_start_x_m = 0.0;
+    stop_line.line_start_y_m = 1.0;
+    stop_line.line_end_x_m = 2.0;
+    stop_line.line_end_y_m = 1.0;
+    stop_line.event_label = "crossed_stop_line";
+    definition.rules.push_back(stop_line);
+
+    // First pose anchors the side; no crossing before movement is observed.
+    MissionEngine engine(scene, definition);
+    FOGRE_CHECK(engine.update(0, Pose2D{1.0, 0.0, 0.0}).empty());
+    auto events = engine.update(100'000'000, Pose2D{1.0, 2.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U);
+    if (events.size() == 1U) {
+        FOGRE_CHECK(events[0].rule_id == "cross_stop_line");
+        FOGRE_CHECK(events[0].type == MissionRuleType::kCrossLine);
+        FOGRE_CHECK(events[0].event_label == "crossed_stop_line");
+        FOGRE_CHECK(events[0].time_ns == 100'000'000);
+        FOGRE_CHECK(events[0].zone_entity_id.empty());
+        FOGRE_CHECK(events[0].target_entity_id.empty());
+    }
+    // Non-repeating rule stays quiet on later crossings.
+    FOGRE_CHECK(engine.update(200'000'000, Pose2D{1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(engine.events().size() == 1U);
+    // Reset clears the crossing state: the first post-reset pose re-anchors.
+    engine.reset(0);
+    FOGRE_CHECK(engine.events().empty());
+    FOGRE_CHECK(engine.update(300'000'000, Pose2D{1.0, 2.0, 0.0}).empty());
+    events = engine.update(400'000'000, Pose2D{1.0, 0.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].rule_id == "cross_stop_line");
+
+    // Repeat + undirected: reverse crossing emits again.
+    definition.rules[0].repeat = true;
+    MissionEngine repeat_engine(scene, definition);
+    FOGRE_CHECK(repeat_engine.update(0, Pose2D{1.0, 2.0, 0.0}).empty());
+    events = repeat_engine.update(100'000'000, Pose2D{1.0, 0.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].type == MissionRuleType::kCrossLine);
+    events = repeat_engine.update(200'000'000, Pose2D{1.0, 2.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].rule_id == "cross_stop_line");
+
+    // Crossing the infinite line outside the segment extent does not emit.
+    MissionEngine outside_engine(scene, definition);
+    FOGRE_CHECK(outside_engine.update(0, Pose2D{-1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(outside_engine.update(100'000'000, Pose2D{-1.0, 2.0, 0.0}).empty());
+    FOGRE_CHECK(outside_engine.update(200'000'000, Pose2D{-1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(outside_engine.update(300'000'000, Pose2D{3.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(outside_engine.update(400'000'000, Pose2D{3.0, 2.0, 0.0}).empty());
+    FOGRE_CHECK(outside_engine.events().empty());
+
+    // Endpoint crossing counts (inclusive segment bounds).
+    MissionEngine endpoint_engine(scene, definition);
+    FOGRE_CHECK(endpoint_engine.update(0, Pose2D{0.0, 0.0, 0.0}).empty());
+    events = endpoint_engine.update(100'000'000, Pose2D{0.0, 2.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].rule_id == "cross_stop_line");
+
+    // A pose lying exactly on the line keeps the previous side until a later
+    // pose is clearly on the opposite side.
+    MissionEngine online_engine(scene, definition);
+    FOGRE_CHECK(online_engine.update(0, Pose2D{1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(online_engine.update(100'000'000, Pose2D{1.0, 1.0, 0.0}).empty());
+    events = online_engine.update(200'000'000, Pose2D{1.0, 2.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].rule_id == "cross_stop_line");
+
+    // Invalid localization gap: recovery is suppressed by default (no
+    // fabricated crossing), and the side is re-anchored on recovery.
+    MissionEngine suppress_engine(scene, definition);
+    FOGRE_CHECK(suppress_engine.update(0, Pose2D{1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(suppress_engine.update(100'000'000, Pose2D{1.0, 2.0, 0.0}, {}, false).empty());
+    FOGRE_CHECK(suppress_engine.update(200'000'000, Pose2D{1.0, 2.0, 0.0}).empty());
+    events = suppress_engine.update(300'000'000, Pose2D{1.0, 0.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].rule_id == "cross_stop_line");
+
+    // Opt-in recovery trigger reports a crossing only when the reconstructed
+    // segment between the last valid pose and the recovered pose crosses the
+    // rule segment.
+    definition.rules[0].recovery_policy = fogrescue::core::MissionRecoveryPolicy::kTrigger;
+    MissionEngine trigger_engine(scene, definition);
+    FOGRE_CHECK(trigger_engine.update(0, Pose2D{1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(trigger_engine.update(100'000'000, Pose2D{1.0, 2.0, 0.0}, {}, false).empty());
+    events = trigger_engine.update(200'000'000, Pose2D{1.0, 2.0, 0.0});
+    FOGRE_CHECK(events.size() == 1U && events[0].time_ns == 200'000'000);
+    MissionEngine trigger_miss_engine(scene, definition);
+    FOGRE_CHECK(trigger_miss_engine.update(0, Pose2D{-1.0, 0.0, 0.0}).empty());
+    FOGRE_CHECK(trigger_miss_engine.update(100'000'000, Pose2D{-1.0, 2.0, 0.0}, {}, false).empty());
+    FOGRE_CHECK(trigger_miss_engine.update(200'000'000, Pose2D{-1.0, 2.0, 0.0}).empty());
+
+    // JSON schema: line endpoints are required for cross_line and rejected for
+    // other rule types.
+    const MissionDefinition parsed = load_mission_from_json(R"json({
+      "schema_version": 1,
+      "id": "cross_line_json",
+      "status": "experimental_not_official",
+      "rules": [
+        {"id": "line", "type": "cross_line", "line_start_m": [0.5, 1.0],
+         "line_end_m": [2.5, 1.0], "event_label": "crossed", "repeat": true}
+      ]
+    })json");
+    FOGRE_CHECK(parsed.rules.size() == 1U);
+    if (parsed.rules.size() == 1U) {
+        FOGRE_CHECK(parsed.rules[0].type == MissionRuleType::kCrossLine);
+        FOGRE_CHECK_NEAR(parsed.rules[0].line_start_x_m, 0.5, 1e-12);
+        FOGRE_CHECK_NEAR(parsed.rules[0].line_start_y_m, 1.0, 1e-12);
+        FOGRE_CHECK_NEAR(parsed.rules[0].line_end_x_m, 2.5, 1e-12);
+        FOGRE_CHECK_NEAR(parsed.rules[0].line_end_y_m, 1.0, 1e-12);
+        FOGRE_CHECK(parsed.rules[0].repeat);
+    }
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"cross_line","line_start_m":[0,0]}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"cross_line","line_start_m":[0,0],"line_end_m":[0,0]}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"cross_line","line_start_m":[0,0,0],"line_end_m":[1,0]}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"cross_line","line_start_m":["x",0],"line_end_m":[1,0]}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"timeout","duration_ns":1,"line_start_m":[0,0],
+                      "line_end_m":[1,0]}]})json");
+    }));
+    FOGRE_CHECK(throws_mission_error([] {
+        (void)load_mission_from_json(R"json({"schema_version":1,"id":"m","status":"s",
+            "rules":[{"id":"r","type":"cross_line","line_start_m":[0,0],"line_end_m":[1,0],
+                      "duration_ns":1}]})json");
+    }));
+
+    // Direct struct construction is validated by MissionEngine as well.
+    MissionDefinition degenerate;
+    degenerate.id = "degenerate";
+    degenerate.status = "test";
+    MissionRule bad_line = stop_line;
+    bad_line.line_end_x_m = bad_line.line_start_x_m;
+    bad_line.line_end_y_m = bad_line.line_start_y_m;
+    degenerate.rules.push_back(bad_line);
+    bool engine_threw = false;
+    try {
+        MissionEngine rejected(scene, degenerate);
+        (void)rejected;
+    } catch (MissionError const&) {
+        engine_threw = true;
+    }
+    FOGRE_CHECK(engine_threw);
+
+    MissionDefinition stray_line;
+    stray_line.id = "stray_line";
+    stray_line.status = "test";
+    MissionRule stray = stop_line;
+    stray.type = MissionRuleType::kTimeout;
+    stray.duration_ns = 1'000'000'000;
+    stray_line.rules.push_back(stray);
+    engine_threw = false;
+    try {
+        MissionEngine rejected(scene, stray_line);
+        (void)rejected;
+    } catch (MissionError const&) {
+        engine_threw = true;
+    }
+    FOGRE_CHECK(engine_threw);
+}
+
 void test_validation(SceneDefinition const& scene)
 {
     const std::string valid = R"json({
@@ -548,6 +730,7 @@ int main()
         load_scene_from_file(std::string(FOGRE_SOURCE_DIR) + "/config/scenes/demo_fog_rescue.json");
     test_shipped_mission_engine(scene);
     test_repeat_and_rotated_zone();
+    test_cross_line_rule();
     test_validation(scene);
     test_invalid_virtual_pose_rules();
     return fogrescue::test::summary("test_mission");

@@ -749,5 +749,121 @@ int main()
         }
     }
 
+    // IMU scale error and accelerometer bias (docs/04: bias/drift/scale error):
+    // measured = ideal * (1 + scale_error) + fixed_bias + disturbance + noise.
+    {
+        SensorSuiteConfig config;
+        config.imu.enabled = true;
+        config.imu.period_ns = 10'000'000;
+        config.imu.gyro_bias_radps = 0.02;
+        config.imu.accel_scale_error = 0.12;
+        config.imu.gyro_scale_error = -0.08;
+        config.imu.accel_bias_forward_mps2 = 0.1;
+        config.imu.accel_bias_left_mps2 = -0.05;
+        config.imu.accel_bias_up_mps2 = 0.2;
+        config.imu.gravity_mps2 = 9.80665;
+        config.encoder.enabled = false;
+        config.range_sensors.clear();
+        RngRegistry rng(77);
+        SensorSuite suite(config, *scene, rng);
+
+        struct Step
+        {
+            double x_m;
+            double y_m;
+            double yaw_rad;
+        };
+        const Step steps[] = {{0.0, 0.0, 0.0},
+                              {0.03, 0.0, 0.05},
+                              {0.065, 0.004, 0.12},
+                              {0.10, 0.015, 0.18},
+                              {0.14, 0.03, 0.30}};
+        double prev_x = 0.0;
+        double prev_y = 0.0;
+        double prev_yaw = 0.0;
+        double prev_speed = 0.0;
+        constexpr double kDt = 0.01;
+        for (std::size_t i = 0; i < 5U; ++i) {
+            const TimeNs now = static_cast<TimeNs>(i) * static_cast<TimeNs>(10'000'000);
+            const WorldSnapshot snap =
+                make_snapshot(scene, now, steps[i].x_m, steps[i].y_m, steps[i].yaw_rad);
+            const SensorSuiteOutput out = suite.update(snap);
+            FOGRE_CHECK(out.imu.has_value());
+            if (!out.imu.has_value()) {
+                continue;
+            }
+            double speed = 0.0;
+            double yaw_rate = 0.0;
+            double accel_forward = 0.0;
+            if (i > 0U) {
+                const double dx = steps[i].x_m - prev_x;
+                const double dy = steps[i].y_m - prev_y;
+                const double mid_yaw = prev_yaw + 0.5 * (steps[i].yaw_rad - prev_yaw);
+                const double forward = dx * std::cos(mid_yaw) + dy * std::sin(mid_yaw);
+                speed = forward / kDt;
+                yaw_rate = (steps[i].yaw_rad - prev_yaw) / kDt;
+                accel_forward = (speed - prev_speed) / kDt;
+            }
+            const double accel_gain = 1.0 + config.imu.accel_scale_error;
+            const double gyro_gain = 1.0 + config.imu.gyro_scale_error;
+            FOGRE_CHECK_NEAR(out.imu->accel_forward_mps2,
+                             accel_forward * accel_gain + config.imu.accel_bias_forward_mps2, 1e-9);
+            FOGRE_CHECK_NEAR(out.imu->accel_left_mps2,
+                             speed * yaw_rate * accel_gain + config.imu.accel_bias_left_mps2, 1e-9);
+            FOGRE_CHECK_NEAR(out.imu->accel_up_mps2,
+                             config.imu.gravity_mps2 * accel_gain + config.imu.accel_bias_up_mps2,
+                             1e-9);
+            FOGRE_CHECK_NEAR(out.imu->gyro_yaw_radps,
+                             yaw_rate * gyro_gain + config.imu.gyro_bias_radps, 1e-9);
+            prev_x = steps[i].x_m;
+            prev_y = steps[i].y_m;
+            prev_yaw = steps[i].yaw_rad;
+            prev_speed = speed;
+        }
+        // Defaults (zero scale error / zero accel bias) leave the old model bit-identical.
+        SensorSuiteConfig neutral = config;
+        neutral.imu.accel_scale_error = 0.0;
+        neutral.imu.gyro_scale_error = 0.0;
+        neutral.imu.accel_bias_forward_mps2 = 0.0;
+        neutral.imu.accel_bias_left_mps2 = 0.0;
+        neutral.imu.accel_bias_up_mps2 = 0.0;
+        neutral.imu.gyro_bias_radps = 0.0;
+        RngRegistry neutral_rng(78);
+        SensorSuite neutral_suite(neutral, *scene, neutral_rng);
+        const SensorSuiteOutput neutral_out =
+            neutral_suite.update(make_snapshot(scene, 0, 0.0, 0.0, 0.0));
+        FOGRE_CHECK(neutral_out.imu.has_value());
+        if (neutral_out.imu.has_value()) {
+            FOGRE_CHECK(neutral_out.imu->accel_forward_mps2 == 0.0);
+            FOGRE_CHECK(neutral_out.imu->accel_left_mps2 == 0.0);
+            FOGRE_CHECK(neutral_out.imu->accel_up_mps2 == 9.80665);
+            FOGRE_CHECK(neutral_out.imu->gyro_yaw_radps == 0.0);
+        }
+
+        auto rejects = [&](void (*mutate)(SensorSuiteConfig&)) {
+            SensorSuiteConfig bad = config;
+            mutate(bad);
+            bool threw = false;
+            try {
+                RngRegistry bad_rng(1);
+                SensorSuite rejected(bad, *scene, bad_rng);
+                (void)rejected;
+            } catch (std::invalid_argument const&) {
+                threw = true;
+            }
+            return threw;
+        };
+        FOGRE_CHECK(rejects([](SensorSuiteConfig& cfg) { cfg.imu.gyro_scale_error = -1.0; }));
+        FOGRE_CHECK(rejects([](SensorSuiteConfig& cfg) {
+            cfg.imu.accel_scale_error = std::numeric_limits<double>::quiet_NaN();
+        }));
+        FOGRE_CHECK(rejects([](SensorSuiteConfig& cfg) {
+            cfg.imu.accel_bias_up_mps2 = std::numeric_limits<double>::infinity();
+        }));
+        FOGRE_CHECK(rejects([](SensorSuiteConfig& cfg) {
+            cfg.imu.accel_bias_forward_mps2 = std::numeric_limits<double>::quiet_NaN();
+        }));
+    }
+
     return fogrescue::test::summary("test_sensors");
 }
