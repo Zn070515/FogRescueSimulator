@@ -68,6 +68,24 @@ void validate_config(LocalizationConfig const& config)
         config.dropout_probability > 1.0) {
         throw std::invalid_argument("localization dropout probability must be in [0, 1]");
     }
+    if (!finite(config.position_random_walk_q_m_per_sqrt_s) ||
+        config.position_random_walk_q_m_per_sqrt_s < 0.0 ||
+        !finite(config.yaw_random_walk_q_rad_per_sqrt_s) ||
+        config.yaw_random_walk_q_rad_per_sqrt_s < 0.0) {
+        throw std::invalid_argument("localization random walk q must be finite and non-negative");
+    }
+    const auto& periodic = config.periodic_error;
+    if (!finite(periodic.x_amplitude_m) || periodic.x_amplitude_m < 0.0 ||
+        !finite(periodic.y_amplitude_m) || periodic.y_amplitude_m < 0.0 ||
+        !finite(periodic.yaw_amplitude_rad) || periodic.yaw_amplitude_rad < 0.0 ||
+        !finite(periodic.period_s) || periodic.period_s <= 0.0 || !finite(periodic.phase_rad)) {
+        throw std::invalid_argument("localization periodic error configuration is invalid");
+    }
+    if (!finite(config.burst_fault.enter_probability) ||
+        config.burst_fault.enter_probability < 0.0 || config.burst_fault.enter_probability > 1.0 ||
+        config.burst_fault.fault_duration_ns < 0 || config.burst_fault.recovery_delay_ns < 0) {
+        throw std::invalid_argument("localization burst fault configuration is invalid");
+    }
 }
 
 }  // namespace
@@ -89,6 +107,34 @@ LocalizationPipeline::LocalizationPipeline(LocalizationConfig config, RngRegistr
     drift_x_.emplace(ou_position, rng.random_stream("localization_drift_x"));
     drift_y_.emplace(ou_position, rng.random_stream("localization_drift_y"));
     drift_yaw_.emplace(ou_yaw, rng.random_stream("localization_drift_yaw"));
+    if (config_.position_random_walk_q_m_per_sqrt_s > 0.0) {
+        RandomWalkConfig rw_config;
+        rw_config.q = config_.position_random_walk_q_m_per_sqrt_s;
+        rw_x_.emplace(rw_config, rng.random_stream("localization_rw_x"));
+        rw_y_.emplace(rw_config, rng.random_stream("localization_rw_y"));
+    }
+    if (config_.yaw_random_walk_q_rad_per_sqrt_s > 0.0) {
+        RandomWalkConfig rw_config;
+        rw_config.q = config_.yaw_random_walk_q_rad_per_sqrt_s;
+        rw_yaw_.emplace(rw_config, rng.random_stream("localization_rw_yaw"));
+    }
+    const auto& periodic = config_.periodic_error;
+    const double frequency_hz = 1.0 / periodic.period_s;
+    if (periodic.x_amplitude_m > 0.0) {
+        periodic_x_.emplace(
+            PeriodicTermConfig{periodic.x_amplitude_m, frequency_hz, periodic.phase_rad});
+    }
+    if (periodic.y_amplitude_m > 0.0) {
+        periodic_y_.emplace(
+            PeriodicTermConfig{periodic.y_amplitude_m, frequency_hz, periodic.phase_rad});
+    }
+    if (periodic.yaw_amplitude_rad > 0.0) {
+        periodic_yaw_.emplace(
+            PeriodicTermConfig{periodic.yaw_amplitude_rad, frequency_hz, periodic.phase_rad});
+    }
+    if (config_.burst_fault.enter_probability > 0.0) {
+        burst_fault_.emplace(config_.burst_fault, rng.random_stream("localization_fault"));
+    }
     reset(0, Pose2D{});
 }
 
@@ -97,6 +143,7 @@ void LocalizationPipeline::reset(TimeNs start_ns, Pose2D const& initial_pose)
     history_.clear();
     history_.push_back(HistoryEntry{start_ns, initial_pose});
     next_sample_ns_ = start_ns;
+    reset_time_ns_ = start_ns;
     last_sample_time_ns_ = start_ns;
     has_last_sample_ = false;
     if (drift_x_.has_value()) {
@@ -107,6 +154,18 @@ void LocalizationPipeline::reset(TimeNs start_ns, Pose2D const& initial_pose)
     }
     if (drift_yaw_.has_value()) {
         drift_yaw_->reset(0.0);
+    }
+    if (rw_x_.has_value()) {
+        rw_x_->reset(0.0);
+    }
+    if (rw_y_.has_value()) {
+        rw_y_->reset(0.0);
+    }
+    if (rw_yaw_.has_value()) {
+        rw_yaw_->reset(0.0);
+    }
+    if (burst_fault_.has_value()) {
+        burst_fault_->reset(start_ns);
     }
 }
 
@@ -181,23 +240,32 @@ auto LocalizationPipeline::update(TimeNs now_ns) -> std::optional<LocalizationSa
     const double drift_x = drift_x_.has_value() ? drift_x_->sample(drift_dt_ns) : 0.0;
     const double drift_y = drift_y_.has_value() ? drift_y_->sample(drift_dt_ns) : 0.0;
     const double drift_yaw = drift_yaw_.has_value() ? drift_yaw_->sample(drift_dt_ns) : 0.0;
+    const double walk_x = rw_x_.has_value() ? rw_x_->sample(drift_dt_ns) : 0.0;
+    const double walk_y = rw_y_.has_value() ? rw_y_->sample(drift_dt_ns) : 0.0;
+    const double walk_yaw = rw_yaw_.has_value() ? rw_yaw_->sample(drift_dt_ns) : 0.0;
+    const TimeNs elapsed_ns = now_ns >= reset_time_ns_ ? now_ns - reset_time_ns_ : 0;
+    const double periodic_x = periodic_x_.has_value() ? periodic_x_->value_at(elapsed_ns) : 0.0;
+    const double periodic_y = periodic_y_.has_value() ? periodic_y_->value_at(elapsed_ns) : 0.0;
+    const double periodic_yaw =
+        periodic_yaw_.has_value() ? periodic_yaw_->value_at(elapsed_ns) : 0.0;
 
     LocalizationSample sample;
     sample.sample_time_ns = now_ns;
     sample.source_time_ns = source_time_ns;
-    if (config_.dropout_probability > 0.0 && dropout_stream_ != nullptr &&
-        dropout_stream_->next_uniform01() < config_.dropout_probability) {
+    const bool burst_lost = burst_fault_.has_value() && burst_fault_->on_sample(now_ns);
+    if (burst_lost || (config_.dropout_probability > 0.0 && dropout_stream_ != nullptr &&
+                       dropout_stream_->next_uniform01() < config_.dropout_probability)) {
         sample.valid = false;
         return sample;
     }
     sample.valid = true;
-    sample.x_m = truth_pose.x_m + config_.position_bias_x_m + drift_x +
+    sample.x_m = truth_pose.x_m + config_.position_bias_x_m + drift_x + walk_x + periodic_x +
                  sample_gaussian(noise_x_stream_, config_.position_noise_sigma_m);
-    sample.y_m = truth_pose.y_m + config_.position_bias_y_m + drift_y +
+    sample.y_m = truth_pose.y_m + config_.position_bias_y_m + drift_y + walk_y + periodic_y +
                  sample_gaussian(noise_y_stream_, config_.position_noise_sigma_m);
-    sample.yaw_rad =
-        normalize_angle(truth_pose.yaw_rad + config_.yaw_bias_rad + drift_yaw +
-                        sample_gaussian(noise_yaw_stream_, config_.yaw_noise_sigma_rad));
+    sample.yaw_rad = normalize_angle(
+        truth_pose.yaw_rad + config_.yaw_bias_rad + drift_yaw + walk_yaw + periodic_yaw +
+        sample_gaussian(noise_yaw_stream_, config_.yaw_noise_sigma_rad));
     return sample;
 }
 

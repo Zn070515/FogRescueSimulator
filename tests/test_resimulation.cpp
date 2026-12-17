@@ -28,6 +28,7 @@ using fogrescue::algorithms::DemoVisionConfig;
 using fogrescue::core::AlgorithmCommandIntent;
 using fogrescue::core::AlgorithmResult;
 using fogrescue::core::AlgorithmStatus;
+using fogrescue::core::BurstFaultConfig;
 using fogrescue::core::CollisionConfig;
 using fogrescue::core::DynamicAlgorithm;
 using fogrescue::core::EntityBehaviorMode;
@@ -245,10 +246,12 @@ int main()
         sensors.imu.gyro_bias_radps = 0.005;
         sensors.imu.gyro_bias_ou_sigma_radps = 0.003;
         sensors.imu.gyro_bias_ou_tau_s = 2.0;
+        sensors.imu.burst_fault = BurstFaultConfig{0.5, 10'000'000, 20'000'000};
         sensors.encoder.enabled = true;
         sensors.encoder.period_ns = 5'000'000;
         sensors.encoder.ticks_per_meter = 1000.0;
         sensors.encoder.speed_noise_sigma_mps = 0.01;
+        sensors.encoder.burst_fault = BurstFaultConfig{0.25, 5'000'000, 10'000'000};
         fogrescue::core::RangeSensorConfig tof;
         tof.enabled = true;
         tof.id = "tof_front";
@@ -260,7 +263,18 @@ int main()
         tof.range_noise_sigma_m = 0.01;
         tof.bearing_noise_sigma_rad = 0.005;
         tof.dropout_probability = 0.02;
+        tof.burst_fault = BurstFaultConfig{0.3, 15'000'000, 0};
         sensors.range_sensors.push_back(tof);
+        sensors.shared_disturbance.enabled = true;
+        sensors.shared_disturbance.period_ns = 10'000'000;
+        sensors.shared_disturbance.covariance.assign(
+            fogrescue::core::kSensorSharedDisturbanceChannelCount,
+            std::vector<double>(fogrescue::core::kSensorSharedDisturbanceChannelCount, 0.0));
+        sensors.shared_disturbance.covariance[0][0] = 0.0001;
+        sensors.shared_disturbance.covariance[4][4] = 0.0001;
+        sensors.shared_disturbance.covariance[5][5] = 0.0001;
+        sensors.shared_disturbance.covariance[4][5] = 0.00005;
+        sensors.shared_disturbance.covariance[5][4] = 0.00005;
         sensors.atmospheric_fog.enabled = true;
         sensors.atmospheric_fog.extinction_per_m = 0.1;
         sensors.max_sample_age_ns = 100'000'000;
@@ -279,6 +293,14 @@ int main()
         localization.yaw_drift_ou_sigma_rad = 0.001;
         localization.drift_ou_tau_s = 3.0;
         localization.dropout_probability = 0.1;
+        localization.position_random_walk_q_m_per_sqrt_s = 0.001;
+        localization.yaw_random_walk_q_rad_per_sqrt_s = 0.0005;
+        localization.periodic_error.x_amplitude_m = 0.002;
+        localization.periodic_error.y_amplitude_m = 0.001;
+        localization.periodic_error.yaw_amplitude_rad = 0.0005;
+        localization.periodic_error.period_s = 1.0;
+        localization.periodic_error.phase_rad = 0.1;
+        localization.burst_fault = BurstFaultConfig{0.2, 20'000'000, 30'000'000};
         config.runtime.localization = localization;
 
         CollisionConfig collisions;
@@ -384,7 +406,40 @@ int main()
     FOGRE_CHECK(plan.frame_store != nullptr);
     FOGRE_CHECK(plan.frame_store_error.empty());
     FOGRE_CHECK(plan.workbench_config.runtime.sensors.has_value());
+    if (plan.workbench_config.runtime.sensors.has_value()) {
+        const auto& suite = *plan.workbench_config.runtime.sensors;
+        FOGRE_CHECK_NEAR(suite.imu.burst_fault.enter_probability, 0.5, 1e-12);
+        FOGRE_CHECK(suite.imu.burst_fault.fault_duration_ns == 10'000'000);
+        FOGRE_CHECK(suite.imu.burst_fault.recovery_delay_ns == 20'000'000);
+        FOGRE_CHECK_NEAR(suite.encoder.burst_fault.enter_probability, 0.25, 1e-12);
+        FOGRE_CHECK(suite.range_sensors.size() == 1U);
+        if (!suite.range_sensors.empty()) {
+            FOGRE_CHECK_NEAR(suite.range_sensors[0].burst_fault.enter_probability, 0.3, 1e-12);
+            FOGRE_CHECK(suite.range_sensors[0].burst_fault.fault_duration_ns == 15'000'000);
+        }
+        FOGRE_CHECK(suite.shared_disturbance.enabled);
+        FOGRE_CHECK(suite.shared_disturbance.period_ns == 10'000'000);
+        FOGRE_CHECK(suite.shared_disturbance.covariance.size() ==
+                    fogrescue::core::kSensorSharedDisturbanceChannelCount);
+        if (suite.shared_disturbance.covariance.size() ==
+            fogrescue::core::kSensorSharedDisturbanceChannelCount) {
+            FOGRE_CHECK_NEAR(suite.shared_disturbance.covariance[0][0], 0.0001, 1e-12);
+            FOGRE_CHECK_NEAR(suite.shared_disturbance.covariance[4][5], 0.00005, 1e-12);
+        }
+    }
     FOGRE_CHECK(plan.workbench_config.runtime.localization.has_value());
+    if (plan.workbench_config.runtime.localization.has_value()) {
+        const auto& loc = *plan.workbench_config.runtime.localization;
+        FOGRE_CHECK_NEAR(loc.position_random_walk_q_m_per_sqrt_s, 0.001, 1e-12);
+        FOGRE_CHECK_NEAR(loc.yaw_random_walk_q_rad_per_sqrt_s, 0.0005, 1e-12);
+        FOGRE_CHECK_NEAR(loc.periodic_error.x_amplitude_m, 0.002, 1e-12);
+        FOGRE_CHECK_NEAR(loc.periodic_error.yaw_amplitude_rad, 0.0005, 1e-12);
+        FOGRE_CHECK_NEAR(loc.periodic_error.period_s, 1.0, 1e-12);
+        FOGRE_CHECK_NEAR(loc.periodic_error.phase_rad, 0.1, 1e-12);
+        FOGRE_CHECK_NEAR(loc.burst_fault.enter_probability, 0.2, 1e-12);
+        FOGRE_CHECK(loc.burst_fault.fault_duration_ns == 20'000'000);
+        FOGRE_CHECK(loc.burst_fault.recovery_delay_ns == 30'000'000);
+    }
     FOGRE_CHECK(plan.workbench_config.runtime.collisions.has_value() &&
                 plan.workbench_config.runtime.collisions->enabled);
     FOGRE_CHECK(plan.workbench_config.runtime.mission.has_value());

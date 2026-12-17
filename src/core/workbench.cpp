@@ -314,6 +314,12 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         imu["gyro_bias_ou_sigma_radps"] = suite.imu.gyro_bias_ou_sigma_radps;
         imu["gyro_bias_ou_tau_s"] = suite.imu.gyro_bias_ou_tau_s;
         imu["gravity_mps2"] = suite.imu.gravity_mps2;
+        auto burst_fault_json = [](BurstFaultConfig const& fault) {
+            return Json{{"enter_probability", fault.enter_probability},
+                        {"fault_duration_ns", fault.fault_duration_ns},
+                        {"recovery_delay_ns", fault.recovery_delay_ns}};
+        };
+        imu["burst_fault"] = burst_fault_json(suite.imu.burst_fault);
         sensors["imu"] = std::move(imu);
         Json encoder = Json::object();
         encoder["enabled"] = suite.encoder.enabled;
@@ -321,6 +327,7 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         encoder["ticks_per_meter"] = suite.encoder.ticks_per_meter;
         encoder["track_width_m"] = suite.encoder.track_width_m;
         encoder["speed_noise_sigma_mps"] = suite.encoder.speed_noise_sigma_mps;
+        encoder["burst_fault"] = burst_fault_json(suite.encoder.burst_fault);
         sensors["encoder"] = std::move(encoder);
         Json ranges = Json::array();
         for (auto const& range : suite.range_sensors) {
@@ -339,6 +346,7 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
             item["range_noise_sigma_m"] = range.range_noise_sigma_m;
             item["bearing_noise_sigma_rad"] = range.bearing_noise_sigma_rad;
             item["dropout_probability"] = range.dropout_probability;
+            item["burst_fault"] = burst_fault_json(range.burst_fault);
             ranges.push_back(std::move(item));
         }
         sensors["range_sensors"] = std::move(ranges);
@@ -346,6 +354,15 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         fog["enabled"] = suite.atmospheric_fog.enabled;
         fog["extinction_per_m"] = suite.atmospheric_fog.extinction_per_m;
         sensors["atmospheric_fog"] = std::move(fog);
+        Json shared = Json::object();
+        shared["enabled"] = suite.shared_disturbance.enabled;
+        shared["period_ns"] = suite.shared_disturbance.period_ns;
+        Json covariance = Json::array();
+        for (auto const& row : suite.shared_disturbance.covariance) {
+            covariance.push_back(row);
+        }
+        shared["covariance"] = std::move(covariance);
+        sensors["shared_disturbance"] = std::move(shared);
         sensors["max_sample_age_ns"] = suite.max_sample_age_ns;
         sensors["calibrated"] = false;
     }
@@ -368,6 +385,19 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         localization["yaw_drift_ou_sigma_rad"] = loc.yaw_drift_ou_sigma_rad;
         localization["drift_ou_tau_s"] = loc.drift_ou_tau_s;
         localization["dropout_probability"] = loc.dropout_probability;
+        localization["position_random_walk_q_m_per_sqrt_s"] =
+            loc.position_random_walk_q_m_per_sqrt_s;
+        localization["yaw_random_walk_q_rad_per_sqrt_s"] = loc.yaw_random_walk_q_rad_per_sqrt_s;
+        localization["periodic_error"] =
+            Json{{"x_amplitude_m", loc.periodic_error.x_amplitude_m},
+                 {"y_amplitude_m", loc.periodic_error.y_amplitude_m},
+                 {"yaw_amplitude_rad", loc.periodic_error.yaw_amplitude_rad},
+                 {"period_s", loc.periodic_error.period_s},
+                 {"phase_rad", loc.periodic_error.phase_rad}};
+        localization["burst_fault"] =
+            Json{{"enter_probability", loc.burst_fault.enter_probability},
+                 {"fault_duration_ns", loc.burst_fault.fault_duration_ns},
+                 {"recovery_delay_ns", loc.burst_fault.recovery_delay_ns}};
         localization["calibrated"] = false;
     }
     run["localization"] = std::move(localization);

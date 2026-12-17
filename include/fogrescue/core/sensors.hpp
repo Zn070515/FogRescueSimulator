@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -76,6 +77,8 @@ struct ImuSensorConfig
     double gyro_bias_ou_sigma_radps = 0.0;
     double gyro_bias_ou_tau_s = 5.0;
     double gravity_mps2 = 9.80665;
+    /// Experimental anomaly/burst/loss state machine (default disabled).
+    BurstFaultConfig burst_fault{};
 };
 
 struct EncoderSensorConfig
@@ -85,6 +88,8 @@ struct EncoderSensorConfig
     double ticks_per_meter = 1000.0;
     double track_width_m = 0.0;
     double speed_noise_sigma_mps = 0.0;
+    /// Experimental anomaly/burst/loss state machine (default disabled).
+    BurstFaultConfig burst_fault{};
 };
 
 struct RangeSensorConfig
@@ -103,6 +108,35 @@ struct RangeSensorConfig
     double range_noise_sigma_m = 0.0;
     double bearing_noise_sigma_rad = 0.0;
     double dropout_probability = 0.0;
+    /// Experimental anomaly/burst/loss state machine (default disabled).
+    BurstFaultConfig burst_fault{};
+};
+
+/// Explicit shared physical-device disturbance channels (docs/04: correlated
+/// multi-axis/multi-device physical disturbance via a common source and PSD
+/// covariance). Channel units differ per index; the covariance matrix is
+/// expressed in those channel units and sampled once per disturbance period,
+/// then held across all sensor devices (sample-and-hold independent of physics
+/// step). UNCALIBRATED engineering model.
+inline constexpr std::size_t kSensorSharedDisturbanceChannelCount = 8U;
+
+enum class SensorDisturbanceChannel : std::uint8_t {
+    kImuAccelForward = 0,        // m/s^2
+    kImuAccelLeft = 1,           // m/s^2
+    kImuAccelUp = 2,             // m/s^2
+    kImuGyroYaw = 3,             // rad/s
+    kEncoderLeftSpeed = 4,       // m/s
+    kEncoderRightSpeed = 5,      // m/s
+    kRangeOffsetM = 6,           // m (added to each range detection)
+    kRangeBearingOffsetRad = 7,  // rad (added to each range bearing)
+};
+
+struct SensorSharedDisturbanceConfig
+{
+    bool enabled = false;
+    DurationNs period_ns = 10'000'000;
+    /// 8x8 symmetric PSD covariance ordered by SensorDisturbanceChannel.
+    std::vector<std::vector<double>> covariance;
 };
 
 /// Experimental PHYSICAL atmospheric propagation attenuation for range sensors.
@@ -124,6 +158,8 @@ struct SensorSuiteConfig
     EncoderSensorConfig encoder{};
     std::vector<RangeSensorConfig> range_sensors;
     AtmosphericFogConfig atmospheric_fog{};
+    /// Optional shared-source correlated device disturbance across sensors.
+    SensorSharedDisturbanceConfig shared_disturbance{};
     /// When > 0, cached samples older than this relative to the update time are
     /// marked invalid instead of being offered as current measurements.
     DurationNs max_sample_age_ns = 0;
@@ -169,6 +205,7 @@ class SensorSuite
         TimeNs next_sample_ns = 0;
         RandomStream* stream = nullptr;
         std::optional<RangeSensorSample> cached;
+        std::optional<BurstFaultModel> fault;
     };
 
     auto sample_gaussian(RandomStream* stream, double sigma) -> double;
@@ -181,7 +218,13 @@ class SensorSuite
     RandomStream* encoder_stream_ = nullptr;
     std::optional<OuProcess> gyro_ou_;
     bool use_gyro_ou_ = false;
+    std::optional<BurstFaultModel> imu_fault_;
+    std::optional<BurstFaultModel> encoder_fault_;
     std::vector<RangeRuntimeState> range_states_;
+    std::unique_ptr<CorrelatedGaussianSource> shared_disturbance_source_;
+    std::vector<double> shared_disturbance_values_;
+    TimeNs next_shared_disturbance_ns_ = 0;
+    DurationNs shared_disturbance_period_ns_ = 0;
 
     TimeNs reset_time_ns_ = 0;
     TimeNs next_imu_ns_ = 0;

@@ -14,6 +14,7 @@
 #include "fogrescue/core/sensors.hpp"
 
 using fogrescue::core::AtmosphericFogConfig;
+using fogrescue::core::BurstFaultConfig;
 using fogrescue::core::EncoderSensorConfig;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityKind;
@@ -30,6 +31,7 @@ using fogrescue::core::RangeSensorSample;
 using fogrescue::core::RngRegistry;
 using fogrescue::core::RuntimeConfig;
 using fogrescue::core::SceneDefinition;
+using fogrescue::core::SensorSharedDisturbanceConfig;
 using fogrescue::core::SensorSuite;
 using fogrescue::core::SensorSuiteConfig;
 using fogrescue::core::SensorSuiteOutput;
@@ -483,6 +485,268 @@ int main()
         FOGRE_CHECK(runtime.latest_sensor_output() != nullptr);
         runtime.reset(0);
         FOGRE_CHECK(runtime.latest_sensor_output() == nullptr);
+    }
+
+    // Shared-source correlated device disturbance: explicit 8x8 PSD covariance
+    // adds the latched common-source sample to IMU/encoder/range channels and is
+    // held on a fixed period grid independent of physics update steps.
+    {
+        auto zero_cov = [] {
+            return std::vector<std::vector<double>>(
+                fogrescue::core::kSensorSharedDisturbanceChannelCount,
+                std::vector<double>(fogrescue::core::kSensorSharedDisturbanceChannelCount, 0.0));
+        };
+        // Invalid configurations are rejected at construction.
+        {
+            SensorSuiteConfig bad = make_sensor_config();
+            bad.shared_disturbance.enabled = true;
+            bad.shared_disturbance.covariance = {{1.0, 0.0}, {0.0, 1.0}};
+            bool threw = false;
+            try {
+                RngRegistry rng(1);
+                SensorSuite suite(bad, *scene, rng);
+                (void)suite;
+            } catch (std::invalid_argument const&) {
+                threw = true;
+            }
+            FOGRE_CHECK(threw);
+        }
+        {
+            SensorSuiteConfig bad = make_sensor_config();
+            bad.shared_disturbance.enabled = true;
+            bad.shared_disturbance.period_ns = 0;
+            bad.shared_disturbance.covariance = zero_cov();
+            bool threw = false;
+            try {
+                RngRegistry rng(1);
+                SensorSuite suite(bad, *scene, rng);
+                (void)suite;
+            } catch (std::invalid_argument const&) {
+                threw = true;
+            }
+            FOGRE_CHECK(threw);
+        }
+        {
+            SensorSuiteConfig bad = make_sensor_config();
+            bad.shared_disturbance.enabled = true;
+            bad.shared_disturbance.covariance = zero_cov();
+            // Asymmetric matrix is rejected by CorrelatedGaussianSource.
+            bad.shared_disturbance.covariance[0][1] = 0.5;
+            bool threw = false;
+            try {
+                RngRegistry rng(1);
+                SensorSuite suite(bad, *scene, rng);
+                (void)suite;
+            } catch (std::invalid_argument const&) {
+                threw = true;
+            }
+            FOGRE_CHECK(threw);
+        }
+        // Only encoder speed channels enabled, perfectly correlated: both wheel
+        // speeds receive the same non-zero held disturbance on stationary snapshot.
+        {
+            SensorSuiteConfig config = make_sensor_config();
+            config.imu.enabled = false;
+            config.range_sensors.clear();
+            config.encoder.period_ns = 20'000'000;
+            config.shared_disturbance.enabled = true;
+            config.shared_disturbance.period_ns = 10'000'000;
+            config.shared_disturbance.covariance = zero_cov();
+            config.shared_disturbance.covariance[4][4] = 0.04;
+            config.shared_disturbance.covariance[5][5] = 0.04;
+            config.shared_disturbance.covariance[4][5] = 0.04;
+            config.shared_disturbance.covariance[5][4] = 0.04;
+            RngRegistry rng(1234);
+            SensorSuite suite(config, *scene, rng);
+            const SensorSuiteOutput out0 = suite.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(out0.encoder.has_value());
+            if (out0.encoder.has_value()) {
+                FOGRE_CHECK(std::fabs(out0.encoder->left_speed_mps) > 1e-6);
+                FOGRE_CHECK_NEAR(out0.encoder->left_speed_mps, out0.encoder->right_speed_mps, 1e-7);
+                const double held_left = out0.encoder->left_speed_mps;
+                // Mid-period update does not resample the held disturbance.
+                const SensorSuiteOutput mid =
+                    suite.update(make_snapshot(scene, 5'000'000, 0.1, 1.0, 0.0));
+                FOGRE_CHECK(mid.encoder.has_value());
+                if (mid.encoder.has_value()) {
+                    FOGRE_CHECK(!mid.encoder_fresh);
+                    FOGRE_CHECK_NEAR(mid.encoder->left_speed_mps, held_left, 1e-12);
+                }
+                // Still cached at the next disturbance boundary (encoder period 20 ms).
+                const SensorSuiteOutput boundary =
+                    suite.update(make_snapshot(scene, 10'000'000, 0.1, 1.0, 0.0));
+                FOGRE_CHECK(boundary.encoder.has_value() && !boundary.encoder_fresh);
+                // At the next encoder sample a new correlated sample is held.
+                const SensorSuiteOutput next =
+                    suite.update(make_snapshot(scene, 20'000'000, 0.1, 1.0, 0.0));
+                FOGRE_CHECK(next.encoder.has_value());
+                if (next.encoder.has_value()) {
+                    FOGRE_CHECK(next.encoder_fresh);
+                    FOGRE_CHECK_NEAR(next.encoder->left_speed_mps, next.encoder->right_speed_mps,
+                                     1e-7);
+                    FOGRE_CHECK(std::fabs(next.encoder->left_speed_mps - held_left) > 1e-9);
+                }
+                // Encoder position/ticks are unaffected by speed disturbance.
+                FOGRE_CHECK(next.encoder.has_value() && next.encoder->left_ticks == 0);
+            }
+            // Same seed reproduces the latched disturbance.
+            RngRegistry rng_b(1234);
+            SensorSuite suite_b(config, *scene, rng_b);
+            const SensorSuiteOutput out_b = suite_b.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(out_b.encoder.has_value());
+            if (out_b.encoder.has_value() && out0.encoder.has_value()) {
+                FOGRE_CHECK(out_b.encoder->left_speed_mps == out0.encoder->left_speed_mps);
+            }
+        }
+        // Per-channel mapping: IMU accel/gyro and range offset/bearing.
+        {
+            SensorSuiteConfig config = make_sensor_config();
+            config.shared_disturbance.enabled = true;
+            config.shared_disturbance.period_ns = 10'000'000;
+            config.shared_disturbance.covariance = zero_cov();
+            config.shared_disturbance.covariance[0][0] = 4.0;   // accel_forward
+            config.shared_disturbance.covariance[1][1] = 0.09;  // accel_left
+            config.shared_disturbance.covariance[2][2] = 0.04;  // accel_up
+            config.shared_disturbance.covariance[3][3] = 0.01;  // gyro_yaw
+            config.shared_disturbance.covariance[6][6] = 0.25;  // range
+            config.shared_disturbance.covariance[7][7] = 0.04;  // bearing
+            RngRegistry rng(4321);
+            SensorSuite suite(config, *scene, rng);
+            const SensorSuiteOutput out = suite.update(snap0);
+            FOGRE_CHECK(out.imu.has_value());
+            if (out.imu.has_value()) {
+                FOGRE_CHECK(std::fabs(out.imu->accel_forward_mps2) > 1e-6);
+                FOGRE_CHECK(std::fabs(out.imu->accel_left_mps2) > 1e-6);
+                FOGRE_CHECK(std::fabs(out.imu->accel_up_mps2 - 9.80665) > 1e-6);
+                FOGRE_CHECK(std::fabs(out.imu->gyro_yaw_radps - 0.1) > 1e-6);
+            }
+            FOGRE_CHECK(out.range_sensors.size() == 1);
+            if (out.range_sensors.size() == 1 && out.range_sensors[0].detections.size() == 1) {
+                FOGRE_CHECK(std::fabs(out.range_sensors[0].detections[0].range_m - 1.6) > 1e-6);
+                FOGRE_CHECK(std::fabs(out.range_sensors[0].detections[0].bearing_rad) > 1e-6);
+            }
+            // Reset re-latches from the next stream draw at the start time
+            // (disturbance state is cleared and schedule restarts).
+            suite.reset(0);
+            const SensorSuiteOutput after_reset = suite.update(snap0);
+            FOGRE_CHECK(after_reset.imu.has_value());
+            if (after_reset.imu.has_value()) {
+                FOGRE_CHECK(std::isfinite(after_reset.imu->accel_forward_mps2));
+                FOGRE_CHECK(std::fabs(after_reset.imu->accel_forward_mps2) > 1e-6);
+            }
+        }
+        // Schedule independence: 2.5 ms vs 5 ms update steps draw identically at
+        // period boundaries for a stationary vehicle.
+        {
+            auto run = [&](fogrescue::core::DurationNs step_ns) {
+                SensorSuiteConfig config = make_sensor_config();
+                config.imu.enabled = false;
+                config.range_sensors.clear();
+                config.encoder.period_ns = step_ns;
+                config.shared_disturbance.enabled = true;
+                config.shared_disturbance.period_ns = 10'000'000;
+                config.shared_disturbance.covariance = zero_cov();
+                config.shared_disturbance.covariance[4][4] = 1.0;
+                RngRegistry rng(987);
+                SensorSuite suite(config, *scene, rng);
+                SensorSuiteOutput out;
+                for (std::int64_t t = 0; t <= 10'000'000; t += step_ns) {
+                    out = suite.update(make_snapshot(scene, t, 0.1, 1.0, 0.0));
+                }
+                return out.encoder.has_value() ? out.encoder->left_speed_mps : -999.0;
+            };
+            FOGRE_CHECK_NEAR(run(2'500'000), run(5'000'000), 1e-12);
+        }
+    }
+
+    // Burst fault state machine wired into IMU/encoder/range sensors: faulted
+    // samples are delivered with valid=false / no detections and recover after
+    // the configured duration/cooldown.
+    {
+        {
+            SensorSuiteConfig config = make_sensor_config();
+            config.imu.burst_fault = BurstFaultConfig{1.0, 20'000'000, 30'000'000};
+            config.encoder.enabled = false;
+            config.range_sensors.clear();
+            RngRegistry rng(321);
+            SensorSuite suite(config, *scene, rng);
+            bool valid[6] = {};
+            for (int i = 0; i < 6; ++i) {
+                const TimeNs now = static_cast<TimeNs>(i) * 10'000'000;
+                const SensorSuiteOutput out =
+                    suite.update(make_snapshot(scene, now, 0.1, 1.0, 0.0));
+                FOGRE_CHECK(out.imu.has_value());
+                if (out.imu.has_value()) {
+                    valid[i] = out.imu->valid;
+                }
+            }
+            FOGRE_CHECK(!valid[0]);  // fault enters at t=0
+            FOGRE_CHECK(!valid[1]);  // still within 20 ms fault
+            FOGRE_CHECK(valid[2]);   // recovered at t=20 ms (recovering)
+            FOGRE_CHECK(valid[3]);
+            FOGRE_CHECK(valid[4]);
+            FOGRE_CHECK(!valid[5]);  // cooldown ended at 50 ms -> faults again
+            suite.reset(0);
+            const SensorSuiteOutput reset_out =
+                suite.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(reset_out.imu.has_value() && !reset_out.imu->valid);
+        }
+        {
+            SensorSuiteConfig config = make_sensor_config();
+            config.imu.enabled = false;
+            config.encoder.enabled = false;
+            config.range_sensors[0].burst_fault = BurstFaultConfig{1.0, 15'000'000, 0};
+            RngRegistry rng(322);
+            SensorSuite suite(config, *scene, rng);
+            const SensorSuiteOutput lost0 = suite.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(lost0.range_sensors.size() == 1);
+            if (lost0.range_sensors.size() == 1) {
+                FOGRE_CHECK(!lost0.range_sensors[0].valid);
+                FOGRE_CHECK(lost0.range_sensors[0].detections.empty());
+            }
+            const SensorSuiteOutput lost1 =
+                suite.update(make_snapshot(scene, 10'000'000, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(lost1.range_sensors.size() == 1 && !lost1.range_sensors[0].valid);
+            const SensorSuiteOutput recovered =
+                suite.update(make_snapshot(scene, 20'000'000, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(recovered.range_sensors.size() == 1);
+            if (recovered.range_sensors.size() == 1) {
+                FOGRE_CHECK(recovered.range_sensors[0].valid);
+                FOGRE_CHECK(recovered.range_sensors[0].detections.size() == 1);
+            }
+        }
+        {
+            SensorSuiteConfig config;
+            config.imu.enabled = false;
+            config.encoder.enabled = true;
+            config.encoder.period_ns = 5'000'000;
+            config.encoder.burst_fault = BurstFaultConfig{1.0, 5'000'000, 0};
+            config.range_sensors.clear();
+            RngRegistry rng(323);
+            SensorSuite suite(config, *scene, rng);
+            const SensorSuiteOutput out0 = suite.update(make_snapshot(scene, 0, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(out0.encoder.has_value() && !out0.encoder->valid);
+            const SensorSuiteOutput out1 =
+                suite.update(make_snapshot(scene, 5'000'000, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(out1.encoder.has_value() && out1.encoder->valid);
+            const SensorSuiteOutput out2 =
+                suite.update(make_snapshot(scene, 10'000'000, 0.1, 1.0, 0.0));
+            FOGRE_CHECK(out2.encoder.has_value() && !out2.encoder->valid);
+        }
+        // Invalid burst fault config rejected even when sensor disabled.
+        {
+            SensorSuiteConfig config = make_sensor_config();
+            config.imu.burst_fault.enter_probability = 1.5;
+            bool threw = false;
+            try {
+                RngRegistry rng(324);
+                SensorSuite suite(config, *scene, rng);
+                (void)suite;
+            } catch (std::invalid_argument const&) {
+                threw = true;
+            }
+            FOGRE_CHECK(threw);
+        }
     }
 
     return fogrescue::test::summary("test_sensors");

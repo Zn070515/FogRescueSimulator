@@ -66,6 +66,7 @@
 - [`adr/045-audit-fixes-sprint.md`](adr/045-audit-fixes-sprint.md) — 全面审核问题修复（FRS-39–FRS-52：异步队列/目标时序/任务生命周期、任务规则有效性、异步帧存储与安全替换、代际 Manifest 与固定/闭环重仿真、视频导出时间轴/压缩/FFmpeg 生命周期、模糊测试边界）
 - [`adr/046-experiment-integrity-sprint.md`](adr/046-experiment-integrity-sprint.md) — 端到端实验完整性与观测因果性冲刺（FRS-53–FRS-61 与 FRS-40/41 残余：Observation Tape、闭环因果快照与正式 Renderer 入口、异步提交回执/导出完整性、原子日志、时间域分离、恢复语义、不可变代际 Manifest 与资产身份、RA-015 审核回归门禁）
 - [`adr/047-feature-surface-sprint.md`](adr/047-feature-surface-sprint.md) — 文档功能面补齐冲刺（ONNX `yolo_grid` 检测后处理与夹具/Profile、`core/scene_editor` 与 Scene Workspace 离线场景参数编辑/严格校验/原子保存、Replay 倍速/录制帧步进/事件过滤搜索与验证脚本）
+- [`adr/048-sensor-stochastic-fidelity-sprint.md`](adr/048-sensor-stochastic-fidelity-sprint.md) — 传感器与随机过程真实性补齐（`PeriodicTerm`/`RandomWalkProcess`/`BurstFaultModel`、`SensorSuite` 共享源 PSD 设备扰动与突发丢失、定位随机游走/周期误差/突发故障、Manifest/重仿真重建）
 
 ## 验证报告
 
@@ -128,6 +129,7 @@
 - [`reports/2026-12-15-audit-fixes-sprint.md`](reports/2026-12-15-audit-fixes-sprint.md) — 全面审核问题修复冲刺（FRS-39–FRS-52）验证报告
 - [`reports/2026-12-16-experiment-integrity-sprint.md`](reports/2026-12-16-experiment-integrity-sprint.md) — 端到端实验完整性与观测因果性冲刺（FRS-53–FRS-61 与 FRS-40/41 残余）验证报告
 - [`reports/2026-12-16-feature-surface-sprint.md`](reports/2026-12-16-feature-surface-sprint.md) — 文档功能面补齐冲刺（ONNX 检测 / 场景参数编辑 / 回放增强）验证报告
+- [`reports/2026-12-17-sensor-stochastic-fidelity-sprint.md`](reports/2026-12-17-sensor-stochastic-fidelity-sprint.md) — 传感器与随机过程真实性补齐冲刺验证报告
 
 ## 其他文档
 

@@ -274,6 +274,15 @@ auto parse_mission(Json const& metadata, std::string const& context)
     return definition;
 }
 
+auto parse_burst_fault(Json const& object) -> BurstFaultConfig
+{
+    BurstFaultConfig fault;
+    fault.enter_probability = number_or(object, "enter_probability", 0.0);
+    fault.fault_duration_ns = static_cast<DurationNs>(i64_or(object, "fault_duration_ns", 0));
+    fault.recovery_delay_ns = static_cast<DurationNs>(i64_or(object, "recovery_delay_ns", 0));
+    return fault;
+}
+
 auto parse_sensors(Json const& run, std::string const& context) -> std::optional<SensorSuiteConfig>
 {
     const Json sensors = object_or(run, "sensors");
@@ -290,6 +299,7 @@ auto parse_sensors(Json const& run, std::string const& context) -> std::optional
     suite.imu.gyro_bias_ou_sigma_radps = number_or(imu, "gyro_bias_ou_sigma_radps", 0.0);
     suite.imu.gyro_bias_ou_tau_s = number_or(imu, "gyro_bias_ou_tau_s", 5.0);
     suite.imu.gravity_mps2 = number_or(imu, "gravity_mps2", 9.80665);
+    suite.imu.burst_fault = parse_burst_fault(object_or(imu, "burst_fault"));
 
     const Json encoder = object_or(sensors, "encoder");
     suite.encoder.enabled = bool_or(encoder, "enabled", false);
@@ -297,6 +307,7 @@ auto parse_sensors(Json const& run, std::string const& context) -> std::optional
     suite.encoder.ticks_per_meter = number_or(encoder, "ticks_per_meter", 1000.0);
     suite.encoder.track_width_m = number_or(encoder, "track_width_m", 0.0);
     suite.encoder.speed_noise_sigma_mps = number_or(encoder, "speed_noise_sigma_mps", 0.0);
+    suite.encoder.burst_fault = parse_burst_fault(object_or(encoder, "burst_fault"));
 
     for (const Json& item : array_or(sensors, "range_sensors")) {
         if (!item.is_object()) {
@@ -318,11 +329,29 @@ auto parse_sensors(Json const& run, std::string const& context) -> std::optional
         range.range_noise_sigma_m = number_or(item, "range_noise_sigma_m", 0.0);
         range.bearing_noise_sigma_rad = number_or(item, "bearing_noise_sigma_rad", 0.0);
         range.dropout_probability = number_or(item, "dropout_probability", 0.0);
+        range.burst_fault = parse_burst_fault(object_or(item, "burst_fault"));
         suite.range_sensors.push_back(std::move(range));
     }
     const Json fog = object_or(sensors, "atmospheric_fog");
     suite.atmospheric_fog.enabled = bool_or(fog, "enabled", false);
     suite.atmospheric_fog.extinction_per_m = number_or(fog, "extinction_per_m", 0.0);
+    const Json shared = object_or(sensors, "shared_disturbance");
+    suite.shared_disturbance.enabled = bool_or(shared, "enabled", false);
+    suite.shared_disturbance.period_ns =
+        static_cast<DurationNs>(i64_or(shared, "period_ns", 10'000'000));
+    for (const Json& row : array_or(shared, "covariance")) {
+        if (!row.is_array()) {
+            fail(context + ": sensors.shared_disturbance.covariance rows must be arrays");
+        }
+        std::vector<double> values;
+        for (const Json& value : row) {
+            if (!value.is_number()) {
+                fail(context + ": sensors.shared_disturbance.covariance entries must be numbers");
+            }
+            values.push_back(value.get<double>());
+        }
+        suite.shared_disturbance.covariance.push_back(std::move(values));
+    }
     suite.max_sample_age_ns = static_cast<DurationNs>(i64_or(sensors, "max_sample_age_ns", 0));
     return suite;
 }
@@ -347,6 +376,17 @@ auto parse_localization(Json const& run, std::string const& context)
     config.yaw_drift_ou_sigma_rad = number_or(loc, "yaw_drift_ou_sigma_rad", 0.0);
     config.drift_ou_tau_s = number_or(loc, "drift_ou_tau_s", 10.0);
     config.dropout_probability = number_or(loc, "dropout_probability", 0.0);
+    config.position_random_walk_q_m_per_sqrt_s =
+        number_or(loc, "position_random_walk_q_m_per_sqrt_s", 0.0);
+    config.yaw_random_walk_q_rad_per_sqrt_s =
+        number_or(loc, "yaw_random_walk_q_rad_per_sqrt_s", 0.0);
+    const Json periodic = object_or(loc, "periodic_error");
+    config.periodic_error.x_amplitude_m = number_or(periodic, "x_amplitude_m", 0.0);
+    config.periodic_error.y_amplitude_m = number_or(periodic, "y_amplitude_m", 0.0);
+    config.periodic_error.yaw_amplitude_rad = number_or(periodic, "yaw_amplitude_rad", 0.0);
+    config.periodic_error.period_s = number_or(periodic, "period_s", 1.0);
+    config.periodic_error.phase_rad = number_or(periodic, "phase_rad", 0.0);
+    config.burst_fault = parse_burst_fault(object_or(loc, "burst_fault"));
     (void)context;
     return config;
 }

@@ -38,8 +38,51 @@ auto angle_difference(double target, double reference) noexcept -> double
     return diff - kPi;
 }
 
+void validate_burst_fault(BurstFaultConfig const& fault, char const* device)
+{
+    if (!finite(fault.enter_probability) || fault.enter_probability < 0.0 ||
+        fault.enter_probability > 1.0) {
+        throw std::invalid_argument(std::string("invalid ") + device +
+                                    " burst fault enter_probability (must be in [0, 1])");
+    }
+    if (fault.fault_duration_ns < 0 || fault.recovery_delay_ns < 0) {
+        throw std::invalid_argument(std::string("invalid ") + device +
+                                    " burst fault durations (must be non-negative)");
+    }
+}
+
+auto burst_fault_active(BurstFaultConfig const& fault) noexcept -> bool
+{
+    return fault.enter_probability > 0.0;
+}
+
+void validate_shared_disturbance(SensorSharedDisturbanceConfig const& disturbance)
+{
+    if (!disturbance.enabled) {
+        return;
+    }
+    if (disturbance.period_ns <= 0) {
+        throw std::invalid_argument("shared sensor disturbance period must be positive");
+    }
+    if (disturbance.covariance.size() != kSensorSharedDisturbanceChannelCount) {
+        throw std::invalid_argument(
+            "shared sensor disturbance covariance must be 8x8 ordered by "
+            "SensorDisturbanceChannel");
+    }
+    for (auto const& row : disturbance.covariance) {
+        if (row.size() != kSensorSharedDisturbanceChannelCount) {
+            throw std::invalid_argument(
+                "shared sensor disturbance covariance must be 8x8 ordered by "
+                "SensorDisturbanceChannel");
+        }
+    }
+}
+
 void validate_config(SensorSuiteConfig const& config)
 {
+    validate_shared_disturbance(config.shared_disturbance);
+    validate_burst_fault(config.imu.burst_fault, "IMU");
+    validate_burst_fault(config.encoder.burst_fault, "encoder");
     if (!finite(config.imu.accel_noise_sigma_mps2) || config.imu.accel_noise_sigma_mps2 < 0.0 ||
         !finite(config.imu.gyro_noise_sigma_radps) || config.imu.gyro_noise_sigma_radps < 0.0 ||
         !finite(config.imu.gyro_bias_radps) || !finite(config.imu.gyro_bias_ou_sigma_radps) ||
@@ -64,6 +107,7 @@ void validate_config(SensorSuiteConfig const& config)
         throw std::invalid_argument("invalid encoder sensor configuration");
     }
     for (auto const& range : config.range_sensors) {
+        validate_burst_fault(range.burst_fault, "range sensor");
         if (range.id.empty() || range.period_ns <= 0 || range.beam_count <= 0 ||
             !finite(range.mount_forward_m) || !finite(range.mount_left_m) ||
             !finite(range.mount_height_m) || !finite(range.beam_angle_rad) ||
@@ -125,11 +169,29 @@ SensorSuite::SensorSuite(SensorSuiteConfig config, SceneDefinition const& scene,
         gyro_ou_.emplace(ou_config, rng_->random_stream("sensor_imu_gyro_ou"));
         use_gyro_ou_ = true;
     }
+    if (config_.imu.enabled && burst_fault_active(config_.imu.burst_fault)) {
+        imu_fault_.emplace(config_.imu.burst_fault, rng_->random_stream("sensor_imu_fault"));
+    }
+    if (config_.encoder.enabled && burst_fault_active(config_.encoder.burst_fault)) {
+        encoder_fault_.emplace(config_.encoder.burst_fault,
+                               rng_->random_stream("sensor_encoder_fault"));
+    }
     for (auto const& range : config_.range_sensors) {
         RangeRuntimeState state;
         state.config = range;
         state.stream = &rng_->random_stream("sensor_range_" + range.id);
-        range_states_.push_back(state);
+        if (range.enabled && burst_fault_active(range.burst_fault)) {
+            state.fault.emplace(range.burst_fault,
+                                rng_->random_stream("sensor_range_fault_" + range.id));
+        }
+        range_states_.push_back(std::move(state));
+    }
+    if (config_.shared_disturbance.enabled) {
+        shared_disturbance_source_ = std::make_unique<CorrelatedGaussianSource>(
+            config_.shared_disturbance.covariance,
+            rng_->random_stream("sensor_shared_disturbance"));
+        shared_disturbance_values_.assign(kSensorSharedDisturbanceChannelCount, 0.0);
+        shared_disturbance_period_ns_ = config_.shared_disturbance.period_ns;
     }
     reset(0);
 }
@@ -139,10 +201,23 @@ void SensorSuite::reset(TimeNs start_ns, std::optional<Pose2D> initial_pose)
     reset_time_ns_ = start_ns;
     next_imu_ns_ = start_ns;
     next_encoder_ns_ = start_ns;
+    if (imu_fault_.has_value()) {
+        imu_fault_->reset(start_ns);
+    }
+    if (encoder_fault_.has_value()) {
+        encoder_fault_->reset(start_ns);
+    }
     for (auto& state : range_states_) {
         state.next_sample_ns = start_ns;
         state.cached.reset();
+        if (state.fault.has_value()) {
+            state.fault->reset(start_ns);
+        }
     }
+    if (shared_disturbance_source_ != nullptr) {
+        std::fill(shared_disturbance_values_.begin(), shared_disturbance_values_.end(), 0.0);
+    }
+    next_shared_disturbance_ns_ = start_ns;
     previous_pose_ = initial_pose;
     previous_time_ns_ = start_ns;
     previous_speed_mps_ = 0.0;
@@ -181,6 +256,25 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
     const TimeNs now = snapshot->simulation_time_ns;
     const Pose2D pose = snapshot->physical.vehicle_pose;
 
+    // Shared-source correlated device disturbance: sampled on a fixed period
+    // grid independent of the physics step and held between periods.
+    if (shared_disturbance_source_ != nullptr &&
+        next_shared_disturbance_ns_ != std::numeric_limits<TimeNs>::max()) {
+        while (next_shared_disturbance_ns_ <= now) {
+            shared_disturbance_values_ = shared_disturbance_source_->sample();
+            if (next_shared_disturbance_ns_ >
+                std::numeric_limits<TimeNs>::max() - shared_disturbance_period_ns_) {
+                next_shared_disturbance_ns_ = std::numeric_limits<TimeNs>::max();
+                break;
+            }
+            next_shared_disturbance_ns_ += shared_disturbance_period_ns_;
+        }
+    }
+    const auto disturbance = [&](SensorDisturbanceChannel channel) noexcept -> double {
+        const auto index = static_cast<std::size_t>(channel);
+        return index < shared_disturbance_values_.size() ? shared_disturbance_values_[index] : 0.0;
+    };
+
     double speed_mps = 0.0;
     double yaw_rate_radps = 0.0;
     if (previous_pose_.has_value() && now > previous_time_ns_) {
@@ -213,21 +307,23 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         has_imu_sample_ = true;
         const double ou_bias =
             use_gyro_ou_ && gyro_ou_.has_value() ? gyro_ou_->sample(sample_dt_ns) : 0.0;
+        const bool lost = imu_fault_.has_value() && imu_fault_->on_sample(now);
         ImuSample sample;
         sample.sample_time_ns = now;
         sample.delivery_time_ns = now;
-        sample.valid = true;
+        sample.valid = !lost;
         sample.accel_forward_mps2 =
-            accel_forward_mps2 +
+            accel_forward_mps2 + disturbance(SensorDisturbanceChannel::kImuAccelForward) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.accel_left_mps2 =
-            speed_mps * yaw_rate_radps +
+            speed_mps * yaw_rate_radps + disturbance(SensorDisturbanceChannel::kImuAccelLeft) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.accel_up_mps2 =
-            config_.imu.gravity_mps2 +
+            config_.imu.gravity_mps2 + disturbance(SensorDisturbanceChannel::kImuAccelUp) +
             sample_gaussian(imu_accel_stream_, config_.imu.accel_noise_sigma_mps2);
         sample.gyro_yaw_radps =
             yaw_rate_radps + config_.imu.gyro_bias_radps + ou_bias +
+            disturbance(SensorDisturbanceChannel::kImuGyroYaw) +
             sample_gaussian(imu_gyro_stream_, config_.imu.gyro_noise_sigma_radps);
         cached_imu_ = sample;
         output.imu_fresh = true;
@@ -250,20 +346,21 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
             dt_s > 0.0 ? (right_distance_total_m_ - last_sampled_right_distance_m_) / dt_s : 0.0;
         last_sampled_left_distance_m_ = left_distance_total_m_;
         last_sampled_right_distance_m_ = right_distance_total_m_;
+        const bool lost = encoder_fault_.has_value() && encoder_fault_->on_sample(now);
         EncoderSample sample;
         sample.sample_time_ns = now;
         sample.delivery_time_ns = now;
-        sample.valid = true;
+        sample.valid = !lost;
         sample.left_ticks = left_ticks_;
         sample.right_ticks = right_ticks_;
         sample.left_distance_m = static_cast<double>(left_ticks_) / config_.encoder.ticks_per_meter;
         sample.right_distance_m =
             static_cast<double>(right_ticks_) / config_.encoder.ticks_per_meter;
         sample.left_speed_mps =
-            left_speed_ideal +
+            left_speed_ideal + disturbance(SensorDisturbanceChannel::kEncoderLeftSpeed) +
             sample_gaussian(encoder_stream_, config_.encoder.speed_noise_sigma_mps);
         sample.right_speed_mps =
-            right_speed_ideal +
+            right_speed_ideal + disturbance(SensorDisturbanceChannel::kEncoderRightSpeed) +
             sample_gaussian(encoder_stream_, config_.encoder.speed_noise_sigma_mps);
         cached_encoder_ = sample;
         output.encoder_fresh = true;
@@ -280,6 +377,12 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
         sample.sample_time_ns = now;
         sample.delivery_time_ns = now;
         sample.valid = true;
+        if (state.fault.has_value() && state.fault->on_sample(now)) {
+            sample.valid = false;
+            state.cached = std::move(sample);
+            output.range_fresh = true;
+            continue;
+        }
 
         const double cos_yaw = std::cos(pose.yaw_rad);
         const double sin_yaw = std::sin(pose.yaw_rad);
@@ -335,10 +438,11 @@ auto SensorSuite::update(WorldSnapshot const& snapshot) -> SensorSuiteOutput
                 continue;
             }
             RangeDetection detection;
-            detection.range_m =
-                best_range + sample_gaussian(state.stream, state.config.range_noise_sigma_m);
+            detection.range_m = best_range + disturbance(SensorDisturbanceChannel::kRangeOffsetM) +
+                                sample_gaussian(state.stream, state.config.range_noise_sigma_m);
             detection.bearing_rad =
-                offset + sample_gaussian(state.stream, state.config.bearing_noise_sigma_rad);
+                offset + disturbance(SensorDisturbanceChannel::kRangeBearingOffsetRad) +
+                sample_gaussian(state.stream, state.config.bearing_noise_sigma_rad);
             sample.detections.push_back(detection);
         }
         state.cached = sample;

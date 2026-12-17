@@ -1,15 +1,25 @@
 // Acceptance A05: exact OU discretization and shared-source covariance sampling.
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
 #include "check.hpp"
 #include "fogrescue/core/ou_noise.hpp"
 
+using fogrescue::core::BurstFaultConfig;
+using fogrescue::core::BurstFaultModel;
+using fogrescue::core::BurstFaultState;
 using fogrescue::core::CorrelatedGaussianSource;
+using fogrescue::core::DurationNs;
 using fogrescue::core::OuNoiseConfig;
 using fogrescue::core::OuProcess;
+using fogrescue::core::PeriodicTerm;
+using fogrescue::core::PeriodicTermConfig;
 using fogrescue::core::RandomStream;
+using fogrescue::core::RandomWalkConfig;
+using fogrescue::core::RandomWalkProcess;
+using fogrescue::core::TimeNs;
 
 namespace {
 
@@ -222,6 +232,150 @@ int main()
                 FOGRE_CHECK_NEAR(sample[0], sample[1], 1e-12);
             }
         }
+    }
+
+    // Periodic disturbance: deterministic sine with validation and zero-amplitude identity.
+    {
+        constexpr double kPi = 3.14159265358979323846;
+        PeriodicTerm term(PeriodicTermConfig{2.0, 0.5, 0.25});
+        FOGRE_CHECK(term.config().amplitude == 2.0);
+        FOGRE_CHECK_NEAR(term.value_at(0), 2.0 * std::sin(0.25), 1e-12);
+        // 0.5 Hz period = 2 s -> quarter period (0.5 s) advances phase by pi/2.
+        FOGRE_CHECK_NEAR(term.value_at(500'000'000), 2.0 * std::sin(0.25 + kPi / 2.0), 1e-12);
+        FOGRE_CHECK_NEAR(term.value_at(2'000'000'000), 2.0 * std::sin(0.25), 1e-12);
+        PeriodicTerm zero(PeriodicTermConfig{});
+        FOGRE_CHECK(zero.value_at(123'456'789) == 0.0);
+        FOGRE_CHECK(
+            throws_invalid_argument([] { PeriodicTerm bad(PeriodicTermConfig{-1.0, 1.0, 0.0}); }));
+        FOGRE_CHECK(
+            throws_invalid_argument([] { PeriodicTerm bad(PeriodicTermConfig{1.0, -1.0, 0.0}); }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            PeriodicTerm bad(
+                PeriodicTermConfig{1.0, 1.0, std::numeric_limits<double>::quiet_NaN()});
+        }));
+    }
+
+    // Random walk: increment = q * sqrt(dt) * xi, zero q identity without RNG.
+    {
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            RandomWalkProcess bad(RandomWalkConfig{-1.0}, stream);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            RandomWalkProcess bad(RandomWalkConfig{std::numeric_limits<double>::infinity()},
+                                  stream);
+        }));
+        RandomStream zero_stream(555);
+        RandomStream fresh(555);
+        RandomWalkProcess zero(RandomWalkConfig{0.0}, zero_stream);
+        for (int i = 0; i < 50; ++i) {
+            FOGRE_CHECK(zero.sample(10'000'000) == 0.0);
+        }
+        FOGRE_CHECK(zero_stream.next_u64() == fresh.next_u64());
+
+        RandomStream stream_a(77);
+        RandomStream stream_b(77);
+        RandomWalkProcess walk_a(RandomWalkConfig{0.5}, stream_a);
+        RandomWalkProcess walk_b(RandomWalkConfig{0.5}, stream_b);
+        FOGRE_CHECK(walk_a.value() == 0.0);
+        FOGRE_CHECK(walk_a.sample(0) == 0.0);
+        bool negative_dt = false;
+        try {
+            (void)walk_a.sample(-1);
+        } catch (std::invalid_argument const&) {
+            negative_dt = true;
+        }
+        FOGRE_CHECK(negative_dt);
+        for (int i = 0; i < 64; ++i) {
+            FOGRE_CHECK(walk_a.sample(10'000'000) == walk_b.sample(10'000'000));
+        }
+        // Variance after T seconds with N steps of dt: q^2 * T. Estimate from
+        // independent 10-step paths (each trial resets the walk value to 0).
+        constexpr int kTrials = 20000;
+        constexpr int kStepsPerTrial = 10;
+        constexpr double kTotalSeconds = 10.0;
+        RandomStream stat_stream(2026);
+        RandomWalkProcess walk(RandomWalkConfig{0.25}, stat_stream);
+        const fogrescue::core::DurationNs kDt =
+            static_cast<fogrescue::core::DurationNs>(kTotalSeconds * 1.0e9 / kStepsPerTrial);
+        double sum_sq = 0.0;
+        for (int trial = 0; trial < kTrials; ++trial) {
+            walk.reset(0.0);
+            double value = 0.0;
+            for (int step = 0; step < kStepsPerTrial; ++step) {
+                value = walk.sample(kDt);
+            }
+            sum_sq += value * value;
+        }
+        FOGRE_CHECK_NEAR(sum_sq / kTrials, 0.25 * 0.25 * kTotalSeconds, 0.03);
+        walk.reset(1.5);
+        FOGRE_CHECK(walk.value() == 1.5);
+        FOGRE_CHECK(walk.sample(0) == 1.5);
+    }
+
+    // Burst fault state machine: probability, duration, recovery cooldown and reset.
+    {
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            BurstFaultModel bad(BurstFaultConfig{1.5, 0, 0}, stream);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            BurstFaultModel bad(BurstFaultConfig{-0.1, 0, 0}, stream);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            BurstFaultModel bad(BurstFaultConfig{0.5, -1, 0}, stream);
+        }));
+        FOGRE_CHECK(throws_invalid_argument([] {
+            RandomStream stream(1);
+            BurstFaultModel bad(BurstFaultConfig{0.5, 0, -1}, stream);
+        }));
+
+        // Zero probability never faults and never consumes RNG.
+        RandomStream idle_stream(321);
+        RandomStream fresh(321);
+        BurstFaultModel idle(BurstFaultConfig{0.0, 10'000'000, 5'000'000}, idle_stream);
+        for (int i = 0; i < 32; ++i) {
+            FOGRE_CHECK(!idle.on_sample(static_cast<fogrescue::core::TimeNs>(i) * 1'000'000));
+        }
+        FOGRE_CHECK(idle_stream.next_u64() == fresh.next_u64());
+
+        // Deterministic machine with probability 1: fault at t=0 for 20 ms, sample
+        // at 10 ms still lost, sample at 20 ms valid while recovering, recovery
+        // ends at 50 ms and the next healthy sample faults again.
+        RandomStream stream(42);
+        BurstFaultModel model(BurstFaultConfig{1.0, 20'000'000, 30'000'000}, stream);
+        FOGRE_CHECK(model.state() == BurstFaultState::kHealthy);
+        FOGRE_CHECK(model.on_sample(0));  // enters Fault at 0, lost
+        FOGRE_CHECK(model.state() == BurstFaultState::kFault);
+        FOGRE_CHECK(model.on_sample(10'000'000));   // still Fault, lost
+        FOGRE_CHECK(!model.on_sample(20'000'000));  // fault ended -> Recovering, valid
+        FOGRE_CHECK(model.state() == BurstFaultState::kRecovering);
+        FOGRE_CHECK(!model.on_sample(30'000'000));  // Recovering, valid, no re-entry
+        FOGRE_CHECK(model.state() == BurstFaultState::kRecovering);
+        FOGRE_CHECK(!model.on_sample(40'000'000));
+        FOGRE_CHECK(model.on_sample(50'000'000));  // Healthy again -> fault re-enters
+        FOGRE_CHECK(model.state() == BurstFaultState::kFault);
+        model.reset(0);
+        FOGRE_CHECK(model.state() == BurstFaultState::kHealthy);
+        FOGRE_CHECK(model.on_sample(0));
+        FOGRE_CHECK(model.config().fault_duration_ns == 20'000'000);
+
+        // Zero durations: one-sample fault, immediate return to Healthy (no cooldown).
+        RandomStream zero_duration_stream(43);
+        BurstFaultModel pulse(BurstFaultConfig{1.0, 0, 0}, zero_duration_stream);
+        FOGRE_CHECK(pulse.on_sample(1'000'000));
+        FOGRE_CHECK(!pulse.on_sample(1'000'000));
+        FOGRE_CHECK(pulse.state() == BurstFaultState::kHealthy);
+
+        // Saturation at max timestamp does not overflow.
+        RandomStream sat_stream(44);
+        BurstFaultModel sat(BurstFaultConfig{1.0, std::numeric_limits<DurationNs>::max(), 0},
+                            sat_stream);
+        FOGRE_CHECK(sat.on_sample(std::numeric_limits<TimeNs>::max() - 10));
+        FOGRE_CHECK(!sat.on_sample(std::numeric_limits<TimeNs>::max()));
     }
 
     return fogrescue::test::summary("test_ou_noise");

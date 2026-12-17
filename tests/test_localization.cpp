@@ -13,6 +13,7 @@
 #include "fogrescue/core/random.hpp"
 #include "fogrescue/core/runtime.hpp"
 
+using fogrescue::core::BurstFaultConfig;
 using fogrescue::core::Frame;
 using fogrescue::core::FrameSubmissionResult;
 using fogrescue::core::LocalizationConfig;
@@ -359,6 +360,180 @@ int main()
         FOGRE_CHECK(algorithm.last.valid);
         FOGRE_CHECK_NEAR(algorithm.last.x_m, 10.0, 1e-9);
         FOGRE_CHECK_NEAR(exposed_runtime.current_snapshot()->physical.vehicle_pose.x_m, 0.0, 1e-12);
+    }
+
+    // Periodic error, random-walk drift and burst fault state machine (docs/04).
+    {
+        auto rejects = [](LocalizationConfig const& config) {
+            try {
+                RngRegistry rng(1);
+                LocalizationPipeline pipeline(config, rng);
+                (void)pipeline;
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+
+        // Deterministic periodic error: amplitude * sin(2*pi*elapsed/period + phase).
+        {
+            LocalizationConfig config = make_config();
+            config.period_ns = 100'000'000;
+            config.latency_ns = 0;
+            config.periodic_error.x_amplitude_m = 0.5;
+            config.periodic_error.y_amplitude_m = 0.25;
+            config.periodic_error.yaw_amplitude_rad = 0.2;
+            config.periodic_error.period_s = 0.4;
+            config.periodic_error.phase_rad = 0.0;
+            RngRegistry rng(101);
+            LocalizationPipeline pipeline(config, rng);
+            pipeline.reset(0, Pose2D{0.0, 0.0, 0.0});
+            const auto at0 = pipeline.update(0);
+            FOGRE_CHECK(at0.has_value() && at0->valid);
+            if (at0.has_value()) {
+                FOGRE_CHECK_NEAR(at0->x_m, 0.0, 1e-12);
+                FOGRE_CHECK_NEAR(at0->y_m, 0.0, 1e-12);
+                FOGRE_CHECK_NEAR(at0->yaw_rad, 0.0, 1e-12);
+            }
+            // t=100 ms is a quarter of the 400 ms period -> sin(pi/2)=1.
+            const auto at100 = pipeline.update(100'000'000);
+            FOGRE_CHECK(at100.has_value() && at100->valid);
+            if (at100.has_value()) {
+                FOGRE_CHECK_NEAR(at100->x_m, 0.5, 1e-9);
+                FOGRE_CHECK_NEAR(at100->y_m, 0.25, 1e-9);
+                FOGRE_CHECK_NEAR(at100->yaw_rad, 0.2, 1e-9);
+            }
+            // t=200 ms is half a period -> sin(pi)=0.
+            const auto at200 = pipeline.update(200'000'000);
+            FOGRE_CHECK(at200.has_value() && at200->valid);
+            if (at200.has_value()) {
+                FOGRE_CHECK_NEAR(at200->x_m, 0.0, 1e-9);
+                FOGRE_CHECK_NEAR(at200->y_m, 0.0, 1e-9);
+                FOGRE_CHECK_NEAR(at200->yaw_rad, 0.0, 1e-9);
+            }
+            // Reset restarts the periodic phase at t=start_ns.
+            pipeline.reset(5'000'000'000, Pose2D{0.0, 0.0, 0.0});
+            const auto after_reset = pipeline.update(5'000'000'000);
+            FOGRE_CHECK(after_reset.has_value() && after_reset->valid);
+            if (after_reset.has_value()) {
+                FOGRE_CHECK_NEAR(after_reset->x_m, 0.0, 1e-9);
+            }
+        }
+
+        // Random walk: deterministic increments per seed, reset clears state,
+        // zero q is an identity.
+        {
+            LocalizationConfig config = make_config();
+            config.period_ns = 100'000'000;
+            config.latency_ns = 0;
+            config.position_random_walk_q_m_per_sqrt_s = 1.0;
+            config.yaw_random_walk_q_rad_per_sqrt_s = 0.5;
+            RngRegistry rng_a(202);
+            RngRegistry rng_b(202);
+            LocalizationPipeline a(config, rng_a);
+            LocalizationPipeline b(config, rng_b);
+            a.reset(0, Pose2D{0.0, 0.0, 0.0});
+            b.reset(0, Pose2D{0.0, 0.0, 0.0});
+            const auto a0 = a.update(0);
+            const auto b0 = b.update(0);
+            FOGRE_CHECK(a0.has_value() && a0->valid);
+            if (a0.has_value()) {
+                FOGRE_CHECK_NEAR(a0->x_m, 0.0, 1e-12);
+            }
+            bool moved = false;
+            for (int i = 1; i <= 4; ++i) {
+                const TimeNs now = static_cast<TimeNs>(i) * 100'000'000;
+                const auto sa = a.update(now);
+                const auto sb = b.update(now);
+                FOGRE_CHECK(sa.has_value() && sb.has_value());
+                if (sa.has_value() && sb.has_value()) {
+                    FOGRE_CHECK(sa->x_m == sb->x_m);
+                    FOGRE_CHECK(sa->y_m == sb->y_m);
+                    FOGRE_CHECK(sa->yaw_rad == sb->yaw_rad);
+                    if (std::fabs(sa->x_m) > 1e-6) {
+                        moved = true;
+                    }
+                }
+            }
+            FOGRE_CHECK(moved);
+            a.reset(0, Pose2D{0.0, 0.0, 0.0});
+            const auto reset_sample = a.update(0);
+            FOGRE_CHECK(reset_sample.has_value());
+            if (reset_sample.has_value()) {
+                FOGRE_CHECK_NEAR(reset_sample->x_m, 0.0, 1e-12);
+                FOGRE_CHECK_NEAR(reset_sample->y_m, 0.0, 1e-12);
+                FOGRE_CHECK_NEAR(reset_sample->yaw_rad, 0.0, 1e-12);
+            }
+            LocalizationConfig zero_walk = config;
+            zero_walk.position_random_walk_q_m_per_sqrt_s = 0.0;
+            zero_walk.yaw_random_walk_q_rad_per_sqrt_s = 0.0;
+            RngRegistry rng_c(203);
+            LocalizationPipeline c(zero_walk, rng_c);
+            c.reset(0, Pose2D{0.0, 0.0, 0.0});
+            for (int i = 1; i <= 3; ++i) {
+                const auto sc = c.update(static_cast<TimeNs>(i) * 100'000'000);
+                FOGRE_CHECK(sc.has_value() && sc->valid);
+                if (sc.has_value()) {
+                    FOGRE_CHECK_NEAR(sc->x_m, 0.0, 1e-12);
+                    FOGRE_CHECK_NEAR(sc->yaw_rad, 0.0, 1e-12);
+                }
+            }
+        }
+
+        // Burst fault: same Healthy -> Fault -> Recovering -> Healthy timing as sensors.
+        {
+            LocalizationConfig config = make_config();
+            config.period_ns = 10'000'000;
+            config.latency_ns = 10'000'000;
+            config.burst_fault = BurstFaultConfig{1.0, 20'000'000, 30'000'000};
+            RngRegistry rng(303);
+            LocalizationPipeline pipeline(config, rng);
+            pipeline.reset(0, Pose2D{0.0, 0.0, 0.0});
+            bool valid[6] = {};
+            for (int i = 0; i < 6; ++i) {
+                const TimeNs now = static_cast<TimeNs>(i) * 10'000'000;
+                pipeline.observe(now, Pose2D{0.0, 0.0, 0.0});
+                const auto sample = pipeline.update(now);
+                FOGRE_CHECK(sample.has_value());
+                if (sample.has_value()) {
+                    valid[i] = sample->valid;
+                }
+            }
+            FOGRE_CHECK(!valid[0]);
+            FOGRE_CHECK(!valid[1]);
+            FOGRE_CHECK(valid[2]);
+            FOGRE_CHECK(valid[3]);
+            FOGRE_CHECK(valid[4]);
+            FOGRE_CHECK(!valid[5]);
+            pipeline.reset(0, Pose2D{0.0, 0.0, 0.0});
+            const auto first = pipeline.update(0);
+            FOGRE_CHECK(first.has_value() && !first->valid);
+        }
+
+        // Validation of new fields.
+        {
+            LocalizationConfig bad = make_config();
+            bad.position_random_walk_q_m_per_sqrt_s = -1.0;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.yaw_random_walk_q_rad_per_sqrt_s = -0.1;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.periodic_error.x_amplitude_m = -0.1;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.periodic_error.yaw_amplitude_rad = -0.1;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.periodic_error.period_s = 0.0;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.burst_fault.enter_probability = 1.5;
+            FOGRE_CHECK(rejects(bad));
+            bad = make_config();
+            bad.burst_fault.fault_duration_ns = -1;
+            FOGRE_CHECK(rejects(bad));
+        }
     }
 
     return fogrescue::test::summary("test_localization");

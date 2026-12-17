@@ -30,6 +30,17 @@ struct LocalizationSample
     double yaw_rad = 0.0;
 };
 
+/// Experimental deterministic periodic localization error (docs/04): each axis
+/// adds amplitude * sin(2*pi*(elapsed/period_s) + phase_rad). Uncalibrated.
+struct LocalizationPeriodicErrorConfig
+{
+    double x_amplitude_m = 0.0;
+    double y_amplitude_m = 0.0;
+    double yaw_amplitude_rad = 0.0;
+    double period_s = 1.0;
+    double phase_rad = 0.0;
+};
+
 struct LocalizationConfig
 {
     bool enabled = false;
@@ -47,6 +58,13 @@ struct LocalizationConfig
     double yaw_drift_ou_sigma_rad = 0.0;
     double drift_ou_tau_s = 10.0;
     double dropout_probability = 0.0;
+    /// Random-walk drift (docs/04: increment = q * sqrt(dt) * xi); zero disables.
+    double position_random_walk_q_m_per_sqrt_s = 0.0;
+    double yaw_random_walk_q_rad_per_sqrt_s = 0.0;
+    /// Deterministic periodic error term (zero amplitudes disable it).
+    LocalizationPeriodicErrorConfig periodic_error{};
+    /// Experimental anomaly/burst/loss state machine (default disabled).
+    BurstFaultConfig burst_fault{};
 };
 
 /// Independent off-board localization chain. Records a bounded history of
@@ -87,8 +105,16 @@ class LocalizationPipeline
     std::optional<OuProcess> drift_x_;
     std::optional<OuProcess> drift_y_;
     std::optional<OuProcess> drift_yaw_;
+    std::optional<RandomWalkProcess> rw_x_;
+    std::optional<RandomWalkProcess> rw_y_;
+    std::optional<RandomWalkProcess> rw_yaw_;
+    std::optional<PeriodicTerm> periodic_x_;
+    std::optional<PeriodicTerm> periodic_y_;
+    std::optional<PeriodicTerm> periodic_yaw_;
+    std::optional<BurstFaultModel> burst_fault_;
     std::deque<HistoryEntry> history_;
     TimeNs next_sample_ns_ = 0;
+    TimeNs reset_time_ns_ = 0;
     TimeNs last_sample_time_ns_ = 0;
     bool has_last_sample_ = false;
 };
