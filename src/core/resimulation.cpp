@@ -397,7 +397,7 @@ auto parse_localization_fusion(Json const& run) -> std::optional<LocalizationFus
     if (!loc.contains("fusion") || !loc.at("fusion").is_object()) {
         return std::nullopt;
     }
-    const Json fusion = loc.at("fusion");
+    const Json& fusion = loc.at("fusion");
     LocalizationFusionConfig config;
     config.enabled = bool_or(fusion, "enabled", false);
     config.position_gain = number_or(fusion, "position_gain", 0.3);
