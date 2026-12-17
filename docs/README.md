@@ -69,6 +69,7 @@
 - [`adr/048-sensor-stochastic-fidelity-sprint.md`](adr/048-sensor-stochastic-fidelity-sprint.md) — 传感器与随机过程真实性补齐（`PeriodicTerm`/`RandomWalkProcess`/`BurstFaultModel`、`SensorSuite` 共享源 PSD 设备扰动与突发丢失、定位随机游走/周期误差/突发故障、Manifest/重仿真重建）
 - [`adr/049-world-interactions-sprint.md`](adr/049-world-interactions-sprint.md) — 世界交互补齐（实体足迹重叠几何、实体-实体重叠沿触发事件、Runtime/Workbench/Manifest/重仿真集成、`avoid_entities` 离散避让行为）
 - [`adr/050-localization-fusion-sprint.md`](adr/050-localization-fusion-sprint.md) — 场外定位融合实验模型（`LocalizationFusion` 延迟互补校正 + 编码器/IMU 航位推算、Runtime/Workbench/Manifest/重仿真集成）
+- [`adr/051-loongson-target-chip-profile.md`](adr/051-loongson-target-chip-profile.md) — 龙芯 2K0300/2K0301 目标芯片参考画像、资源/能力检查与目标时序频率缩放（`core/target_chip`、`TargetTimingConfig` 芯片字段、CLI/Workbench/Manifest/重仿真）
 
 ## 验证报告
 
@@ -134,6 +135,7 @@
 - [`reports/2026-12-17-sensor-stochastic-fidelity-sprint.md`](reports/2026-12-17-sensor-stochastic-fidelity-sprint.md) — 传感器与随机过程真实性补齐冲刺验证报告
 - [`reports/2026-12-17-world-interactions-sprint.md`](reports/2026-12-17-world-interactions-sprint.md) — 世界交互补齐冲刺（实体-实体重叠事件与实体避让）验证报告
 - [`reports/2026-12-17-localization-fusion-sprint.md`](reports/2026-12-17-localization-fusion-sprint.md) — 场外定位融合实验模型验证报告
+- [`reports/2026-12-17-loongson-chip-profile-sprint.md`](reports/2026-12-17-loongson-chip-profile-sprint.md) — 龙芯目标芯片画像与目标时序频率缩放冲刺验证报告
 
 ## 其他文档
 

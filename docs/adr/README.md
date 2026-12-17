@@ -51,3 +51,4 @@
 | [048](048-sensor-stochastic-fidelity-sprint.md) | 传感器与随机过程真实性补齐（共享源扰动、突发丢失、随机游走、周期项） | Accepted | 2026-12-17 | `PeriodicTerm`/`RandomWalkProcess`/`BurstFaultModel`、`SensorSuite` 8 通道共享源 PSD 扰动与 IMU/编码器/距离突发丢失、定位随机游走/周期误差/突发故障及 Manifest/重仿真重建 |
 | [049](049-world-interactions-sprint.md) | 世界交互补齐（实体-实体重叠事件与实验性实体避让行为） | Accepted | 2026-12-17 | `entity_vs_entity_xy`（OBB SAT/圆柱）、`CollisionConfig.detect_entity_pairs` 沿触发事件与 Runtime/Workbench/Manifest/重仿真集成、`avoid_entities` 离散避让行为与示例 JSON |
 | [050](050-localization-fusion-sprint.md) | 场外定位融合实验模型 | Accepted | 2026-12-17 | `LocalizationFusion`（单轮车编码器/IMU 航位推算 + 延迟源时刻历史插值互补增益校正、超时失效）、Runtime 访问器/复位、Workbench 状态导出、Manifest/重仿真重建与 CLI 选项 |
+| [051](051-loongson-target-chip-profile.md) | 龙芯 2K0300/2K0301 目标芯片参考画像与目标时序频率缩放 | Accepted | 2026-12-17 | 公开厂商资料画像（LA264 单核 1GHz/缓存/DDR4/合封 RAM/外设/无 NPU/GPU/MIPI-CSI）、资源与能力检查、`TargetTimingConfig` 芯片字段与 `ceil(service*ref/eff)` 频率缩放、CLI/Workbench/Manifest/重仿真集成 |

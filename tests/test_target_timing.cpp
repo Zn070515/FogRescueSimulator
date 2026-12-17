@@ -891,5 +891,99 @@ int main()
         }
     }
 
+    // Loongson 2K0300/2K0301 target chip profile validation and single-core
+    // CPU-frequency scaling of explicitly configured service times.
+    {
+        // Reference 1 GHz -> effective 500 MHz doubles configured service times.
+        TargetTimingConfig config;
+        config.enabled = true;
+        config.service_time_ns = 1'000'000;
+        config.observation_service_time_ns = 500'000;
+        config.target_chip = "loongson_2k0301";
+        config.reference_frequency_hz = 1'000'000'000ULL;
+        config.effective_frequency_hz = 500'000'000ULL;
+        TargetTimingScheduler scheduler(config);
+        const auto& resolved = scheduler.config();
+        FOGRE_CHECK(resolved.service_time_ns == 2'000'000);
+        FOGRE_CHECK(resolved.observation_service_time_ns == 1'000'000);
+        FOGRE_CHECK(resolved.decision_service_time_ns == 0);
+        FOGRE_CHECK(resolved.control_service_time_ns == 0);
+        FOGRE_CHECK(resolved.emergency_service_time_ns == 0);
+        FOGRE_CHECK(resolved.effective_frequency_hz == 500'000'000ULL);
+        FOGRE_CHECK(resolved.reference_frequency_hz == 1'000'000'000ULL);
+        FOGRE_CHECK(resolved.service_time_for(AlgorithmTaskKind::kObservation) == 1'000'000);
+        FOGRE_CHECK(resolved.service_time_for(AlgorithmTaskKind::kDecision) == 2'000'000);
+        FOGRE_CHECK(resolved.service_time_for(AlgorithmTaskKind::kControl) == 2'000'000);
+        FOGRE_CHECK(resolved.service_time_for(AlgorithmTaskKind::kEmergency) == 2'000'000);
+        // Scheduling uses the scaled service time: 1 ms observation job at t=0.
+        scheduler.reset(0);
+        const auto submitted = scheduler.submit_task(0, AlgorithmTaskKind::kObservation, 0);
+        FOGRE_CHECK(submitted.accepted);
+        FOGRE_CHECK(submitted.target_finish_ns == 1'000'000);
+        FOGRE_CHECK(submitted.started_immediately);
+
+        // Default frequencies resolve to the chip profile's 1 GHz maximum.
+        TargetTimingConfig defaults;
+        defaults.enabled = true;
+        defaults.service_time_ns = 2'000'000;
+        defaults.target_chip = "loongson_2k0300";
+        TargetTimingScheduler default_scheduler(defaults);
+        FOGRE_CHECK(default_scheduler.config().service_time_ns == 2'000'000);
+        FOGRE_CHECK(default_scheduler.config().effective_frequency_hz == 1'000'000'000ULL);
+        FOGRE_CHECK(default_scheduler.config().reference_frequency_hz == 1'000'000'000ULL);
+
+        // Service time measured at a faster 2 GHz clock runs on the 1 GHz target
+        // at half speed: 500 us -> 1 ms.
+        TargetTimingConfig fast;
+        fast.enabled = true;
+        fast.service_time_ns = 500'000;
+        fast.target_chip = "loongson_2k0301";
+        fast.reference_frequency_hz = 2'000'000'000ULL;
+        fast.effective_frequency_hz = 1'000'000'000ULL;
+        TargetTimingScheduler fast_scheduler(fast);
+        FOGRE_CHECK(fast_scheduler.config().service_time_ns == 1'000'000);
+
+        // Unknown chip and over-max frequency are rejected.
+        TargetTimingConfig unknown = defaults;
+        unknown.target_chip = "loongson_2k3000";
+        bool threw = false;
+        try {
+            TargetTimingScheduler bad(unknown);
+            (void)bad;
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
+        TargetTimingConfig overclock = defaults;
+        overclock.effective_frequency_hz = 2'000'000'000ULL;
+        threw = false;
+        try {
+            TargetTimingScheduler bad(overclock);
+            (void)bad;
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
+        TargetTimingConfig orphan_freq = defaults;
+        orphan_freq.target_chip.clear();
+        orphan_freq.effective_frequency_hz = 500'000'000ULL;
+        threw = false;
+        try {
+            TargetTimingScheduler bad(orphan_freq);
+            (void)bad;
+        } catch (std::invalid_argument const&) {
+            threw = true;
+        }
+        FOGRE_CHECK(threw);
+        // Legacy configs without chip fields remain unchanged.
+        TargetTimingConfig legacy;
+        legacy.enabled = true;
+        legacy.service_time_ns = 3'000'000;
+        TargetTimingScheduler legacy_scheduler(legacy);
+        FOGRE_CHECK(legacy_scheduler.config().service_time_ns == 3'000'000);
+        FOGRE_CHECK(legacy_scheduler.config().target_chip.empty());
+        FOGRE_CHECK(legacy_scheduler.config().effective_frequency_hz == 0U);
+    }
+
     return fogrescue::test::summary("test_target_timing");
 }

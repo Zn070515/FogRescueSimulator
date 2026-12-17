@@ -562,6 +562,11 @@ auto parse_target_timing(Json const& run) -> std::optional<TargetTimingConfig>
     const std::string late_policy = string_or(timing, "late_result_policy", "apply");
     config.late_result_policy =
         late_policy == "drop" ? TargetLateResultPolicy::kDrop : TargetLateResultPolicy::kApply;
+    config.target_chip = string_or(timing, "target_chip", "");
+    config.effective_frequency_hz =
+        u64_or(timing, "effective_frequency_hz", static_cast<std::uint64_t>(0));
+    config.reference_frequency_hz =
+        u64_or(timing, "reference_frequency_hz", static_cast<std::uint64_t>(0));
     return config;
 }
 

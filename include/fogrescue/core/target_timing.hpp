@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "fogrescue/core/observation.hpp"
@@ -53,6 +54,19 @@ struct TargetTimingConfig
     TargetTimingMode mode = TargetTimingMode::kExecutionService;
     /// Whether a late/deadline-missed result is applied or dropped (FRS-45).
     TargetLateResultPolicy late_result_policy = TargetLateResultPolicy::kApply;
+    /// Optional target chip reference profile id (e.g. "loongson_2k0300" /
+    /// "loongson_2k0301", ADR-051). Empty keeps the legacy unspecified-target
+    /// behaviour. The chip model only validates/resolves timing metadata and
+    /// scales explicit service times by CPU frequency; it is not a
+    /// cycle-accurate microarchitecture simulation.
+    std::string target_chip;
+    /// Effective target CPU frequency; 0 resolves to the chip profile max
+    /// frequency when `target_chip` is set.
+    std::uint64_t effective_frequency_hz = 0;
+    /// Frequency at which configured service times were measured/estimated;
+    /// 0 means same as effective (no scaling). Non-zero differing values scale
+    /// every positive service time by ceil(ref / effective).
+    std::uint64_t reference_frequency_hz = 0;
     /// Effective service time for a task kind (per-kind override or default).
     auto service_time_for(AlgorithmTaskKind kind) const noexcept -> DurationNs
     {

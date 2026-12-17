@@ -171,6 +171,9 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     bool entity_collisions_enabled = false;
     std::filesystem::path mission_path;
     double target_service_ms = 0.0;
+    std::string target_chip;
+    std::uint64_t target_chip_frequency_hz = 0;
+    std::uint64_t target_service_reference_hz = 0;
     double target_observation_service_ms = 0.0;
     double target_decision_service_ms = 0.0;
     double target_control_service_ms = 0.0;
@@ -418,6 +421,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--target-observation-service-ms=<ms>] [--target-decision-service-ms=<ms>] "
             "[--target-control-service-ms=<ms>] [--target-emergency-service-ms=<ms>] "
             "[--target-late-policy=apply|drop] [--target-realtime] "
+            "[--target-chip=loongson_2k0300|loongson_2k0301] [--target-chip-freq-hz=N] "
+            "[--target-service-reference-hz=N] "
             "[--entity-velocity=<id>=<vx>,<vy>] "
             "[--entity-path=<id>=<speed>,<loop|pingpong>,<x1>,<y1>,<x2>,<y2>[,...]] "
             "[--entity-behaviors=<json>]");
@@ -761,6 +766,23 @@ CliOptions parse_args(int argc, char** argv)
                 throw std::invalid_argument("--target-late-policy must be apply or drop");
             }
             options.target_late_policy = value;
+        } else if (arg.rfind("--target-chip=", 0) == 0) {
+            options.target_chip = arg.substr(14U);
+            if (options.target_chip.empty()) {
+                throw std::invalid_argument("--target-chip requires a profile id");
+            }
+        } else if (arg.rfind("--target-chip-freq-hz=", 0) == 0) {
+            options.target_chip_frequency_hz =
+                parse_uint64(arg.substr(22U), "target chip frequency");
+            if (options.target_chip_frequency_hz == 0U) {
+                throw std::invalid_argument("--target-chip-freq-hz must be positive");
+            }
+        } else if (arg.rfind("--target-service-reference-hz=", 0) == 0) {
+            options.target_service_reference_hz =
+                parse_uint64(arg.substr(30U), "target service reference frequency");
+            if (options.target_service_reference_hz == 0U) {
+                throw std::invalid_argument("--target-service-reference-hz must be positive");
+            }
         } else if (arg.rfind("--range-fog=", 0) == 0) {
             options.range_fog_extinction = parse_double(arg.substr(12U), "range fog extinction");
             if (options.range_fog_extinction < 0.0) {
@@ -865,6 +887,11 @@ CliOptions parse_args(int argc, char** argv)
          options.target_control_service_ms > 0.0 || options.target_emergency_service_ms > 0.0) &&
         options.target_service_ms <= 0.0) {
         throw std::invalid_argument("--target-*-service-ms requires --target-service-ms>0");
+    }
+    if ((!options.target_chip.empty() || options.target_chip_frequency_hz != 0U ||
+         options.target_service_reference_hz != 0U) &&
+        options.target_service_ms <= 0.0) {
+        throw std::invalid_argument("--target-chip options require --target-service-ms>0");
     }
     if (options.range_fog_extinction > 0.0 && !options.sensors_enabled) {
         throw std::invalid_argument("--range-fog requires --sensors=on");
@@ -1653,6 +1680,14 @@ void draw_telemetry_panel(Font font, WorkbenchSession& session, RectF rect)
                  telemetry.last_target_deadline_missed ? 1 : 0,
                  static_cast<unsigned long long>(telemetry.target_timing_dropped_jobs)),
              kColorAccent);
+    }
+    if (!telemetry.target_chip_id.empty()) {
+        line(fmt("chip %s max=%.2fGHz eff=%.2fGHz ref=%.2fGHz (vendor specs, not cycle-accurate)",
+                 telemetry.target_chip_id.c_str(),
+                 static_cast<double>(telemetry.target_chip_max_frequency_hz) / 1.0e9,
+                 static_cast<double>(telemetry.target_effective_frequency_hz) / 1.0e9,
+                 static_cast<double>(telemetry.target_reference_frequency_hz) / 1.0e9),
+             kColorYellow);
     }
     line(fmt("events=%zu/%llu dropped=%d", session.events().size(),
              static_cast<unsigned long long>(telemetry.recorded_events),
@@ -3881,6 +3916,9 @@ auto build_session_config(CliOptions const& options,
         target_timing.late_result_policy = options.target_late_policy == "drop"
                                                ? fogrescue::core::TargetLateResultPolicy::kDrop
                                                : fogrescue::core::TargetLateResultPolicy::kApply;
+        target_timing.target_chip = options.target_chip;
+        target_timing.effective_frequency_hz = options.target_chip_frequency_hz;
+        target_timing.reference_frequency_hz = options.target_service_reference_hz;
         config.target_timing = target_timing;
     }
     if (options.collisions_enabled || options.entity_collisions_enabled) {

@@ -128,6 +128,11 @@ struct WorkbenchTelemetry
     std::uint64_t collision_events_recorded = 0;
     std::uint64_t entity_pair_collision_events_recorded = 0;
     bool target_timing_enabled = false;
+    /// Resolved vendor target-chip reference metadata (empty/0 when unspecified).
+    std::string target_chip_id;
+    std::uint64_t target_chip_max_frequency_hz = 0;
+    std::uint64_t target_effective_frequency_hz = 0;
+    std::uint64_t target_reference_frequency_hz = 0;
     std::uint64_t target_timing_dropped_jobs = 0;
     std::optional<DurationNs> last_target_service_time_ns;
     std::optional<TimeNs> last_target_completion_time_ns;

@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
+
+#include "fogrescue/core/target_chip.hpp"
 
 namespace fogrescue::core {
 namespace {
@@ -43,6 +46,41 @@ auto kind_priority(AlgorithmTaskKind kind) noexcept -> int
 
 TargetTimingScheduler::TargetTimingScheduler(TargetTimingConfig config) : config_(config)
 {
+    if (!config_.target_chip.empty()) {
+        const auto profile = find_target_chip_profile(config_.target_chip);
+        if (!profile.has_value()) {
+            throw std::invalid_argument("unknown target chip profile '" + config_.target_chip +
+                                        "'");
+        }
+        const std::uint64_t effective = config_.effective_frequency_hz == 0U
+                                            ? profile->max_frequency_hz
+                                            : config_.effective_frequency_hz;
+        const std::uint64_t reference =
+            config_.reference_frequency_hz == 0U ? effective : config_.reference_frequency_hz;
+        if (effective == 0U || effective > profile->max_frequency_hz) {
+            throw std::invalid_argument(
+                "target chip effective_frequency_hz must be in (0, profile max frequency]");
+        }
+        if (reference == 0U) {
+            throw std::invalid_argument("target chip reference_frequency_hz must be positive");
+        }
+        if (reference != effective) {
+            const auto scale_positive = [&](DurationNs value) -> DurationNs {
+                return value > 0 ? scale_target_service_time(value, reference, effective) : value;
+            };
+            config_.service_time_ns = scale_positive(config_.service_time_ns);
+            config_.observation_service_time_ns =
+                scale_positive(config_.observation_service_time_ns);
+            config_.decision_service_time_ns = scale_positive(config_.decision_service_time_ns);
+            config_.control_service_time_ns = scale_positive(config_.control_service_time_ns);
+            config_.emergency_service_time_ns = scale_positive(config_.emergency_service_time_ns);
+        }
+        config_.effective_frequency_hz = effective;
+        config_.reference_frequency_hz = reference;
+    } else if (config_.effective_frequency_hz != 0U || config_.reference_frequency_hz != 0U) {
+        throw std::invalid_argument(
+            "target chip frequency fields require a non-empty target_chip profile id");
+    }
     if (config_.enabled && config_.service_time_ns <= 0) {
         throw std::invalid_argument("target timing service_time_ns must be positive when enabled");
     }

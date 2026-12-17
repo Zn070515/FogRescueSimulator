@@ -1004,6 +1004,10 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["collision_events_recorded"] = t.collision_events_recorded;
     telemetry_json["entity_pair_collision_events_recorded"] =
         t.entity_pair_collision_events_recorded;
+    telemetry_json["target_chip_id"] = t.target_chip_id;
+    telemetry_json["target_chip_max_frequency_hz"] = t.target_chip_max_frequency_hz;
+    telemetry_json["target_effective_frequency_hz"] = t.target_effective_frequency_hz;
+    telemetry_json["target_reference_frequency_hz"] = t.target_reference_frequency_hz;
     telemetry_json["target_timing_enabled"] = t.target_timing_enabled;
     telemetry_json["target_timing_dropped_jobs"] = t.target_timing_dropped_jobs;
     if (t.last_target_service_time_ns.has_value()) {

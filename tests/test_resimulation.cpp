@@ -320,6 +320,9 @@ int main()
         target_timing.enabled = true;
         target_timing.service_time_ns = 5'000'000;
         target_timing.realtime = false;
+        target_timing.target_chip = "loongson_2k0301";
+        target_timing.reference_frequency_hz = 1'000'000'000ULL;
+        target_timing.effective_frequency_hz = 500'000'000ULL;
         config.runtime.target_timing = target_timing;
 
         MultiRateScheduleConfig multirate;
@@ -464,6 +467,12 @@ int main()
     FOGRE_CHECK(plan.workbench_config.runtime.multirate.has_value());
     FOGRE_CHECK(plan.workbench_config.runtime.target_timing.has_value() &&
                 plan.workbench_config.runtime.target_timing->enabled);
+    if (plan.workbench_config.runtime.target_timing.has_value()) {
+        const auto& timing = *plan.workbench_config.runtime.target_timing;
+        FOGRE_CHECK(timing.target_chip == "loongson_2k0301");
+        FOGRE_CHECK(timing.reference_frequency_hz == 1'000'000'000ULL);
+        FOGRE_CHECK(timing.effective_frequency_hz == 500'000'000ULL);
+    }
     FOGRE_CHECK(plan.workbench_config.runtime.observation.base_delay_ns == 10'000'000);
     FOGRE_CHECK(plan.workbench_config.runtime.command.base_delay_ns == 5'000'000);
     FOGRE_CHECK(plan.workbench_config.runtime.session.master_seed == 424242ULL);

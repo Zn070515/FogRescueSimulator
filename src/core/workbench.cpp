@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "fogrescue/core/target_chip.hpp"
 #include "fogrescue/core/version.hpp"
 
 namespace fogrescue::core {
@@ -429,6 +430,48 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
                                     : "execution_service";
         target_timing["late_result_policy"] =
             timing.late_result_policy == TargetLateResultPolicy::kDrop ? "drop" : "apply";
+        target_timing["target_chip"] = timing.target_chip;
+        target_timing["effective_frequency_hz"] = timing.effective_frequency_hz;
+        target_timing["reference_frequency_hz"] = timing.reference_frequency_hz;
+        if (!timing.target_chip.empty()) {
+            const auto profile = find_target_chip_profile(timing.target_chip);
+            if (profile.has_value()) {
+                Json chip = Json::object();
+                chip["id"] = profile->id;
+                chip["display_name"] = profile->display_name;
+                chip["vendor"] = profile->vendor;
+                chip["isa"] = profile->isa;
+                chip["cpu_core"] = profile->cpu_core;
+                chip["core_count"] = profile->core_count;
+                chip["max_frequency_hz"] = profile->max_frequency_hz;
+                chip["l1i_bytes"] = profile->l1i_bytes;
+                chip["l1d_bytes"] = profile->l1d_bytes;
+                chip["l2_bytes"] = profile->l2_bytes;
+                chip["memory_description"] = profile->memory_description;
+                chip["integrated_ram_bytes"] = profile->integrated_ram_bytes;
+                chip["peripherals"] = Json{{"pwm_channels", profile->pwm_channels},
+                                           {"timer_groups", profile->timer_groups},
+                                           {"adc_channels", profile->adc_channels},
+                                           {"adc_resolution_bits", profile->adc_resolution_bits},
+                                           {"usb2_ports", profile->usb2_ports},
+                                           {"lcd_interfaces", profile->lcd_interfaces},
+                                           {"gmac_interfaces", profile->gmac_interfaces},
+                                           {"can_fd_interfaces", profile->can_fd_interfaces},
+                                           {"spi_interfaces", profile->spi_interfaces},
+                                           {"i2c_interfaces", profile->i2c_interfaces},
+                                           {"uart_interfaces", profile->uart_interfaces},
+                                           {"gpio_count", profile->gpio_count}};
+                chip["has_npu"] = profile->has_npu;
+                chip["has_gpu"] = profile->has_gpu;
+                chip["has_mipi_csi"] = profile->has_mipi_csi;
+                chip["evidence_status"] = profile->evidence_status;
+                chip["source_document"] = profile->source_document;
+                chip["source_url"] = profile->source_url;
+                chip["data_verified_date"] = profile->data_verified_date;
+                chip["not_cycle_accurate"] = true;
+                target_timing["chip_profile"] = std::move(chip);
+            }
+        }
     }
     run["target_timing"] = std::move(target_timing);
 
@@ -845,6 +888,22 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     telemetry.entity_pair_collision_events_recorded = runtime_.entity_pair_collision_event_count();
     telemetry.target_timing_enabled =
         config_.runtime.target_timing.has_value() && config_.runtime.target_timing->enabled;
+    if (config_.runtime.target_timing.has_value() &&
+        !config_.runtime.target_timing->target_chip.empty()) {
+        if (const auto profile =
+                find_target_chip_profile(config_.runtime.target_timing->target_chip);
+            profile.has_value()) {
+            const auto& timing = *config_.runtime.target_timing;
+            telemetry.target_chip_id = profile->id;
+            telemetry.target_chip_max_frequency_hz = profile->max_frequency_hz;
+            telemetry.target_effective_frequency_hz = timing.effective_frequency_hz == 0U
+                                                          ? profile->max_frequency_hz
+                                                          : timing.effective_frequency_hz;
+            telemetry.target_reference_frequency_hz = timing.reference_frequency_hz == 0U
+                                                          ? telemetry.target_effective_frequency_hz
+                                                          : timing.reference_frequency_hz;
+        }
+    }
     telemetry.target_timing_dropped_jobs = runtime_.target_timing_dropped_jobs();
     if (!timings.empty()) {
         const AlgorithmTimingRecord& last = timings.back();
