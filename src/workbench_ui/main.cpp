@@ -3316,25 +3316,25 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
             bx, y + 5.0f, 13.0f, kColorYellow);
         y += 30.0f;
         if (y + 28.0f <= detail.bottom() - 30.0f) {
-            float bx = detail.x;
-            if (draw_button(font, RectF{bx, y, 58.0f, 24.0f}, "Dup", false, true, interactive)) {
+            float op_x = detail.x;
+            if (draw_button(font, RectF{op_x, y, 58.0f, 24.0f}, "Dup", false, true, interactive)) {
                 actions.scene_entity_op = "duplicate";
             }
-            bx += 64.0f;
-            if (draw_button(font, RectF{bx, y, 58.0f, 24.0f}, "Del", false, true, interactive,
+            op_x += 64.0f;
+            if (draw_button(font, RectF{op_x, y, 58.0f, 24.0f}, "Del", false, true, interactive,
                             kColorRed)) {
                 actions.scene_entity_op = "delete";
             }
-            bx += 64.0f;
-            if (draw_button(font, RectF{bx, y, 74.0f, 24.0f}, "AddObs", false, true, interactive,
+            op_x += 64.0f;
+            if (draw_button(font, RectF{op_x, y, 74.0f, 24.0f}, "AddObs", false, true, interactive,
                             kColorGreen)) {
                 actions.scene_entity_op = "add_obstacle";
             }
-            bx += 80.0f;
+            op_x += 80.0f;
             draw_text(font,
                       trim_to_width(font, "entity ops are offline validated edits", 11.0f,
-                                    detail.right() - bx),
-                      bx, y + 5.0f, 11.0f, kColorMuted);
+                                    detail.right() - op_x),
+                      op_x, y + 5.0f, 11.0f, kColorMuted);
             y += 30.0f;
         }
 
