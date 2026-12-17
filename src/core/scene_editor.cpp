@@ -194,6 +194,68 @@ auto SceneEditor::validate(std::string* error) const -> bool
     }
 }
 
+auto SceneEditor::add_entity(EntityDefinition entity, std::string& error) -> bool
+{
+    if (entity.id.empty()) {
+        error = "$.entities: entity id must not be empty";
+        return false;
+    }
+    if (scene_.find_entity(entity.id) != nullptr) {
+        error = "$.entities: duplicate entity id '" + entity.id + "'";
+        return false;
+    }
+    SceneDefinition candidate = scene_;
+    candidate.entities.push_back(std::move(entity));
+    return commit(std::move(candidate), error);
+}
+
+auto SceneEditor::remove_entity(std::string_view entity_id, std::string& error) -> bool
+{
+    SceneDefinition candidate = scene_;
+    bool removed = false;
+    for (auto it = candidate.entities.begin(); it != candidate.entities.end(); ++it) {
+        if (it->id == entity_id) {
+            candidate.entities.erase(it);
+            removed = true;
+            break;
+        }
+    }
+    if (!removed) {
+        error = "$.entities: unknown entity '" + std::string(entity_id) + "'";
+        return false;
+    }
+    return commit(std::move(candidate), error);
+}
+
+auto SceneEditor::duplicate_entity(std::string_view entity_id, std::string new_id, Vec3 offset_m,
+                                   std::string& error) -> bool
+{
+    if (new_id.empty()) {
+        error = "$.entities: duplicate entity id must not be empty";
+        return false;
+    }
+    if (!vec3_finite_or_error(offset_m, "duplicate offset", error)) {
+        return false;
+    }
+    const EntityDefinition* source = scene_.find_entity(entity_id);
+    if (source == nullptr) {
+        error = "$.entities: unknown entity '" + std::string(entity_id) + "'";
+        return false;
+    }
+    if (scene_.find_entity(new_id) != nullptr) {
+        error = "$.entities: duplicate entity id '" + new_id + "'";
+        return false;
+    }
+    EntityDefinition copy = *source;
+    copy.id = std::move(new_id);
+    copy.placement.position_m.x += offset_m.x;
+    copy.placement.position_m.y += offset_m.y;
+    copy.placement.position_m.z += offset_m.z;
+    SceneDefinition candidate = scene_;
+    candidate.entities.push_back(std::move(copy));
+    return commit(std::move(candidate), error);
+}
+
 void SceneEditor::reset()
 {
     scene_ = original_;

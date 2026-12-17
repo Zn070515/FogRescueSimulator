@@ -1018,6 +1018,9 @@ int main()
         FOGRE_CHECK(!unconfigured.toggle_sensor_visible());
         FOGRE_CHECK(!unconfigured.toggle_collidable());
         FOGRE_CHECK(!unconfigured.toggle_virtual_collidable());
+        FOGRE_CHECK(!unconfigured.duplicate_selected());
+        FOGRE_CHECK(!unconfigured.add_obstacle());
+        FOGRE_CHECK(!unconfigured.remove_selected());
         FOGRE_CHECK(!unconfigured.reset_edits());
         FOGRE_CHECK(!unconfigured.validate());
         FOGRE_CHECK(!unconfigured.save());
@@ -1133,6 +1136,44 @@ int main()
         FOGRE_CHECK(workspace.reload());
         FOGRE_CHECK(workspace.state().loaded);
         FOGRE_CHECK(!workspace.state().dirty);
+
+        // Phase-2 entity lifecycle: duplicate selected (+0.1 m x, new selected id),
+        // add a sample obstacle at the arena centre, delete the selected entity.
+        workspace.select_index(4);  // obstacle_barrel_1
+        FOGRE_CHECK(workspace.duplicate_selected());
+        FOGRE_CHECK(workspace.state().entities.size() == 8U);
+        FOGRE_CHECK(workspace.state().selected_index == 7U);
+        FOGRE_CHECK(workspace.state().entities[7].id == "obstacle_barrel_1_copy");
+        FOGRE_CHECK_NEAR(workspace.state().entities[7].x_m, 2.45, 1e-9);
+        FOGRE_CHECK(workspace.state().entities[7].kind == "real_obstacle");
+        FOGRE_CHECK(workspace.state().last_edit == "duplicate");
+        FOGRE_CHECK(workspace.state().edit_count == 1U);
+        FOGRE_CHECK(workspace.add_obstacle());
+        FOGRE_CHECK(workspace.state().entities.size() == 9U);
+        FOGRE_CHECK(workspace.state().selected_index == 8U);
+        FOGRE_CHECK(workspace.state().entities[8].id == "obstacle_added_1");
+        FOGRE_CHECK(workspace.state().entities[8].kind == "real_obstacle");
+        FOGRE_CHECK(workspace.state().entities[8].collidable);
+        FOGRE_CHECK_NEAR(workspace.state().entities[8].x_m, 1.6, 1e-9);
+        FOGRE_CHECK_NEAR(workspace.state().entities[8].y_m, 1.2, 1e-9);
+        FOGRE_CHECK(workspace.state().last_edit == "add_obstacle");
+        FOGRE_CHECK(workspace.state().edit_count == 2U);
+        FOGRE_CHECK(workspace.remove_selected());
+        FOGRE_CHECK(workspace.state().entities.size() == 8U);
+        FOGRE_CHECK(workspace.state().selected_index == 7U);
+        FOGRE_CHECK(workspace.state().entities[7].id == "obstacle_barrel_1_copy");
+        FOGRE_CHECK(workspace.scene()->find_entity("obstacle_added_1") == nullptr);
+        FOGRE_CHECK(workspace.state().edit_count == 3U);
+        FOGRE_CHECK(workspace.state().validation_ok);
+        FOGRE_CHECK(workspace.state_json().find("obstacle_barrel_1_copy") != std::string::npos);
+        FOGRE_CHECK(workspace.save());
+        const auto lifecycle_saved = fogrescue::core::load_scene_from_file(save_path.string());
+        FOGRE_CHECK(lifecycle_saved.entities.size() == 8U);
+        FOGRE_CHECK(lifecycle_saved.find_entity("obstacle_barrel_1_copy") != nullptr);
+        FOGRE_CHECK(lifecycle_saved.find_entity("obstacle_added_1") == nullptr);
+        FOGRE_CHECK(workspace.reset_edits());
+        FOGRE_CHECK(workspace.state().entities.size() == 7U);
+        FOGRE_CHECK(workspace.scene()->find_entity("obstacle_barrel_1_copy") == nullptr);
 
         // Save without a configured destination fails explicitly.
         SceneWorkspaceConfig no_save;

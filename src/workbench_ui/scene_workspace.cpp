@@ -60,6 +60,31 @@ auto shape_name(fogrescue::core::EntityShape shape) -> char const*
     return "box";
 }
 
+auto unique_id(fogrescue::core::SceneDefinition const& scene, std::string const& base)
+    -> std::string
+{
+    if (scene.find_entity(base) == nullptr) {
+        return base;
+    }
+    for (std::size_t index = 2U;; ++index) {
+        std::string candidate = base + "_" + std::to_string(index);
+        if (scene.find_entity(candidate) == nullptr) {
+            return candidate;
+        }
+    }
+}
+
+auto unique_numbered_id(fogrescue::core::SceneDefinition const& scene, std::string const& prefix)
+    -> std::string
+{
+    for (std::size_t index = 1U;; ++index) {
+        std::string candidate = prefix + std::to_string(index);
+        if (scene.find_entity(candidate) == nullptr) {
+            return candidate;
+        }
+    }
+}
+
 auto entity_to_json(SceneEntityInfo const& entity) -> Json
 {
     return Json{{"id", entity.id},
@@ -392,6 +417,81 @@ auto SceneWorkspace::toggle_virtual_collidable() -> bool
     const bool ok =
         editor_->set_entity_virtual_collidable(entity->id, !entity->virtual_collidable, error);
     apply_outcome("virtual_collidable.toggle", ok, std::move(error));
+    return ok;
+}
+
+auto SceneWorkspace::duplicate_selected() -> bool
+{
+    const SceneEntityInfo* entity = selected_entity();
+    if (!editor_.has_value() || entity == nullptr) {
+        apply_outcome("duplicate", false, "no scene/entity selected");
+        return false;
+    }
+    const std::string new_id = unique_id(editor_->scene(), entity->id + "_copy");
+    std::string error;
+    const bool ok =
+        editor_->duplicate_entity(entity->id, new_id, fogrescue::core::Vec3{0.1, 0.0, 0.0}, error);
+    apply_outcome("duplicate", ok, std::move(error));
+    if (ok) {
+        for (std::size_t index = 0; index < state_.entities.size(); ++index) {
+            if (state_.entities[index].id == new_id) {
+                state_.selected_index = index;
+                break;
+            }
+        }
+    }
+    return ok;
+}
+
+auto SceneWorkspace::add_obstacle() -> bool
+{
+    if (!editor_.has_value()) {
+        apply_outcome("add_obstacle", false, "no scene loaded");
+        return false;
+    }
+    const fogrescue::core::SceneDefinition& scene = editor_->scene();
+    fogrescue::core::EntityDefinition entity;
+    entity.id = unique_numbered_id(scene, "obstacle_added_");
+    entity.layer = fogrescue::core::WorldLayer::kPhysical;
+    entity.kind = fogrescue::core::EntityKind::kRealObstacle;
+    entity.shape = fogrescue::core::EntityShape::kBox;
+    entity.placement.position_m =
+        fogrescue::core::Vec3{scene.arena_width_m * 0.5, scene.arena_height_m * 0.5, 0.0};
+    entity.extent_x_m = 0.4;
+    entity.extent_y_m = 0.4;
+    entity.extent_z_m = 0.5;
+    entity.collidable = true;
+    entity.virtual_collidable = true;
+    entity.visible = true;
+    entity.observation_visible = true;
+    entity.sensor_visible = true;
+    entity.label = "added_obstacle";
+    const std::string added_id = entity.id;
+    std::string error;
+    const bool ok = editor_->add_entity(std::move(entity), error);
+    apply_outcome("add_obstacle", ok, std::move(error));
+    if (ok) {
+        for (std::size_t index = 0; index < state_.entities.size(); ++index) {
+            if (state_.entities[index].id == added_id) {
+                state_.selected_index = index;
+                break;
+            }
+        }
+    }
+    return ok;
+}
+
+auto SceneWorkspace::remove_selected() -> bool
+{
+    const SceneEntityInfo* entity = selected_entity();
+    if (!editor_.has_value() || entity == nullptr) {
+        apply_outcome("delete", false, "no scene/entity selected");
+        return false;
+    }
+    const std::string entity_id = entity->id;
+    std::string error;
+    const bool ok = editor_->remove_entity(entity_id, error);
+    apply_outcome("delete", ok, std::move(error));
     return ok;
 }
 

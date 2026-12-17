@@ -246,5 +246,99 @@ int main()
         }
     }
 
+    // Entity lifecycle edits (phase 2): add, duplicate with offset, remove,
+    // strict validation failures and reset.
+    {
+        SceneEditor lifecycle = SceneEditor::from_file(demo);
+        const std::size_t original_count = lifecycle.scene().entities.size();
+        fogrescue::core::EntityDefinition added;
+        added.id = "obstacle_added_test";
+        added.layer = WorldLayer::kPhysical;
+        added.kind = EntityKind::kRealObstacle;
+        added.shape = fogrescue::core::EntityShape::kBox;
+        added.placement.position_m = Vec3{1.0, 1.0, 0.0};
+        added.extent_x_m = 0.4;
+        added.extent_y_m = 0.4;
+        added.extent_z_m = 0.5;
+        added.collidable = true;
+        added.virtual_collidable = true;
+        added.visible = true;
+        added.observation_visible = true;
+        added.sensor_visible = true;
+        added.label = "added_obstacle";
+        FOGRE_CHECK(lifecycle.add_entity(added, error));
+        FOGRE_CHECK(error.empty());
+        FOGRE_CHECK(lifecycle.scene().entities.size() == original_count + 1U);
+        FOGRE_CHECK(lifecycle.edit_count() == 1U);
+        FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_test") != nullptr);
+
+        FOGRE_CHECK(lifecycle.duplicate_entity("obstacle_added_test", "obstacle_added_copy",
+                                               Vec3{0.1, -0.2, 0.0}, error));
+        FOGRE_CHECK(error.empty());
+        FOGRE_CHECK(lifecycle.scene().entities.size() == original_count + 2U);
+        FOGRE_CHECK(lifecycle.edit_count() == 2U);
+        const auto* copy = lifecycle.scene().find_entity("obstacle_added_copy");
+        FOGRE_CHECK(copy != nullptr);
+        if (copy != nullptr) {
+            FOGRE_CHECK_NEAR(copy->placement.position_m.x, 1.1, 1e-12);
+            FOGRE_CHECK_NEAR(copy->placement.position_m.y, 0.8, 1e-12);
+            FOGRE_CHECK(copy->label == "added_obstacle");
+            FOGRE_CHECK(copy->kind == EntityKind::kRealObstacle);
+            FOGRE_CHECK(copy->collidable);
+            FOGRE_CHECK(copy->virtual_collidable);
+        }
+
+        const std::size_t before_failures = lifecycle.edit_count();
+        FOGRE_CHECK(!lifecycle.add_entity(added, error));
+        FOGRE_CHECK(error.find("duplicate entity id") != std::string::npos);
+        fogrescue::core::EntityDefinition empty_id = added;
+        empty_id.id.clear();
+        FOGRE_CHECK(!lifecycle.add_entity(empty_id, error));
+        FOGRE_CHECK(error.find("must not be empty") != std::string::npos);
+        fogrescue::core::EntityDefinition bad_road = added;
+        bad_road.id = "bad_road";
+        bad_road.kind = EntityKind::kRoad;
+        FOGRE_CHECK(!lifecycle.add_entity(bad_road, error));
+        FOGRE_CHECK(!error.empty());
+        FOGRE_CHECK(lifecycle.scene().find_entity("bad_road") == nullptr);
+        fogrescue::core::EntityDefinition bad_qr = added;
+        bad_qr.id = "bad_qr";
+        bad_qr.layer = WorldLayer::kVirtual;
+        bad_qr.kind = EntityKind::kQrMarker;
+        bad_qr.collidable = false;
+        bad_qr.label.clear();
+        FOGRE_CHECK(!lifecycle.add_entity(bad_qr, error));
+        FOGRE_CHECK(!error.empty());
+        FOGRE_CHECK(!lifecycle.duplicate_entity("missing_source", "new_id", Vec3{}, error));
+        FOGRE_CHECK(error.find("unknown entity") != std::string::npos);
+        FOGRE_CHECK(!lifecycle.duplicate_entity("obstacle_added_test", "obstacle_added_test",
+                                                Vec3{}, error));
+        FOGRE_CHECK(error.find("duplicate entity id") != std::string::npos);
+        FOGRE_CHECK(!lifecycle.duplicate_entity("obstacle_added_test", "", Vec3{}, error));
+        FOGRE_CHECK(!error.empty());
+        FOGRE_CHECK(!lifecycle.duplicate_entity("obstacle_added_test", "nan_offset",
+                                                Vec3{std::nan(""), 0.0, 0.0}, error));
+        FOGRE_CHECK(error.find("finite") != std::string::npos);
+        FOGRE_CHECK(!lifecycle.remove_entity("missing_entity", error));
+        FOGRE_CHECK(error.find("unknown entity") != std::string::npos);
+        FOGRE_CHECK(lifecycle.edit_count() == before_failures);
+        FOGRE_CHECK(lifecycle.scene().entities.size() == original_count + 2U);
+
+        FOGRE_CHECK(lifecycle.remove_entity("obstacle_added_test", error));
+        FOGRE_CHECK(error.empty());
+        FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_test") == nullptr);
+        FOGRE_CHECK(lifecycle.scene().entities.size() == original_count + 1U);
+        FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_copy") != nullptr);
+        FOGRE_CHECK(lifecycle.validate());
+        FOGRE_CHECK(lifecycle.edit_count() == before_failures + 1U);
+
+        lifecycle.reset();
+        FOGRE_CHECK(!lifecycle.dirty());
+        FOGRE_CHECK(lifecycle.edit_count() == 0U);
+        FOGRE_CHECK(lifecycle.scene().entities.size() == original_count);
+        FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_copy") == nullptr);
+        FOGRE_CHECK(lifecycle.scene().find_entity("obstacle_added_test") == nullptr);
+    }
+
     return fogrescue::test::summary("test_scene_editor");
 }

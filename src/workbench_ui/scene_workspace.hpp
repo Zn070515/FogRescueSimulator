@@ -67,11 +67,12 @@ struct SceneWorkspaceState
     std::uint64_t save_count = 0;
 };
 
-/// Phase-1 scene parameter editing workspace (docs/06_WORKBENCH.md). Loads the
-/// authoritative scene data file, lets the user select an entity and adjust
-/// numeric parameters/flags through validated SceneEditor operations, and saves
-/// a new validated JSON document. Edits are offline: they affect the next scene
-/// load/run and never mutate a live world session.
+/// Scene editing workspace (docs/06_WORKBENCH.md; phase 1 parameters + phase 2
+/// entity lifecycle). Loads the authoritative scene data file, lets the user
+/// select an entity and adjust numeric parameters/flags, duplicate/delete
+/// entities or add a sample obstacle through validated SceneEditor operations,
+/// and saves a new validated JSON document. Edits are offline: they affect the
+/// next scene load/run and never mutate a live world session.
 class SceneWorkspace
 {
    public:
@@ -95,6 +96,14 @@ class SceneWorkspace
     auto toggle_sensor_visible() -> bool;
     auto toggle_collidable() -> bool;
     auto toggle_virtual_collidable() -> bool;
+
+    /// Entity lifecycle edits (phase 2): duplicate the selected entity (offset
+    /// +0.1 m in x, new unique id, selected), add an uncalibrated sample real
+    /// obstacle at the arena centre (new unique id, selected), or delete the
+    /// selected entity.
+    auto duplicate_selected() -> bool;
+    auto add_obstacle() -> bool;
+    auto remove_selected() -> bool;
 
     auto reset_edits() -> bool;
     auto validate() -> bool;

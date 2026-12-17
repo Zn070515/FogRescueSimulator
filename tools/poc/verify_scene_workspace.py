@@ -6,6 +6,7 @@ Usage:
         --screenshot <png> --expect-status loaded|error|not_configured \
         [--expect-dirty] [--expect-saved] [--expect-entity-count N] \
         [--expect-save-count N] [--expect-selected-id ID] \
+        [--expect-entity-id ID] [--expect-absent-entity-id ID] \
         [--saved-scene <edited_scene.json>] [--width 1600] [--height 900]
 """
 
@@ -31,6 +32,8 @@ def main() -> int:
     parser.add_argument("--expect-entity-count", type=int, default=None)
     parser.add_argument("--expect-save-count", type=int, default=None)
     parser.add_argument("--expect-selected-id", type=str, default=None)
+    parser.add_argument("--expect-entity-id", action="append", default=[])
+    parser.add_argument("--expect-absent-entity-id", action="append", default=[])
     parser.add_argument("--saved-scene", type=str, default=None)
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
@@ -76,6 +79,13 @@ def main() -> int:
                   f"entity_count == {args.expect_entity_count}")
             check(len(entities) == args.expect_entity_count,
                   f"entities list length == {args.expect_entity_count}")
+        entity_ids = {item.get("id") for item in entities if isinstance(item, dict)}
+        for expected_id in args.expect_entity_id:
+            check(expected_id in entity_ids,
+                  f"entity id {expected_id!r} present in scene state")
+        for absent_id in args.expect_absent_entity_id:
+            check(absent_id not in entity_ids,
+                  f"entity id {absent_id!r} absent from scene state")
         selected = state.get("selected_entity")
         check(isinstance(selected, dict), "selected_entity present")
         if args.expect_selected_id is not None and isinstance(selected, dict):
@@ -109,6 +119,12 @@ def main() -> int:
                 check(len(saved_entities) == len(entities),
                       "saved scene entity count matches state")
                 by_id = {item.get("id"): item for item in saved_entities}
+                for expected_id in args.expect_entity_id:
+                    check(expected_id in by_id,
+                          f"entity id {expected_id!r} present in saved scene")
+                for absent_id in args.expect_absent_entity_id:
+                    check(absent_id not in by_id,
+                          f"entity id {absent_id!r} absent from saved scene")
                 check(selected.get("id") in by_id,
                       "selected entity present in saved scene")
                 if selected.get("id") in by_id:

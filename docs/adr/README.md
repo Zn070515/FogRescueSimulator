@@ -53,3 +53,4 @@
 | [050](050-localization-fusion-sprint.md) | 场外定位融合实验模型 | Accepted | 2026-12-17 | `LocalizationFusion`（单轮车编码器/IMU 航位推算 + 延迟源时刻历史插值互补增益校正、超时失效）、Runtime 访问器/复位、Workbench 状态导出、Manifest/重仿真重建与 CLI 选项 |
 | [051](051-loongson-target-chip-profile.md) | 龙芯 2K0300/2K0301 目标芯片参考画像与目标时序频率缩放 | Accepted | 2026-12-17 | 公开厂商资料画像（LA264 单核 1GHz/缓存/DDR4/合封 RAM/外设/无 NPU/GPU/MIPI-CSI）、资源与能力检查、`TargetTimingConfig` 芯片字段与 `ceil(service*ref/eff)` 频率缩放、CLI/Workbench/Manifest/重仿真集成 |
 | [052](052-mission-cross-line-and-imu-error-model.md) | 任务跨线规则与 IMU 比例误差/加计偏置实验模型 | Accepted | 2026-12-17 | `MissionRuleType::kCrossLine` 线段穿越（相邻有效位姿相交、端点/线上/线段外/恢复语义）、Workbench/Manifest/重仿真集成；`ImuSensorConfig` 比例误差与加速度计固定偏置及校验/序列化 |
+| [053](053-scene-entity-editing-and-map.md) | 场景实体增删复制与俯视地图（Scene Workspace 二期） | Accepted | 2026-12-17 | `SceneEditor` `add_entity/remove_entity/duplicate_entity`、`SceneWorkspace` 复制/新增示例障碍/删除、Scene 页俯视地图预览与点选、`Dup/Del/AddObs` 按钮、`--scene-auto-ops=entities` 与验证脚本断言 |

@@ -48,6 +48,16 @@ class SceneEditor
                                        std::string& error) -> bool;
     auto set_arena(double width_m, double height_m, std::string& error) -> bool;
 
+    /// Entity lifecycle edits (Scene Workspace phase 2). All operations are
+    /// validated by the same strict JSON round-trip and only commit on success.
+    /// Adding rejects empty/duplicate ids; removing rejects unknown ids;
+    /// duplicating copies the source entity to a new unique id with an optional
+    /// finite world-coordinate offset (metres).
+    auto add_entity(EntityDefinition entity, std::string& error) -> bool;
+    auto remove_entity(std::string_view entity_id, std::string& error) -> bool;
+    auto duplicate_entity(std::string_view entity_id, std::string new_id, Vec3 offset_m,
+                          std::string& error) -> bool;
+
     /// Re-validates the current document by strict round-trip loading.
     auto validate(std::string* error = nullptr) const -> bool;
 

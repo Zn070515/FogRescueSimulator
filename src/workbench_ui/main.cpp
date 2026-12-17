@@ -81,6 +81,7 @@ using fogrescue::workbench_ui::RectF;
 using fogrescue::workbench_ui::ReplayWorkspace;
 using fogrescue::workbench_ui::ReplayWorkspaceConfig;
 using fogrescue::workbench_ui::ReplayWorkspaceState;
+using fogrescue::workbench_ui::SceneEntityInfo;
 using fogrescue::workbench_ui::SceneWorkspace;
 using fogrescue::workbench_ui::SceneWorkspaceConfig;
 using fogrescue::workbench_ui::SceneWorkspaceState;
@@ -132,6 +133,9 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::string replay_filter_kind;
     std::string replay_search;
     std::filesystem::path scene_save_path;
+    /// Optional deterministic Scene Workspace auto-mode entity operations
+    /// (--scene-auto-ops=entities: duplicate selected, add sample obstacle, delete selected).
+    std::string scene_auto_ops;
     std::filesystem::path algorithm_plugin_path;
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
@@ -306,6 +310,7 @@ struct UiActions
     bool scene_validate = false;
     bool scene_save = false;
     bool scene_reload = false;
+    std::string scene_entity_op;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -397,7 +402,7 @@ CliOptions parse_args(int argc, char** argv)
             "[--tab=0..4] [--page=main|model|algorithm|replay|scene] "
             "[--replay-log=<experiment.json>] "
             "[--replay-rate=F] [--replay-filter-kind=KIND] [--replay-search=TEXT] "
-            "[--scene-save=<path>] "
+            "[--scene-save=<path>] [--scene-auto-ops=entities] "
             "[--screenshot=path] [--hidden] "
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
@@ -512,6 +517,11 @@ CliOptions parse_args(int argc, char** argv)
             options.scene_save_path = arg.substr(13U);
             if (options.scene_save_path.empty()) {
                 throw std::invalid_argument("--scene-save requires an output JSON path");
+            }
+        } else if (arg.rfind("--scene-auto-ops=", 0) == 0) {
+            options.scene_auto_ops = arg.substr(17U);
+            if (options.scene_auto_ops != "entities") {
+                throw std::invalid_argument("--scene-auto-ops only supports 'entities'");
             }
         } else if (arg.rfind("--algorithm-plugin=", 0) == 0) {
             options.algorithm_plugin_path = arg.substr(19U);
@@ -924,6 +934,9 @@ CliOptions parse_args(int argc, char** argv)
     }
     if (options.auto_steps == 0 && (!options.auto_params.empty() || options.auto_reset)) {
         throw std::invalid_argument("--auto-param/--auto-reset require at least one auto step");
+    }
+    if (!options.scene_auto_ops.empty() && options.auto_steps <= 0) {
+        throw std::invalid_argument("--scene-auto-ops requires --auto-steps>0");
     }
     return options;
 }
@@ -2921,6 +2934,164 @@ void draw_replay_page(Font font, WorkbenchSession& session, UiState& state,
     draw_replay_detail_panel(font, workspace, RectF{right_x, ry, right_w_col, detail_h});
 }
 
+struct SceneMapTransform
+{
+    float scale = 0.0f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;  // screen y of world y = 0 (world y points up on screen)
+
+    auto to_screen(double wx, double wy) const noexcept -> Vector2
+    {
+        return Vector2{origin_x + static_cast<float>(wx) * scale,
+                       origin_y - static_cast<float>(wy) * scale};
+    }
+};
+
+auto scene_kind_color(std::string const& kind) -> Color
+{
+    if (kind == "road") {
+        return Color{210, 214, 220, 190};
+    }
+    if (kind == "boundary") {
+        return kColorYellow;
+    }
+    if (kind == "real_obstacle") {
+        return Color{160, 166, 178, 230};
+    }
+    if (kind == "virtual_entity") {
+        return kColorRed;
+    }
+    if (kind == "qr_marker") {
+        return Color{245, 245, 245, 230};
+    }
+    if (kind == "sign") {
+        return kColorGreen;
+    }
+    if (kind == "fog_zone") {
+        return Color{150, 200, 245, 110};
+    }
+    return kColorAccent;
+}
+
+auto scene_entity_contains(SceneEntityInfo const& entity, double wx, double wy) -> bool
+{
+    const double dx = wx - entity.x_m;
+    const double dy = wy - entity.y_m;
+    if (entity.shape == "cylinder") {
+        const double radius = entity.extent_x_m * 0.5;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+    const double cos_yaw = std::cos(entity.yaw_rad);
+    const double sin_yaw = std::sin(entity.yaw_rad);
+    const double local_x = cos_yaw * dx + sin_yaw * dy;
+    const double local_y = -sin_yaw * dx + cos_yaw * dy;
+    return std::fabs(local_x) <= entity.extent_x_m * 0.5 &&
+           std::fabs(local_y) <= entity.extent_y_m * 0.5;
+}
+
+void draw_scene_map(Font font, SceneWorkspace const* workspace, RectF rect, bool interactive,
+                    UiActions& actions)
+{
+    const RectF content = draw_panel(font, rect, "SCENE MAP (top-down, click selects)");
+    const SceneWorkspaceState* sw = workspace != nullptr ? &workspace->state() : nullptr;
+    const bool loaded = sw != nullptr && sw->loaded;
+    if (!loaded) {
+        draw_text(font, "no scene map", content.x + 4.0f, content.y + 4.0f, 12.0f, kColorMuted);
+        return;
+    }
+    if (sw->arena_width_m <= 0.0 || sw->arena_height_m <= 0.0 || content.w < 40.0f ||
+        content.h < 40.0f) {
+        draw_text(font, "invalid arena/map bounds", content.x + 4.0f, content.y + 4.0f, 12.0f,
+                  kColorRed);
+        return;
+    }
+    const float pad = 8.0f;
+    const float avail_w = std::max(1.0f, content.w - pad * 2.0f);
+    const float avail_h = std::max(1.0f, content.h - pad * 2.0f - 16.0f);
+    const float scale = std::min(avail_w / static_cast<float>(sw->arena_width_m),
+                                 avail_h / static_cast<float>(sw->arena_height_m));
+    SceneMapTransform transform;
+    transform.scale = scale;
+    transform.origin_x =
+        content.x + pad + (avail_w - static_cast<float>(sw->arena_width_m) * scale) * 0.5f;
+    const float arena_px_h = static_cast<float>(sw->arena_height_m) * scale;
+    transform.origin_y = content.y + pad + (avail_h - arena_px_h) * 0.5f + arena_px_h;
+
+    DrawRectangleRec(Rectangle{content.x, content.y, content.w, content.h - 16.0f},
+                     Color{12, 15, 21, 255});
+    const Vector2 arena_min = transform.to_screen(0.0, 0.0);
+    const Vector2 arena_max = transform.to_screen(sw->arena_width_m, sw->arena_height_m);
+    const Rectangle arena_rect{arena_min.x, arena_max.y, arena_max.x - arena_min.x,
+                               arena_min.y - arena_max.y};
+    DrawRectangleRec(arena_rect, Color{20, 24, 32, 255});
+    const double grid_step = std::max(sw->arena_width_m, sw->arena_height_m) <= 6.0 ? 0.5 : 1.0;
+    for (double gx = grid_step; gx < sw->arena_width_m; gx += grid_step) {
+        const Vector2 top = transform.to_screen(gx, sw->arena_height_m);
+        const Vector2 bottom = transform.to_screen(gx, 0.0);
+        DrawLineEx(top, bottom, 1.0f, Color{36, 42, 54, 255});
+    }
+    for (double gy = grid_step; gy < sw->arena_height_m; gy += grid_step) {
+        const Vector2 left = transform.to_screen(0.0, gy);
+        const Vector2 right = transform.to_screen(sw->arena_width_m, gy);
+        DrawLineEx(left, right, 1.0f, Color{36, 42, 54, 255});
+    }
+    DrawRectangleLinesEx(arena_rect, 1.5f, kColorAccent);
+
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    for (std::size_t index = 0; index < sw->entities.size(); ++index) {
+        const SceneEntityInfo& entity = sw->entities[index];
+        const Vector2 center = transform.to_screen(entity.x_m, entity.y_m);
+        Color color = scene_kind_color(entity.kind);
+        if (!entity.visible) {
+            color = Color{96, 102, 116, 150};
+        }
+        const bool selected = index == sw->selected_index;
+        if (entity.shape == "cylinder") {
+            const float radius =
+                std::max(2.0f, static_cast<float>(entity.extent_x_m * 0.5) * scale);
+            if (selected) {
+                DrawCircleV(center, radius + 3.0f, kColorAccent);
+            }
+            DrawCircleV(center, radius, color);
+        } else {
+            const float w = std::max(2.0f, static_cast<float>(entity.extent_x_m) * scale);
+            const float h = std::max(2.0f, static_cast<float>(entity.extent_y_m) * scale);
+            const float angle_deg = static_cast<float>(-entity.yaw_rad * kRadToDeg);
+            // DrawRectanglePro treats rec.x/rec.y as the pivot and origin as the
+            // vector from the rectangle's top-left to that pivot.
+            if (selected) {
+                DrawRectanglePro(Rectangle{center.x, center.y, w + 4.0f, h + 4.0f},
+                                 Vector2{(w + 4.0f) * 0.5f, (h + 4.0f) * 0.5f}, angle_deg,
+                                 kColorAccent);
+            }
+            DrawRectanglePro(Rectangle{center.x, center.y, w, h}, Vector2{w * 0.5f, h * 0.5f},
+                             angle_deg, color);
+        }
+    }
+
+    if (interactive && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        arena_rect.x <= GetMousePosition().x &&
+        GetMousePosition().x <= arena_rect.x + arena_rect.width &&
+        arena_rect.y <= GetMousePosition().y &&
+        GetMousePosition().y <= arena_rect.y + arena_rect.height) {
+        const Vector2 mouse = GetMousePosition();
+        const double wx = (static_cast<double>(mouse.x) - transform.origin_x) / transform.scale;
+        const double wy = (static_cast<double>(transform.origin_y) - mouse.y) / transform.scale;
+        for (std::size_t index = sw->entities.size(); index-- > 0U;) {
+            if (scene_entity_contains(sw->entities[index], wx, wy)) {
+                actions.scene_select_index = static_cast<int>(index);
+                break;
+            }
+        }
+    }
+
+    const std::string footer =
+        fmt("arena %.2fx%.2f m  scale %.1f px/m  world x->right, y->up  click footprint to select",
+            sw->arena_width_m, sw->arena_height_m, scale);
+    draw_text(font, trim_to_width(font, footer, 11.0f, content.w), content.x,
+              content.bottom() - 13.0f, 11.0f, kColorMuted);
+}
+
 void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, float height,
                      float top_h, float bottom_h, float margin, bool interactive,
                      UiActions& actions)
@@ -2939,8 +3110,11 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
     const SceneWorkspaceState* sw = workspace != nullptr ? &workspace->state() : nullptr;
     const bool loaded = sw != nullptr && sw->loaded;
 
-    // Left: scene entity list with click selection.
-    RectF const list_title_rect{left_x, content_y, list_w, content_h};
+    // Left: scene entity list with click selection above a top-down map preview.
+    const bool show_map = content_h >= 260.0f;
+    const float map_h = show_map ? std::max(110.0f, content_h * 0.38f) : 0.0f;
+    const float list_h = show_map ? content_h - map_h - margin : content_h;
+    RectF const list_title_rect{left_x, content_y, list_w, list_h};
     RectF const list_content =
         draw_panel(font, list_title_rect,
                    fmt("SCENE ENTITIES (%zu) %s", sw != nullptr ? sw->entities.size() : 0U,
@@ -2988,6 +3162,10 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
             y += line_h;
         }
         EndScissorMode();
+    }
+    if (show_map) {
+        draw_scene_map(font, workspace, RectF{left_x, content_y + list_h + margin, list_w, map_h},
+                       interactive, actions);
     }
 
     // Right: selected entity parameters and flags.
@@ -3056,6 +3234,28 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
                           13.0f, detail.right() - bx),
             bx, y + 5.0f, 13.0f, kColorYellow);
         y += 30.0f;
+        if (y + 28.0f <= detail.bottom() - 30.0f) {
+            float bx = detail.x;
+            if (draw_button(font, RectF{bx, y, 58.0f, 24.0f}, "Dup", false, true, interactive)) {
+                actions.scene_entity_op = "duplicate";
+            }
+            bx += 64.0f;
+            if (draw_button(font, RectF{bx, y, 58.0f, 24.0f}, "Del", false, true, interactive,
+                            kColorRed)) {
+                actions.scene_entity_op = "delete";
+            }
+            bx += 64.0f;
+            if (draw_button(font, RectF{bx, y, 74.0f, 24.0f}, "AddObs", false, true, interactive,
+                            kColorGreen)) {
+                actions.scene_entity_op = "add_obstacle";
+            }
+            bx += 80.0f;
+            draw_text(font,
+                      trim_to_width(font, "entity ops are offline validated edits", 11.0f,
+                                    detail.right() - bx),
+                      bx, y + 5.0f, 11.0f, kColorMuted);
+            y += 30.0f;
+        }
 
         auto numeric_row = [&](char const* label, double value, char const* edit_key, double step) {
             if (y + row_gap > detail.bottom() - 60.0f) {
@@ -3111,6 +3311,11 @@ void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, fl
     } else {
         draw_text(font, "scene has no entities", detail.x, y, 13.0f, kColorMuted);
         y += 24.0f;
+        if (draw_button(font, RectF{detail.x, y, 74.0f, 24.0f}, "AddObs", false, true, interactive,
+                        kColorGreen)) {
+            actions.scene_entity_op = "add_obstacle";
+        }
+        y += 30.0f;
     }
     y += 4.0f;
     if (y + 28.0f <= detail.bottom()) {
@@ -3311,7 +3516,7 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         : state.page == 3
             ? "P Main  Space Play/Pause  [ ] Speed  , . Frame  F Filter  Drag timeline  Esc Quit"
         : state.page == 4
-            ? "C Main  Click entity / Prev Next  +/- Edit  Toggle Flags  Save  Esc Quit"
+            ? "C Main  Click entity/map / Prev Next  +/- Edit  Dup Del Add  Save  Esc Quit"
             : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  A Algo  "
               "P Replay  C Scene  Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
@@ -3546,6 +3751,23 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
                 ok ? fmt("Scene flag %s toggled (edits=%zu)", actions.scene_toggle.c_str(),
                          scene_workspace->state().edit_count)
                    : "Scene toggle rejected: " + scene_workspace->state().error;
+        }
+        if (!actions.scene_entity_op.empty()) {
+            bool ok = false;
+            if (actions.scene_entity_op == "duplicate") {
+                ok = scene_workspace->duplicate_selected();
+            } else if (actions.scene_entity_op == "delete") {
+                ok = scene_workspace->remove_selected();
+            } else if (actions.scene_entity_op == "add_obstacle") {
+                ok = scene_workspace->add_obstacle();
+            }
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene %s ok (entities=%zu edits=%zu)", actions.scene_entity_op.c_str(),
+                         scene_workspace->state().entities.size(),
+                         scene_workspace->state().edit_count)
+                   : "Scene " + actions.scene_entity_op +
+                         " rejected: " + scene_workspace->state().error;
         }
         if (actions.scene_reset) {
             const bool ok = scene_workspace->reset_edits();
@@ -4106,6 +4328,11 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
             // Deterministic auto-mode edit + validated save for verification runs.
             scene_workspace.select_index(4);
             (void)scene_workspace.adjust_position(0, 0.05);
+            if (options.scene_auto_ops == "entities") {
+                (void)scene_workspace.duplicate_selected();
+                (void)scene_workspace.add_obstacle();
+                (void)scene_workspace.remove_selected();
+            }
             (void)scene_workspace.validate();
             (void)scene_workspace.save();
         }
