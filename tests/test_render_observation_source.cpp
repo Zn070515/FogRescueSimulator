@@ -454,5 +454,38 @@ int main()
         }
     }
 
+    // Generation-start alignment: a reset generation starting later than t=0
+    // configures the source at its start time with the capture phase equal to
+    // the first planned capture offset; no pre-start capture may be scheduled.
+    {
+        RendererConfig config = make_config();
+        config.display.refresh_interval_ns = 5'000'000;
+        config.display.refresh_phase_ns = 0;
+        config.capture.line_time_ns = 0;
+        auto scene = make_scene();
+        WorldRenderer renderer(config);
+        constexpr TimeNs kMs = 1'000'000;
+        RenderObservationSourceConfig source_config;
+        source_config.mode = ObservationChainMode::kScreenCapture;
+        source_config.capture_period_ns = 10 * kMs;
+        source_config.start_time_ns = 2 * kMs;
+        source_config.capture_phase_ns = 8 * kMs;  // first capture at 10 ms
+        source_config.stop_time_ns = 30 * kMs;
+        RenderObservationSource source(renderer, source_config);
+        std::vector<Frame> emitted;
+        for (TimeNs now = 2 * kMs; now <= 20 * kMs; now += kMs) {
+            const double x = 0.15 + static_cast<double>(now - 2 * kMs) / 100'000'000.0;
+            const WorldSnapshot snapshot = make_snapshot(scene, now, x, 1.2, 0.0);
+            auto frames = source.advance(snapshot, now, 2);
+            emitted.insert(emitted.end(), frames.begin(), frames.end());
+        }
+        FOGRE_CHECK(!emitted.empty());
+        if (!emitted.empty()) {
+            FOGRE_CHECK(emitted[0].capture_time_ns() == 10 * kMs);
+            FOGRE_CHECK(emitted[0].delivery_time_ns() >= 10 * kMs);
+            FOGRE_CHECK(emitted[0].session_generation() == 2U);
+        }
+    }
+
     return fogrescue::test::summary("test_render_observation_source");
 }

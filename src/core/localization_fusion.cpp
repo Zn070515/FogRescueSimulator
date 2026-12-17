@@ -57,8 +57,8 @@ void LocalizationFusion::reset(TimeNs start_ns, std::optional<Pose2D> initial_po
     history_.clear();
     latest_ = FusedLocalizationSample{};
     latest_.time_ns = start_ns;
-    if (initial_pose.has_value() && finite(initial_pose->x_m) && finite(initial_pose->y_m) &&
-        finite(initial_pose->yaw_rad)) {
+    if (config_.enabled && initial_pose.has_value() && finite(initial_pose->x_m) &&
+        finite(initial_pose->y_m) && finite(initial_pose->yaw_rad)) {
         initialized_ = true;
         pose_ = *initial_pose;
         pose_.yaw_rad = normalize_angle(pose_.yaw_rad);
@@ -133,6 +133,15 @@ auto LocalizationFusion::update(TimeNs now_ns,
 {
     if (now_ns < last_update_ns_) {
         throw std::invalid_argument("localization fusion update time must be monotonic");
+    }
+    if (!config_.enabled) {
+        // Disabled estimator is an explicit no-op: never seeds, dead-reckons or
+        // applies localization; it only reports an invalid sample at now_ns.
+        last_update_ns_ = now_ns;
+        FusedLocalizationSample sample;
+        sample.time_ns = now_ns;
+        latest_ = sample;
+        return sample;
     }
     const DurationNs dt_ns = now_ns - last_update_ns_;
     const double dt_s = static_cast<double>(dt_ns) / static_cast<double>(kNsPerSecond);

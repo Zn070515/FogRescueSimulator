@@ -715,7 +715,14 @@ auto SimulationRuntime::step_physics() -> bool
             config_.fixed_localization_tape_provider(step_target);
         if (tape_sample.has_value()) {
             if (tape_sample->sample_id == 0U) {
-                tape_sample->sample_id = next_measurement_id_++;
+                // A fixed-tape provider may return the same held sample on
+                // multiple steps; keep a stable ID for an unchanged sample
+                // time instead of treating the held sample as fresh each step.
+                const bool held =
+                    has_localization_ && latest_localization_sample_id_ != 0U &&
+                    tape_sample->sample_time_ns == latest_localization_.sample_time_ns;
+                tape_sample->sample_id =
+                    held ? latest_localization_sample_id_ : next_measurement_id_++;
             }
             const bool fresh = tape_sample->sample_id != latest_localization_sample_id_;
             latest_localization_ = *tape_sample;
@@ -1384,7 +1391,10 @@ auto SimulationRuntime::apply_fixed_sensor_tape(TimeNs now_ns, std::uint64_t gen
     output.range_fresh = false;
     if (output.imu.has_value()) {
         if (output.imu->sample_id == 0U) {
-            output.imu->sample_id = next_measurement_id_++;
+            const bool held = last_imu_sample_time_.has_value() &&
+                              *last_imu_sample_time_ == output.imu->sample_time_ns &&
+                              latest_imu_sample_id_ != 0U;
+            output.imu->sample_id = held ? latest_imu_sample_id_ : next_measurement_id_++;
         }
         if (output.imu->sample_id != latest_imu_sample_id_) {
             output.imu_fresh = true;
@@ -1402,7 +1412,10 @@ auto SimulationRuntime::apply_fixed_sensor_tape(TimeNs now_ns, std::uint64_t gen
     }
     if (output.encoder.has_value()) {
         if (output.encoder->sample_id == 0U) {
-            output.encoder->sample_id = next_measurement_id_++;
+            const bool held = last_encoder_sample_time_.has_value() &&
+                              *last_encoder_sample_time_ == output.encoder->sample_time_ns &&
+                              latest_encoder_sample_id_ != 0U;
+            output.encoder->sample_id = held ? latest_encoder_sample_id_ : next_measurement_id_++;
         }
         if (output.encoder->sample_id != latest_encoder_sample_id_) {
             output.encoder_fresh = true;
@@ -1419,10 +1432,12 @@ auto SimulationRuntime::apply_fixed_sensor_tape(TimeNs now_ns, std::uint64_t gen
         }
     }
     for (auto& sample : output.range_sensors) {
-        if (sample.sample_id == 0U) {
-            sample.sample_id = next_measurement_id_++;
-        }
         auto iter = range_sample_tracks_.find(sample.sensor_id);
+        if (sample.sample_id == 0U) {
+            const bool held = iter != range_sample_tracks_.end() && iter->second.second != 0U &&
+                              iter->second.first == sample.sample_time_ns;
+            sample.sample_id = held ? iter->second.second : next_measurement_id_++;
+        }
         const bool fresh =
             iter == range_sample_tracks_.end() || iter->second.second != sample.sample_id;
         if (fresh) {

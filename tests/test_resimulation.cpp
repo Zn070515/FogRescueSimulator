@@ -795,6 +795,135 @@ int main()
         FOGRE_CHECK(control_records > 10U);
     }
 
+    // Zero sample IDs in observation-tape entries must not make held samples
+    // appear fresh on every physics step, and range sensors must keep their
+    // first-seen/configured order (not lexicographic map order).
+    {
+        auto count_tape_events = [](ResimulationResult const& res) -> std::size_t {
+            const Json log_json = Json::parse(res.generated_experiment_json);
+            std::size_t count = 0U;
+            for (const auto& event : log_json.at("events")) {
+                if (event.at("kind") == "observation_tape") {
+                    ++count;
+                }
+            }
+            return count;
+        };
+        ConstantSteerAlgorithm baseline_algorithm;
+        const ResimulationResult baseline_result =
+            run_resimulation(plan, baseline_algorithm, "TapeBaselineAlgorithm");
+        FOGRE_CHECK(baseline_result.ok);
+        if (!baseline_result.ok) {
+            std::fprintf(stderr, "baseline resim error: %s\n", baseline_result.error.c_str());
+        }
+        const std::size_t baseline_tape_events =
+            baseline_result.ok ? count_tape_events(baseline_result) : 0U;
+        FOGRE_CHECK(baseline_tape_events > 0U);
+
+        ResimulationPlan zero_tape_plan = plan;
+        for (auto& event : zero_tape_plan.observation_tape) {
+            event.sample_id = 0U;
+            if (event.imu.has_value()) {
+                event.imu->sample_id = 0U;
+            }
+            if (event.encoder.has_value()) {
+                event.encoder->sample_id = 0U;
+            }
+            if (event.range_sensor.has_value()) {
+                event.range_sensor->sample_id = 0U;
+            }
+            if (event.localization.has_value()) {
+                event.localization->sample_id = 0U;
+            }
+        }
+        ConstantSteerAlgorithm zero_algorithm;
+        const ResimulationResult zero_result =
+            run_resimulation(zero_tape_plan, zero_algorithm, "ZeroTapeIdAlgorithm");
+        FOGRE_CHECK(zero_result.ok);
+        if (!zero_result.ok) {
+            std::fprintf(stderr, "zero tape resim error: %s\n", zero_result.error.c_str());
+        }
+        FOGRE_CHECK(zero_result.ok && count_tape_events(zero_result) == baseline_tape_events);
+
+        // Range sensor delivery order: append synthetic z_tof then a_tof at the
+        // first real range delivery time; first-seen order must be preserved.
+        ResimulationPlan order_plan = plan;
+        TimeNs first_range_time = 0;
+        bool have_range_time = false;
+        std::vector<std::string> expected_order;
+        for (const auto& event : order_plan.observation_tape) {
+            if (!event.range_sensor.has_value()) {
+                continue;
+            }
+            if (!have_range_time) {
+                first_range_time = event.time_ns;
+                have_range_time = true;
+            }
+            if (event.time_ns == first_range_time) {
+                expected_order.push_back(event.range_sensor->sensor_id);
+            }
+        }
+        FOGRE_CHECK(have_range_time);
+        auto make_range_event = [&](std::string const& sensor_id, std::uint64_t sample_id) {
+            fogrescue::core::MeasurementDeliveryEvent event;
+            event.time_ns = first_range_time;
+            event.generation = plan.original_generation;
+            event.kind = fogrescue::core::MeasurementKind::kRangeSensor;
+            event.device_id = sensor_id;
+            event.sample_id = sample_id;
+            fogrescue::core::RangeSensorSample sample;
+            sample.sensor_id = sensor_id;
+            sample.sample_id = sample_id;
+            sample.kind = fogrescue::core::RangeSensorKind::kTof;
+            sample.sample_time_ns = first_range_time;
+            sample.delivery_time_ns = first_range_time;
+            sample.valid = true;
+            event.range_sensor = sample;
+            return event;
+        };
+        order_plan.observation_tape.push_back(make_range_event("z_tof", 900'001U));
+        order_plan.observation_tape.push_back(make_range_event("a_tof", 900'002U));
+        std::stable_sort(order_plan.observation_tape.begin(), order_plan.observation_tape.end(),
+                         [](fogrescue::core::MeasurementDeliveryEvent const& left,
+                            fogrescue::core::MeasurementDeliveryEvent const& right) {
+                             return left.time_ns < right.time_ns;
+                         });
+        expected_order.push_back("z_tof");
+        expected_order.push_back("a_tof");
+        struct RangeOrderAlgorithm : IAlgorithm
+        {
+            std::vector<std::string> ids;
+            auto on_init() -> AlgorithmStatus override
+            {
+                return AlgorithmStatus::kOk;
+            }
+            auto on_step(ObservationBundle const& observation, TimeNs) -> AlgorithmResult override
+            {
+                if (ids.empty() && !observation.range_sensors.empty()) {
+                    for (const auto& sample : observation.range_sensors) {
+                        ids.push_back(sample.sensor_id);
+                    }
+                }
+                return {};
+            }
+            auto on_reset() -> void override {}
+            auto on_shutdown() -> void override {}
+            auto accepts_task_kind(fogrescue::core::AlgorithmTaskKind) const noexcept
+                -> bool override
+            {
+                return true;
+            }
+        };
+        RangeOrderAlgorithm order_algorithm;
+        const ResimulationResult order_result =
+            run_resimulation(order_plan, order_algorithm, "RangeOrderAlgorithm");
+        FOGRE_CHECK(order_result.ok);
+        if (!order_result.ok) {
+            std::fprintf(stderr, "range order resim error: %s\n", order_result.error.c_str());
+        }
+        FOGRE_CHECK(order_algorithm.ids == expected_order);
+    }
+
     // FRS-53: legacy fixed-input replay must not backfill a future first sensor
     // snapshot when no recorded measurement exists at/before the task time.
     {
@@ -888,6 +1017,60 @@ int main()
         }
         FOGRE_CHECK(saw_new_asset);
         FOGRE_CHECK(!saw_old_asset);
+    }
+
+    // Legacy convenience overload (no asset descriptor) preserves the recorded
+    // model_id and asset fingerprints instead of erasing them.
+    {
+        ResimulationPlan legacy_identity_plan = plan;
+        legacy_identity_plan.workbench_config.metadata.model_id = "tiny_yolo_detection_onnx";
+        legacy_identity_plan.workbench_config.metadata.assets.clear();
+        fogrescue::core::WorkbenchAssetFingerprint model_asset;
+        model_asset.role = "model_profile";
+        model_asset.file = "profile.json";
+        model_asset.size_bytes = 12U;
+        model_asset.sha256 = "model-sha";
+        legacy_identity_plan.workbench_config.metadata.assets.push_back(model_asset);
+        ConstantSteerAlgorithm algo;
+        const ResimulationResult legacy_identity_result =
+            run_resimulation(legacy_identity_plan, algo, "ConstantSteerAlgorithm");
+        FOGRE_CHECK(legacy_identity_result.ok);
+        if (!legacy_identity_result.ok) {
+            std::fprintf(stderr, "legacy identity error: %s\n",
+                         legacy_identity_result.error.c_str());
+        }
+        const Json legacy_meta =
+            legacy_identity_result.ok
+                ? Json::parse(legacy_identity_result.generated_experiment_json).at("metadata")
+                : Json::object();
+        FOGRE_CHECK(legacy_meta.at("algorithm_id") == "ConstantSteerAlgorithm");
+        FOGRE_CHECK(legacy_meta.at("model_id") == "tiny_yolo_detection_onnx");
+        bool saw_model_asset = false;
+        for (const auto& asset : legacy_meta.at("assets")) {
+            if (asset.value("sha256", "") == "model-sha") {
+                saw_model_asset = true;
+            }
+        }
+        FOGRE_CHECK(saw_model_asset);
+        ConstantSteerAlgorithm model_algo;
+        const ResimulationResult legacy_model_result =
+            run_resimulation(legacy_identity_plan, model_algo, "model:new_model_id");
+        FOGRE_CHECK(legacy_model_result.ok);
+        if (!legacy_model_result.ok) {
+            std::fprintf(stderr, "legacy model error: %s\n", legacy_model_result.error.c_str());
+        }
+        const Json legacy_model_meta =
+            legacy_model_result.ok
+                ? Json::parse(legacy_model_result.generated_experiment_json).at("metadata")
+                : Json::object();
+        FOGRE_CHECK(legacy_model_meta.at("model_id") == "new_model_id");
+        bool saw_kept_asset = false;
+        for (const auto& asset : legacy_model_meta.at("assets")) {
+            if (asset.value("sha256", "") == "model-sha") {
+                saw_kept_asset = true;
+            }
+        }
+        FOGRE_CHECK(saw_kept_asset);
     }
 
     // FRS-39: closed-loop mode regenerates visual observations from the new
@@ -1100,6 +1283,39 @@ int main()
             bad.experiment_path = epoch_dir / "experiment.json";
             (void)load_resimulation_plan(bad);
         }));
+
+        // An epoch at or before the generation start (e.g. metadata updated
+        // before the first step) is the active manifest for the generation and
+        // must be used instead of the immutable initial generation snapshot.
+        const auto epoch_start_dir = temp_dir / "manifest_epoch_start";
+        std::filesystem::create_directories(epoch_start_dir);
+        Json epoch_start_log = base_log;
+        Json epoch_start_metadata = base_log.at("metadata");
+        epoch_start_metadata["algorithm_id"] = "EpochStartAlgorithm";
+        epoch_start_log["metadata"] = epoch_start_metadata;
+        epoch_start_log["events"].push_back(Json{
+            {"sequence", 99998},
+            {"sim_time_ns", 0},
+            {"session_generation", 1},
+            {"kind", "manifest_epoch"},
+            {"payload", {{"generation", 1}, {"epoch", 1}, {"metadata", epoch_start_metadata}}}});
+        write_text(epoch_start_dir / "experiment.json", epoch_start_log.dump());
+        std::filesystem::copy_file(log_path.parent_path() / "experiment.frames.bin",
+                                   epoch_start_dir / "experiment.frames.bin",
+                                   std::filesystem::copy_options::overwrite_existing);
+        ResimulationOptions epoch_start_options;
+        epoch_start_options.experiment_path = epoch_start_dir / "experiment.json";
+        bool epoch_start_loaded = false;
+        std::string epoch_start_algorithm;
+        try {
+            const ResimulationPlan epoch_start_plan = load_resimulation_plan(epoch_start_options);
+            epoch_start_loaded = true;
+            epoch_start_algorithm = epoch_start_plan.workbench_config.metadata.algorithm_id;
+        } catch (std::exception const& error) {
+            std::fprintf(stderr, "epoch start load error: %s\n", error.what());
+        }
+        FOGRE_CHECK(epoch_start_loaded);
+        FOGRE_CHECK(epoch_start_algorithm == "EpochStartAlgorithm");
 
         // Logs with dropped events are incomplete and cannot be reconstructed.
         const auto dropped_dir = temp_dir / "dropped";

@@ -1013,37 +1013,6 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
         fail("requested generation " + std::to_string(target_generation) + " is not in the log");
     }
 
-    std::string manifest_text = log.metadata_json;
-    if (!log.generation_manifests.empty()) {
-        const std::uint64_t latest_generation = generations.back();
-        const auto latest_initial_it = log.generation_manifests.find(latest_generation);
-        Json expected_final =
-            latest_initial_it != log.generation_manifests.end()
-                ? parse_json_object(latest_initial_it->second, "latest generation manifest")
-                : parse_json_object(log.metadata_json, "experiment metadata");
-        for (const auto& event : log.events) {
-            if (event.session_generation == latest_generation && event.kind == "manifest_epoch") {
-                const Json epoch_payload =
-                    parse_json_object(event.payload_json, "manifest_epoch payload");
-                if (epoch_payload.contains("metadata") &&
-                    epoch_payload.at("metadata").is_object()) {
-                    expected_final = epoch_payload.at("metadata");
-                }
-            }
-        }
-        const Json global_metadata = parse_json_object(log.metadata_json, "experiment metadata");
-        if (global_metadata != expected_final) {
-            fail("experiment metadata does not match the latest generation manifest/epoch");
-        }
-        const auto manifest_it = log.generation_manifests.find(target_generation);
-        if (manifest_it == log.generation_manifests.end()) {
-            fail("generation " + std::to_string(target_generation) +
-                 " has no manifest snapshot in this log");
-        }
-        manifest_text = manifest_it->second;
-    }
-    const Json metadata = parse_json_object(manifest_text, "experiment metadata");
-
     ResimulationPlan plan;
     plan.log_path = options.experiment_path;
     plan.mode = options.mode;
@@ -1059,25 +1028,6 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
                      });
     if (plan.original_events.empty()) {
         fail("selected generation has no events");
-    }
-
-    const std::string scenario_json = string_or(metadata, "scenario_json", "");
-    if (scenario_json.empty()) {
-        fail("manifest metadata.scenario_json is missing; cannot reconstruct world scene");
-    }
-    SceneDefinition scene;
-    try {
-        scene = load_scene_from_json(scenario_json);
-    } catch (std::exception const& error) {
-        fail(std::string("failed to reconstruct scene from manifest: ") + error.what());
-    }
-
-    const Json run = object_or(metadata, "run_config");
-    const std::string algorithm_mode = string_or(run, "algorithm_mode", "");
-    if (algorithm_mode != "deterministic_synchronous") {
-        fail(
-            "resimulation supports deterministic_synchronous runs only (manifest algorithm_mode='" +
-            algorithm_mode + "')");
     }
 
     // Determine generation start time and reject inputs that would require
@@ -1117,6 +1067,83 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
         if (event.kind == "manifest_epoch" && event.sim_time_ns > plan.start_time_ns) {
             fail("resimulation does not support mid-run identity/config epochs");
         }
+    }
+
+    std::string manifest_text = log.metadata_json;
+    if (!log.generation_manifests.empty()) {
+        const std::uint64_t latest_generation = generations.back();
+        const auto latest_initial_it = log.generation_manifests.find(latest_generation);
+        Json expected_final =
+            latest_initial_it != log.generation_manifests.end()
+                ? parse_json_object(latest_initial_it->second, "latest generation manifest")
+                : parse_json_object(log.metadata_json, "experiment metadata");
+        const ExperimentEvent* latest_epoch = nullptr;
+        for (const auto& event : log.events) {
+            if (event.session_generation != latest_generation || event.kind != "manifest_epoch") {
+                continue;
+            }
+            if (latest_epoch != nullptr &&
+                !(event_sort_key(*latest_epoch) < event_sort_key(event))) {
+                continue;
+            }
+            const Json epoch_payload =
+                parse_json_object(event.payload_json, "manifest_epoch payload");
+            if (epoch_payload.contains("metadata") && epoch_payload.at("metadata").is_object()) {
+                expected_final = epoch_payload.at("metadata");
+                latest_epoch = &event;
+            }
+        }
+        const Json global_metadata = parse_json_object(log.metadata_json, "experiment metadata");
+        if (global_metadata != expected_final) {
+            fail("experiment metadata does not match the latest generation manifest/epoch");
+        }
+        const auto manifest_it = log.generation_manifests.find(target_generation);
+        if (manifest_it == log.generation_manifests.end()) {
+            fail("generation " + std::to_string(target_generation) +
+                 " has no manifest snapshot in this log");
+        }
+        manifest_text = manifest_it->second;
+        // FRS-41 residual: the generation manifest snapshot is the immutable
+        // initial manifest. An identity/config epoch recorded at or before the
+        // generation start (e.g. algorithm metadata set before the first step)
+        // is the active manifest for the whole generation and must be used.
+        const ExperimentEvent* target_epoch = nullptr;
+        for (const auto& event : plan.original_events) {
+            if (event.kind != "manifest_epoch" || event.sim_time_ns > plan.start_time_ns) {
+                continue;
+            }
+            if (target_epoch == nullptr || event_sort_key(*target_epoch) < event_sort_key(event)) {
+                target_epoch = &event;
+            }
+        }
+        if (target_epoch != nullptr) {
+            const Json epoch_payload =
+                parse_json_object(target_epoch->payload_json, "manifest_epoch payload");
+            if (!epoch_payload.contains("metadata") || !epoch_payload.at("metadata").is_object()) {
+                fail("manifest_epoch payload for the selected generation lacks metadata object");
+            }
+            manifest_text = epoch_payload.at("metadata").dump();
+        }
+    }
+    const Json metadata = parse_json_object(manifest_text, "experiment metadata");
+
+    const std::string scenario_json = string_or(metadata, "scenario_json", "");
+    if (scenario_json.empty()) {
+        fail("manifest metadata.scenario_json is missing; cannot reconstruct world scene");
+    }
+    SceneDefinition scene;
+    try {
+        scene = load_scene_from_json(scenario_json);
+    } catch (std::exception const& error) {
+        fail(std::string("failed to reconstruct scene from manifest: ") + error.what());
+    }
+
+    const Json run = object_or(metadata, "run_config");
+    const std::string algorithm_mode = string_or(run, "algorithm_mode", "");
+    if (algorithm_mode != "deterministic_synchronous") {
+        fail(
+            "resimulation supports deterministic_synchronous runs only (manifest algorithm_mode='" +
+            algorithm_mode + "')");
     }
 
     // Reconstruct WorkbenchConfig / RuntimeConfig from the manifest.
@@ -1670,9 +1697,13 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
     }
     identity.algorithm_version = plan.workbench_config.metadata.algorithm_version;
     identity.algorithm_config_json = plan.workbench_config.metadata.algorithm_config_json;
+    identity.model_id = plan.workbench_config.metadata.model_id;
     if (identity.algorithm_id.rfind("model:", 0) == 0) {
         identity.model_id = identity.algorithm_id.substr(6);
     }
+    // This convenience overload has no asset descriptor; keep the recorded
+    // experiment's model_id and asset fingerprints rather than erasing them.
+    identity.replace_assets = false;
     return run_resimulation(plan, algorithm, identity, observer, closed_loop_provider,
                             closed_loop_step_provider);
 }
@@ -1703,16 +1734,18 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
         config.metadata.algorithm_config_json = identity.algorithm_config_json;
         config.metadata.parent_experiment = plan.log_path.filename().string();
         config.metadata.parent_generation = plan.original_generation;
-        config.metadata.assets.erase(
-            std::remove_if(config.metadata.assets.begin(), config.metadata.assets.end(),
-                           [](WorkbenchAssetFingerprint const& asset) {
-                               return asset.role == "algorithm_plugin" ||
-                                      asset.role == "model_profile" || asset.role == "model" ||
-                                      asset.role == "model_runtime";
-                           }),
-            config.metadata.assets.end());
-        for (const auto& asset : identity.assets) {
-            config.metadata.assets.push_back(asset);
+        if (identity.replace_assets) {
+            config.metadata.assets.erase(
+                std::remove_if(config.metadata.assets.begin(), config.metadata.assets.end(),
+                               [](WorkbenchAssetFingerprint const& asset) {
+                                   return asset.role == "algorithm_plugin" ||
+                                          asset.role == "model_profile" || asset.role == "model" ||
+                                          asset.role == "model_runtime";
+                               }),
+                config.metadata.assets.end());
+            for (const auto& asset : identity.assets) {
+                config.metadata.assets.push_back(asset);
+            }
         }
         if (plan.mode == ResimulationMode::kClosedLoop) {
             if (!closed_loop_provider && !closed_loop_step_provider) {
@@ -1727,7 +1760,11 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                 std::size_t index = 0U;
                 std::optional<ImuSample> imu;
                 std::optional<EncoderSample> encoder;
-                std::map<std::string, RangeSensorSample> ranges;
+                // Preserve first-seen delivery order across range sensors; the
+                // live SensorSuite delivers sensors in configured order, which
+                // must not become lexicographic map order during replay.
+                std::vector<RangeSensorSample> ranges;
+                std::map<std::string, std::size_t> range_indices;
                 std::optional<LocalizationSample> localization;
                 void advance(TimeNs now_ns)
                 {
@@ -1743,7 +1780,14 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                             encoder = event.encoder;
                         }
                         if (event.range_sensor.has_value()) {
-                            ranges[event.range_sensor->sensor_id] = *event.range_sensor;
+                            const RangeSensorSample& sample = *event.range_sensor;
+                            const auto it = range_indices.find(sample.sensor_id);
+                            if (it == range_indices.end()) {
+                                range_indices.emplace(sample.sensor_id, ranges.size());
+                                ranges.push_back(sample);
+                            } else {
+                                ranges[it->second] = sample;
+                            }
                         }
                         if (event.localization.has_value()) {
                             localization = event.localization;
@@ -1766,8 +1810,7 @@ auto run_resimulation(ResimulationPlan const& plan, IAlgorithm& algorithm,
                     output.imu = sensor_cursor->imu;
                     output.encoder = sensor_cursor->encoder;
                     output.range_sensors.reserve(sensor_cursor->ranges.size());
-                    for (const auto& [id, sample] : sensor_cursor->ranges) {
-                        (void)id;
+                    for (const auto& sample : sensor_cursor->ranges) {
                         RangeSensorSample copy = sample;
                         if (max_sample_age_ns > 0 && now_ns > copy.sample_time_ns &&
                             now_ns - copy.sample_time_ns > max_sample_age_ns) {

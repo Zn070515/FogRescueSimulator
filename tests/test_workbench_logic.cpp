@@ -652,6 +652,41 @@ int main()
         workspace.reload();
         FOGRE_CHECK(workspace.state().status == "loaded");
 
+        // Recorded-frame stepping uses chronological order even when raw log
+        // events are stored out of timestamp order (20 ms before 10 ms).
+        {
+            const auto unsorted_path = temp_dir / "unsorted_experiment.json";
+            fogrescue::core::ExperimentRecorder unsorted_recorder(rec_config, metadata.dump());
+            unsorted_recorder.record(0, "session_start", R"({"generation":1})", 1);
+            unsorted_recorder.record(20'000'000, "observation",
+                                     obs_payload(2, 1, 20'000'000, pixels1), 1);
+            unsorted_recorder.record(10'000'000, "observation",
+                                     obs_payload(1, 1, 10'000'000, pixels2), 1);
+            unsorted_recorder.save_json(unsorted_path);
+            ReplayWorkspaceConfig unsorted_config;
+            unsorted_config.log_path = unsorted_path;
+            unsorted_config.supplied_any_option = true;
+            ReplayWorkspace unsorted(unsorted_config);
+            FOGRE_CHECK(unsorted.state().status == "loaded");
+            FOGRE_CHECK(unsorted.state().recorded_frame_events == 2U);
+            FOGRE_CHECK(unsorted.state().frame_step_index == 0U);
+            unsorted.step_frame(1);
+            FOGRE_CHECK(unsorted.state().cursor_time_ns == 10'000'000);
+            FOGRE_CHECK(unsorted.state().frame_step_index == 1U);
+            FOGRE_CHECK(!unsorted.state().frame.rgb.empty());
+            if (!unsorted.state().frame.rgb.empty()) {
+                FOGRE_CHECK(unsorted.state().frame.rgb[0] == 9U);
+            }
+            unsorted.step_frame(1);
+            FOGRE_CHECK(unsorted.state().cursor_time_ns == 20'000'000);
+            FOGRE_CHECK(unsorted.state().frame_step_index == 2U);
+            unsorted.step_frame(-1);
+            FOGRE_CHECK(unsorted.state().cursor_time_ns == 10'000'000);
+            FOGRE_CHECK(unsorted.state().frame_step_index == 1U);
+            unsorted.seek_end();
+            FOGRE_CHECK(unsorted.state().frame_step_index == 2U);
+        }
+
         ReplayWorkspaceConfig missing;
         missing.log_path = temp_dir / "missing.json";
         missing.supplied_any_option = true;

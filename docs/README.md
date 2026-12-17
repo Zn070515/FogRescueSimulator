@@ -72,6 +72,7 @@
 - [`adr/051-loongson-target-chip-profile.md`](adr/051-loongson-target-chip-profile.md) — 龙芯 2K0300/2K0301 目标芯片参考画像、资源/能力检查与目标时序频率缩放（`core/target_chip`、`TargetTimingConfig` 芯片字段、CLI/Workbench/Manifest/重仿真）
 - [`adr/052-mission-cross-line-and-imu-error-model.md`](adr/052-mission-cross-line-and-imu-error-model.md) — 任务跨线规则（`cross_line` 无方向线段穿越、重复/恢复语义、Manifest/重仿真重建）与 IMU 比例误差/加速度计固定偏置实验模型
 - [`adr/053-scene-entity-editing-and-map.md`](adr/053-scene-entity-editing-and-map.md) — 场景实体增删复制与俯视地图（Scene Workspace 二期：`SceneEditor` 生命周期 API、工作区实体操作、GUI 地图预览/点选与按钮、`--scene-auto-ops=entities`）
+- [`adr/054-feature-sprint-review-fixes.md`](adr/054-feature-sprint-review-fixes.md) — 近期功能冲刺审核修复（R-01–R-09：代际起始 manifest epoch、回放帧时间排序、固定 tape 零 sample_id 与距离传感器顺序、便利重载身份保留、rerender 代际起点对齐/ONNX 检测、状态导出完整性同步、LocalizationFusion enabled 语义）
 
 ## 验证报告
 
@@ -140,6 +141,7 @@
 - [`reports/2026-12-17-loongson-chip-profile-sprint.md`](reports/2026-12-17-loongson-chip-profile-sprint.md) — 龙芯目标芯片画像与目标时序频率缩放冲刺验证报告
 - [`reports/2026-12-17-scene-mission-sensor-sprint.md`](reports/2026-12-17-scene-mission-sensor-sprint.md) — 任务跨线规则与 IMU 比例误差/加计偏置补齐验证报告
 - [`reports/2026-12-17-scene-entity-edit-sprint.md`](reports/2026-12-17-scene-entity-edit-sprint.md) — Scene Workspace 二期（实体增删复制与俯视地图）验证报告
+- [`reports/2026-12-17-review-fixes-sprint.md`](reports/2026-12-17-review-fixes-sprint.md) — 近期功能冲刺代码审核修复验证报告
 
 ## 其他文档
 

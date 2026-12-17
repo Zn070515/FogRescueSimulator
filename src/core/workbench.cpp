@@ -989,6 +989,11 @@ auto WorkbenchController::metadata() const noexcept -> WorkbenchMetadata const&
     return config_.metadata;
 }
 
+void WorkbenchController::refresh_frame_store_integrity() const
+{
+    sync_frame_store_receipts();
+}
+
 void WorkbenchController::sync_frame_store_receipts() const
 {
     bool flush_ok = true;

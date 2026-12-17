@@ -160,6 +160,13 @@ int main()
         FOGRE_CHECK(pre_stats.healthy);
         FOGRE_CHECK(pre_stats.frames_stored + pre_stats.frames_queued == 2U);
         FOGRE_CHECK(pre_stats.frames_dropped_budget == 0U);
+        controller.refresh_frame_store_integrity();
+        const auto synced_telemetry = controller.telemetry();
+        FOGRE_CHECK(synced_telemetry.frame_store_flush_ok);
+        FOGRE_CHECK(synced_telemetry.frame_store_committed_frames == 2U);
+        FOGRE_CHECK(synced_telemetry.frame_store_failed_frames == 0U);
+        FOGRE_CHECK(synced_telemetry.frame_store_evicted_frames == 0U);
+        FOGRE_CHECK(!synced_telemetry.resimulation_capable);
         const auto log_path = temp_dir / "experiment.json";
         controller.save_experiment_json(log_path);
         const auto stats = controller.frame_store_stats();

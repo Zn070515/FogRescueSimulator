@@ -25,6 +25,8 @@ namespace fogrescue::core {
 /// until calibrated against real data.
 struct LocalizationFusionConfig
 {
+    /// When false, LocalizationFusion is an explicit no-op: update() returns an
+    /// invalid sample and reset() never seeds a pose (disabled by default).
     bool enabled = false;
     /// Complementary correction gains in (0, 1].
     double position_gain = 0.3;

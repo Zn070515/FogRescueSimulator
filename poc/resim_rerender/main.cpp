@@ -400,9 +400,6 @@ auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> BuiltAlg
     const fogrescue::core::ModelProfile profile =
         fogrescue::core::load_model_profile_from_file(args.model_profile_path.string());
     if (args.model_backend == "onnx") {
-        if (profile.task != fogrescue::core::ModelTask::kClassification) {
-            throw std::invalid_argument("ONNX model backend supports classification only");
-        }
         built.algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
             profile, args.runtime_library_path, args.model_path);
     } else if (args.model_backend == "tflite") {
@@ -660,10 +657,26 @@ int main(int argc, char** argv)
                     : fogrescue::render::ObservationChainMode::kScreenCapture;
             source_config.capture_period_ns = static_cast<fogrescue::core::DurationNs>(
                 json_i64_or(observation_json, "capture_period_ns", 20'000'000));
-            source_config.capture_phase_ns = static_cast<fogrescue::core::DurationNs>(
-                json_i64_or(observation_json, "capture_phase_ns", 0));
-            source_config.start_time_ns =
-                static_cast<TimeNs>(json_i64_or(observation_json, "start_time_ns", 0));
+            // Align the observation source schedule to the selected generation
+            // start: a reset generation may begin later than t=0 and has no
+            // causal snapshot before plan.start_time_ns. The capture phase is
+            // the first planned capture at/after the generation start.
+            source_config.start_time_ns = plan.start_time_ns;
+            source_config.capture_phase_ns = 0;
+            if (!plan.closed_loop_capture_times_ns.empty() && source_config.capture_period_ns > 0) {
+                const TimeNs first_capture = plan.closed_loop_capture_times_ns.front();
+                const TimeNs offset = first_capture - plan.start_time_ns;
+                if (offset >= 0 && offset < source_config.capture_period_ns) {
+                    source_config.capture_phase_ns =
+                        static_cast<fogrescue::core::DurationNs>(offset);
+                } else {
+                    source_config.start_time_ns = first_capture;
+                    source_config.capture_phase_ns = 0;
+                }
+            } else {
+                source_config.capture_phase_ns = static_cast<fogrescue::core::DurationNs>(
+                    json_i64_or(observation_json, "capture_phase_ns", 0));
+            }
             if (plan.end_time_ns < std::numeric_limits<TimeNs>::max()) {
                 source_config.stop_time_ns = plan.end_time_ns + 1;
             }

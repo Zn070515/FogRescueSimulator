@@ -126,6 +126,29 @@ int main()
         }));
     }
 
+    // Disabled configuration is an explicit no-op (no seeding/dead reckoning).
+    {
+        LocalizationFusion disabled{LocalizationFusionConfig{}};
+        disabled.reset(0);
+        FusedLocalizationSample sample =
+            disabled.update(10'000'000, make_localization(10'000'000, 0, 1.0, 2.0, 0.5),
+                            make_encoder(1.0, 1.0), make_imu(0.2));
+        FOGRE_CHECK(!sample.valid);
+        FOGRE_CHECK(!sample.localization_applied);
+        FOGRE_CHECK(!sample.dead_reckoning_only);
+        FOGRE_CHECK_NEAR(sample.correction_x_m, 0.0, 1e-12);
+        FOGRE_CHECK_NEAR(sample.correction_y_m, 0.0, 1e-12);
+        FOGRE_CHECK_NEAR(sample.correction_yaw_rad, 0.0, 1e-12);
+        FOGRE_CHECK(sample.time_ns == 10'000'000);
+        disabled.reset(0, Pose2D{1.0, 2.0, 0.0});
+        FOGRE_CHECK(!disabled.latest().valid);
+        sample = disabled.update(20'000'000, std::nullopt, make_encoder(1.0, 1.0), make_imu(0.1));
+        FOGRE_CHECK(!sample.valid);
+        FOGRE_CHECK(sample.time_ns == 20'000'000);
+        FOGRE_CHECK(throws_invalid(
+            [&] { (void)disabled.update(15'000'000, std::nullopt, std::nullopt, std::nullopt); }));
+    }
+
     // Uninitialized until first valid localization; invalid/missing samples do not seed.
     {
         LocalizationFusion fusion(make_fusion_config());

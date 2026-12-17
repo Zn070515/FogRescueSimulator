@@ -183,6 +183,12 @@ struct ResimulationAlgorithmIdentity
     std::string model_id = "none";
     std::string algorithm_config_json = "{}";
     std::vector<WorkbenchAssetFingerprint> assets;
+    /// True for explicit identity descriptors: erase the original experiment's
+    /// algorithm/model assets and append `assets`. The convenience overload
+    /// without an asset descriptor sets this to false so the original manifest
+    /// model_id and asset fingerprints are preserved (it cannot re-fingerprint
+    /// replacement files).
+    bool replace_assets = true;
 };
 
 /// Re-executes the plan with the supplied algorithm (the caller decides which

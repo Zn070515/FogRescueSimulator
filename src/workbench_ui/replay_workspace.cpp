@@ -437,7 +437,6 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
         }
         if (event.kind == "observation" && has_recorded_frame_marker(event.payload_json)) {
             ++state_.frames_with_pixels;
-            recorded_frame_times_.push_back(event.sim_time_ns);
         }
     }
     // FRS-34: build a chronological replay index by (sim_time_ns, sequence)
@@ -453,6 +452,9 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
     event_times_.reserve(generation_events_.size());
     for (auto const& event : generation_events_) {
         event_times_.push_back(event.sim_time_ns);
+        if (event.kind == "observation" && has_recorded_frame_marker(event.payload_json)) {
+            recorded_frame_times_.push_back(event.sim_time_ns);
+        }
     }
     state_.event_count_in_generation = generation_events_.size();
     rebuild_event_filter();

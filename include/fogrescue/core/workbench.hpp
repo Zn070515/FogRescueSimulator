@@ -196,6 +196,10 @@ class WorkbenchController
                                 std::function<void()> apply = {});
 
     auto telemetry() const -> WorkbenchTelemetry;
+    /// Drains the async frame-store queue and refreshes the integrity fields
+    /// carried by telemetry() (committed/failed/evicted/flush_ok/resimulatable).
+    /// Called by export/save and state snapshots; not intended per UI frame.
+    void refresh_frame_store_integrity() const;
     /// Live binary frame sidecar statistics (disabled defaults when not configured).
     auto frame_store_stats() const -> FrameStoreStats;
 

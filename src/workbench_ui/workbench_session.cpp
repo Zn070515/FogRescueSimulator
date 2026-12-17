@@ -880,6 +880,9 @@ void WorkbenchSession::save_experiment_csv(std::filesystem::path const& path) co
 
 auto WorkbenchSession::export_state_json() const -> std::string
 {
+    // State snapshots must reflect final async frame-store receipts and
+    // integrity fields, not only the last export/save call.
+    controller_->refresh_frame_store_integrity();
     const core::WorkbenchTelemetry t = telemetry();
     Json root = Json::object();
     root["scene_id"] = scene().id;
