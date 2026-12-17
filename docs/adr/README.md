@@ -47,3 +47,4 @@
 | [044](044-system-correctness-sprint.md) | 系统正确性冲刺（任务调度/统计、双域实体、定位失效策略） | Accepted | 2026-12-15 | 按任务类型独立调度槽+deadline+公平 credits+Emergency 粘性队列、AlgorithmTaskStats/TimingRecord 元数据、双域实体车辆位姿、LocalizationPosePolicy 启动/失效一致回退 |
 | [045](045-audit-fixes-sprint.md) | 全面审核问题修复冲刺（FRS-39–FRS-52） | Accepted | 2026-12-15 | 异步 Worker 按类型队列、按类型目标服务时间与过期策略、任务生命周期/唯一 ID、任务规则有效性、异步帧存储与安全替换、代际 Manifest/固定与闭环重仿真、视频导出 generation/时间轴/PNG 压缩/FFmpeg 生命周期、模糊测试多块边界 |
 | [046](046-experiment-integrity-sprint.md) | 端到端实验完整性与观测因果性冲刺 | Accepted | 2026-12-16 | Observation Tape 多速率观测与 time-causal 重仿真、闭环正式 Renderer/光学入口、异步帧 receipt 与导出完整性、JSON/CSV 原子替换、Host/Sim/目标时间域与交付超期、可配置区域恢复语义、不可变代际 Manifest/epoch、重仿真资产身份、RA-015 历史审核回归门禁 |
+| [047](047-feature-surface-sprint.md) | 文档功能面补齐冲刺（ONNX 检测、场景参数编辑、回放增强） | Accepted | 2026-12-16 | `OnnxModelAlgorithm` yolo_grid 检测与夹具/Profile、`core/scene_editor` 与 Scene Workspace 离线参数编辑/校验/原子保存、Replay 倍速/录制帧步进/事件过滤搜索与验证脚本 |

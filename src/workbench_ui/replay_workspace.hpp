@@ -18,6 +18,12 @@ struct ReplayWorkspaceConfig
     /// True when a replay path was requested (missing file becomes ERROR);
     /// false leaves the workspace in NOT CONFIGURED state.
     bool supplied_any_option = false;
+    /// Playback speed multiplier in [0.25, 8.0] (offline wall-clock replay).
+    double playback_rate = 1.0;
+    /// Optional event kind filter ("" = all kinds) and case-insensitive
+    /// substring search over event kind/payload for replay inspection.
+    std::string event_kind_filter;
+    std::string event_search;
 };
 
 struct ReplayFramePreview
@@ -52,6 +58,18 @@ struct ReplayWorkspaceState
     fogrescue::core::TimeNs end_time_ns = 0;
     fogrescue::core::TimeNs cursor_time_ns = 0;
     bool playing = false;
+    double playback_rate = 1.0;
+    std::string event_kind_filter;
+    std::string event_search;
+    /// Events matching the active kind filter/search in the selected generation.
+    std::size_t matching_event_count = 0;
+    /// Distinct event kinds present in the selected generation (encounter order).
+    std::vector<std::string> event_kinds;
+    /// Observation events with recorded/referenced frame pixels in the selected
+    /// generation, and the 1-based ordinal of the latest one at/before cursor
+    /// (0 when the cursor is before the first recorded frame).
+    std::size_t recorded_frame_events = 0;
+    std::size_t frame_step_index = 0;
 
     std::size_t event_count_in_generation = 0;
     std::size_t cursor_event_count = 0;
@@ -97,9 +115,23 @@ class ReplayWorkspace
     void seek_end();
     /// Moves the cursor to the previous/next distinct event timestamp.
     void step_event(int direction);
+    /// Moves the cursor to the previous/next observation event with recorded
+    /// frame pixels (frame-by-frame stepping through recorded evidence).
+    void step_frame(int direction);
+    /// Moves the cursor to the previous/next distinct timestamp matching the
+    /// active event kind filter/search.
+    void step_matching_event(int direction);
+    /// Sets the offline playback speed multiplier; throws std::invalid_argument
+    /// when rate is non-finite or outside [0.25, 8.0].
+    void set_playback_rate(double rate);
+    /// Sets the event kind filter ("" = all) and case-insensitive payload/kind
+    /// substring search ("" = no search). Does not move the cursor.
+    void set_event_filter(std::string kind_filter, std::string search_text);
+    /// Cycles the kind filter through: all -> each kind present -> all.
+    void cycle_event_kind_filter();
     void toggle_playing();
     void pause();
-    /// Advances the playback cursor by wall-clock simulation time when playing.
+    /// Advances the playback cursor by wall-clock time * playback_rate when playing.
     void advance_playback(fogrescue::core::DurationNs wall_delta_ns);
 
     auto generation_events() const noexcept -> std::vector<fogrescue::core::ExperimentEvent> const&;
@@ -107,9 +139,11 @@ class ReplayWorkspace
 
    private:
     void rebuild_generation(bool preserve_time);
+    void rebuild_event_filter();
     void update_cursor_state();
     void update_frame_preview();
     void load_frame_store_sidecar();
+    auto event_matches_filter(fogrescue::core::ExperimentEvent const& event) const -> bool;
 
     ReplayWorkspaceConfig config_;
     ReplayWorkspaceState state_;
@@ -122,6 +156,8 @@ class ReplayWorkspace
     bool cached_from_store_ = false;
     bool has_cached_frame_ = false;
     std::vector<fogrescue::core::TimeNs> event_times_;
+    std::vector<fogrescue::core::TimeNs> matching_event_times_;
+    std::vector<fogrescue::core::TimeNs> recorded_frame_times_;
 };
 
 }  // namespace fogrescue::workbench_ui

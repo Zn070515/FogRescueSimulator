@@ -30,6 +30,8 @@ fogrescue_add_test(test_screen_camera test_screen_camera.cpp core.screen_camera)
 fogrescue_add_test(test_observation test_observation.cpp core.observation)
 fogrescue_add_test(test_scene test_scene.cpp core.scene)
 target_compile_definitions(test_scene PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+fogrescue_add_test(test_scene_editor test_scene_editor.cpp core.scene_editor)
+target_compile_definitions(test_scene_editor PRIVATE FOGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 fogrescue_add_test(test_observation_pipeline test_observation_pipeline.cpp core.observation_pipeline)
 fogrescue_add_test(test_detection test_detection.cpp core.detection)
 fogrescue_add_test(test_runtime test_runtime.cpp core.runtime)
@@ -246,6 +248,7 @@ add_executable(test_workbench_logic
     ${PROJECT_SOURCE_DIR}/src/workbench_ui/algorithm_workspace.cpp
     ${PROJECT_SOURCE_DIR}/src/workbench_ui/model_workspace.cpp
     ${PROJECT_SOURCE_DIR}/src/workbench_ui/replay_workspace.cpp
+    ${PROJECT_SOURCE_DIR}/src/workbench_ui/scene_workspace.cpp
 )
 target_link_libraries(test_workbench_logic PRIVATE FogRescue::Core FogRescue::Algorithms)
 target_include_directories(test_workbench_logic PRIVATE

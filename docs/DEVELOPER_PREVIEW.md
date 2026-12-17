@@ -41,6 +41,8 @@ Linux/WSL 使用 `pwsh -NoProfile -File tools/build-wsl.ps1`。示例插件与�
 - `core.config_pack`：全部场景/任务/模型 Profile 严格加载与任务编译校验。
 - `core.sdk_examples`：通过公开 C ABI v2/v3 动态加载并执行三个示例插件（含 v3 多速率任务）。
 - `core.frame_store` / `core.workbench_frame_store`：FGFS 侧车格式/CRC/损坏拒绝、抽帧、预算丢弃与原地压缩淘汰、Manifest v4 引用与回放侧车测试。
+- `core.scene_editor`：场景参数编辑的严格加载、JSON 往返、合法/非法修改（非有限数、非正尺寸、虚拟实体物理碰撞、QR 空标签等）与原子保存测试。
+- `core.workbench_logic`：模型/算法/回放/场景工作区逻辑（回放倍速、录制帧步进、事件类型过滤与搜索；场景工作区加载/参数修改/标志切换/校验/保存/复位）。
 - `core.resimulation`：Manifest 重建、录制帧注入、同算法确定性复现、generation reset、插件替换分支、运动学测试车辆与实体行为重建，以及异步/中途变更/丢事件/缺侧车/尾随 pending 等显式拒绝测试。
 - `core.entity_dynamics`：常速度/路点路径与实验行为（dwell_patrol / yield_to_vehicle）确定性步进、停留/让行/延迟/复位及严格 JSON 校验。
 - `core.vehicle`：`TestVehicleStub`、`TestPoseProvider` 与 `ExperimentalKinematicVehicleModel`（参数校验、直线/圆弧、限幅、倒车、偏航率/舵机语义、复位、Manifest 参数标记）。
@@ -207,7 +209,13 @@ start build/video_export_out/video.mp4
 - 选项：`--fps=<F>`（默认按 `capture_time_ns` 中位间隔推导，限制 1..120，否则 25）、`--stride=<N>`、`--title=<text>`、`--html-max-frames=<N>`、`--crf=<0..51>`、`--no-mp4`、`--ffmpeg=<path>`。
 - 说明：画面为已交付观测帧（算法所见，非任意 3D 视角；任意视角用 `fogrescue_rerender` 输出 PNG 序列）；恒定帧率、无音频/传感器叠加；H.264 是有损播放副本，FGFS 侧车仍是逐比特无损权威记录；混尺寸帧拒绝导出。**离线浏览器 HTML 无需 ffmpeg 即可直接浏览；MP4 需要外部 ffmpeg（含 libx264）**。
 
-## 11. 验证脚本与已知限制
+## 11. 场景编辑工作区、ONNX 检测与回放增强（实验性）
+
+- **ONNX 检测后处理**：`ModelProfile` schema v2 `detection`（`yolo_grid`）现同时被 `OnnxModelAlgorithm` 支持，与 `TfliteModelAlgorithm` 共用 letterbox、YOLO 网格解码、逐类 NMS 与源帧绑定 `DebugOutput`；检测 Profile 不输出分类概率（`last_classification()` 为空），非有限模型输出显式报错。仓库提供 8×8 → 2×2 网格检测夹具 `tests/models/tiny_yolo_detection.onnx`（生成脚本 `tools/poc/generate_tiny_yolo_detection_onnx.py`）与 Profile `config/models/yolo_grid_detection_onnx_tiny.example.json`，模型工作区、活动模型与 `fogrescue_resim --algorithm=model --model-backend=onnx` 均可加载检测 Profile。单输入/单输出 float32 与固定形状仍是 ONNX 后端边界。
+- **场景参数编辑工作区（Scene Workspace）**：图形工作台按 `C` 或 `--page=scene` 进入。加载当前严格校验的场景，按实体选择并调整位置 x/y/z、朝向 yaw、尺寸 x/y/z 与竞技场宽高（按钮 ± 步进），切换 `visible`/`observation_visible`/`sensor_visible`/`collidable`/`virtual_collidable`；每次修改经 `SceneEditor`（`include/fogrescue/core/scene_editor.hpp`）以 `load_scene_from_json` 严格往返校验，非法修改被拒绝并保留原值。`--scene-save=<path>` 指定输出路径（不隐式覆盖源文件），保存使用临时文件 + `replace_file_safely` 原子替换；状态导出 `scene_state.json`（实体列表、选中参数、`dirty/edit_count/validation_state/last_edit/saved/save_count/save_error`）。自动模式配合 `--scene-save` 会执行确定性示例编辑（选中 `obstacle_barrel_1` 并 `position.x += 0.05`）、校验并保存，供 `tools/poc/verify_scene_workspace.py` 验证。编辑为离线参数修改，修改在下次场景加载/运行时生效，不修改当前运行中的世界会话；暂不支持可视化地图/实体几何拖拽编辑。
+- **回放工作区增强**：离线回放支持倍速（`--replay-rate=<F>`，0.25–8，交互 `[` `]`）、按带录制像素的 observation 帧步进（`Frame<`/`Frame>` 按钮或 `,` `.`）、事件类型过滤与大小写不敏感搜索（`--replay-filter-kind=<kind>`、`--replay-search=<text>`，交互 `F`/按钮循环类型、`Match<`/`Match>` 在匹配事件间步进）。`replay_state.json` 导出 `playback_rate/event_kind_filter/event_search/matching_event_count/event_kinds/recorded_frame_events/frame_step_index`。仍为离线证据检查，不改变仿真世界。
+
+## 12. 验证脚本与已知限制
 
 ```powershell
 uv run --extra poc python tools/poc/verify_workbench_gui.py build/dual_view --screenshot build/dual_view/workbench.png --expect-dual-view --expect-dual-view-corner tr
@@ -224,7 +232,7 @@ uv run python tools/lint_cpp.py
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是逐帧 FRSQ 帧内/帧间无损压缩（16×16 块 SKIP/整数运动补偿/残差，高熵或 padding stride 帧回退 raw）的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是完整 H.264/H.265 视频编码（无亚像素/变换量化/CABAC/B 帧/去块）；链式 P 帧随机访问需自关键帧解码；录制写入仍同步逐帧 flush，异步写队列/分段文件与事务替换尚未实现。
 - 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
 - 离线重渲染工具 `fogrescue_rerender`（`FOGRE_BUILD_RENDERER=ON` 时构建）可基于确定性重仿真 + 录制输入帧，按请求时间（零阶保持最近快照）以 developer/referee/competition/vehicle 任意视角输出 PNG；它使用 Virtual Ground Truth 位姿与权威实体状态，不重放定位噪声/丢包、拍屏曝光/滚动快门/畸变或录制时显示刷新时序，`competition` 输出是直接渲染的虚拟显示画面而非拍屏观测帧；需要外部 QR 纹理，不包含在默认 core-only 包中；详见 ADR-040 与 `verify_rerender.py`。
-- 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、图形化场景编辑或完整 H.264/H.265 级视频编码；`fogrescue_video_export` 的 HTML 预览为未压缩 PNG 数据 URI（约 1.55 MB/帧，默认抽样 30 帧），MP4 导出依赖外部 ffmpeg（含 libx264），否则仅能生成 HTML；导出为恒定帧率观测帧视频，无音频/调试叠加，混尺寸侧车需拆分。
+- 仍不支持任意时刻世界状态快照重建/分支状态保存、非确定性/异步日志重渲染、可视化地图/实体几何拖拽式场景编辑或完整 H.264/H.265 级视频编码；Scene Workspace 首期仅提供离线参数修改、严格校验与保存（修改在下次场景加载/运行生效，不私下修改运行中的世界会话；源场景文件不被隐式覆盖）；ONNX 检测仅支持单头 `yolo_grid` 输出与单输入/单输出 float32 固定形状模型，不支持分割任务/多输出检测或 ONNX Runtime GPU 后端；回放倍速/过滤/帧步进仅用于离线日志检查；`fogrescue_video_export` 的 HTML 预览为未压缩 PNG 数据 URI（约 1.55 MB/帧，默认抽样 30 帧），MP4 导出依赖外部 ffmpeg（含 libx264），否则仅能生成 HTML；导出为恒定帧率观测帧视频，无音频/调试叠加，混尺寸侧车需拆分。
 - 目标时序执行服务的任务权重（Observation 1 / Decision 1 / Control 2）与 Emergency 粘性队列上限（64）是内部实验常数，未通过 CLI/Manifest 暴露；result-latency 模式仍保留 legacy 单 latest-wins 结果队列；Invalid Display 下虚拟任务/虚拟碰撞判定被抑制、任务引擎该步不推进（物理碰撞继续），官方定位失效规则未确认。详见 ADR-044。
 - 虚拟实体 `yield_to_vehicle` 使用虚拟任务位姿、物理实体使用物理真值（双域位姿契约）；定位缺失窗口按 Hold Last/Initial Pose/Invalid Display 策略处理，不隐式回退当前真值（仅显式 `ground_truth_fallback` 调试策略），详见 ADR-044。
 - 图形工作台仅面向 PC 开发环境；LoongArch 只运行比赛算法核心，不运行整个工作台。

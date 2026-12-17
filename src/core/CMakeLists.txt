@@ -28,6 +28,7 @@ add_library(fogrescue_core STATIC
     resimulation.cpp
     runtime.cpp
     scene.cpp
+    scene_editor.cpp
     screen_camera.cpp
     sensors.cpp
     session.cpp

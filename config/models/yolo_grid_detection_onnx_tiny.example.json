@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "tiny_yolo_detection_onnx",
+  "task": "detection",
+  "input_name": "images",
+  "output_name": "grid",
+  "input_shape": [1, 3, 8, 8],
+  "layout": "nchw",
+  "color_order": "rgb",
+  "resize": "nearest",
+  "normalize": {
+    "scale": 0.00392156862745098,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  },
+  "labels": ["blue", "red"],
+  "confidence_threshold": 0.6,
+  "letterbox": {
+    "enabled": false,
+    "pad_value": 114
+  },
+  "detection": {
+    "format": "yolo_grid",
+    "anchors": [[2.0, 2.0]],
+    "objectness_threshold": 0.25,
+    "nms_iou_threshold": 0.5,
+    "max_detections": 4,
+    "min_box_size_px": 0.0,
+    "filter_invalid_boxes": false
+  }
+}

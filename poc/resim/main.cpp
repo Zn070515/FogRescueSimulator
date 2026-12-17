@@ -229,9 +229,6 @@ auto build_algorithm(Args const& args, ResimulationPlan const& plan) -> BuiltAlg
     const fogrescue::core::ModelProfile profile =
         fogrescue::core::load_model_profile_from_file(args.model_profile_path.string());
     if (args.model_backend == "onnx") {
-        if (profile.task != fogrescue::core::ModelTask::kClassification) {
-            throw std::invalid_argument("ONNX model backend supports classification only");
-        }
         built.algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
             profile, args.runtime_library_path, args.model_path);
     } else if (args.model_backend == "tflite") {

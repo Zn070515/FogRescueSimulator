@@ -24,6 +24,8 @@ def main() -> int:
     parser.add_argument("--screenshot", required=True)
     parser.add_argument("--expect-status", choices=["ready", "error", "not_configured"], required=True)
     parser.add_argument("--expect-backend", choices=["onnx", "tflite"], default=None)
+    parser.add_argument("--expect-task", choices=["classification", "detection"],
+                        default="classification")
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
     args = parser.parse_args()
@@ -95,16 +97,34 @@ def main() -> int:
               f"preview dimensions match profile input {profile.get('input_width')}x{profile.get('input_height')}")
         if args.expect_backend == "onnx":
             check(model.get("backend") == "onnx", "backend is onnx")
-            check(profile.get("task") == "classification", "ONNX model task is classification")
-            check(model.get("has_probabilities") is True, "ONNX classification exposes probabilities")
-            probabilities = model.get("probabilities", [])
-            labels = profile.get("labels", [])
-            check(len(probabilities) == len(labels),
-                  f"probability count {len(probabilities)} matches labels {len(labels)}")
-            total = sum(float(item.get("probability", 0.0)) for item in probabilities)
-            check(abs(total - 1.0) < 1e-4, f"probabilities sum to 1 (got {total:.6f})")
-            check("label=" in texts and "confidence=" in texts,
-                  "ONNX result text contains real label and confidence")
+            check(profile.get("task") == args.expect_task,
+                  f"ONNX model task is {args.expect_task}")
+            if args.expect_task == "classification":
+                check(model.get("has_probabilities") is True,
+                      "ONNX classification exposes probabilities")
+                probabilities = model.get("probabilities", [])
+                labels = profile.get("labels", [])
+                check(len(probabilities) == len(labels),
+                      f"probability count {len(probabilities)} matches labels {len(labels)}")
+                total = sum(float(item.get("probability", 0.0)) for item in probabilities)
+                check(abs(total - 1.0) < 1e-4, f"probabilities sum to 1 (got {total:.6f})")
+                check("label=" in texts and "confidence=" in texts,
+                      "ONNX result text contains real label and confidence")
+            else:
+                check(model.get("has_probabilities") is False,
+                      "ONNX detection does not expose classification probabilities")
+                check("task=detection" in texts, "ONNX detection result text reports task")
+                detections = model.get("detections", [])
+                check(isinstance(detections, list), "ONNX detection detections list present")
+                for det in detections:
+                    check(det.get("label") in profile.get("labels", []),
+                          f"detection label {det.get('label')!r} is a profile label")
+                    check(float(det.get("width_px", 0.0)) >= 0.0 and
+                          float(det.get("height_px", 0.0)) >= 0.0,
+                          "detection box has non-negative size")
+                tensor_info = " ".join(model.get("tensor_info", []))
+                check("output:" in tensor_info,
+                      "ONNX tensor metadata lists inferred output shape")
         if args.expect_backend == "tflite":
             check(model.get("backend") == "tflite", "backend is tflite")
             check("task=classification" in texts, "TFLite result text reports classification task")

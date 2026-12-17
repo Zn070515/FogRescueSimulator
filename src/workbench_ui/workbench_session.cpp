@@ -608,9 +608,6 @@ auto WorkbenchSession::set_active_model(ActiveModelAlgorithmConfig const& model_
             core::load_model_profile_from_file(model_config.profile_path.string());
         std::shared_ptr<core::IAlgorithm> candidate;
         if (model_config.backend == ActiveModelBackend::kOnnx) {
-            if (profile.task != core::ModelTask::kClassification) {
-                return "ONNX model backend supports classification only";
-            }
             candidate = std::make_shared<algorithms::OnnxModelAlgorithm>(
                 profile, model_config.runtime_library_path, model_config.model_path);
         } else {

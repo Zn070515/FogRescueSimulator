@@ -286,11 +286,6 @@ void ModelWorkspace::reload()
 
     try {
         if (config_.backend == ModelBackend::kOnnx) {
-            if (state_.profile.task != fogrescue::core::ModelTask::kClassification) {
-                fail("ONNX backend supports classification only; profile task '" +
-                     std::string(task_name(state_.profile.task)) + "' is unsupported");
-                return;
-            }
             auto algorithm = std::make_unique<fogrescue::algorithms::OnnxModelAlgorithm>(
                 state_.profile, config_.runtime_library_path, config_.model_path);
             if (algorithm->on_init() != fogrescue::core::AlgorithmStatus::kOk) {
@@ -302,9 +297,9 @@ void ModelWorkspace::reload()
             state_.tensor_info_lines.push_back("input: " + state_.profile.input_name + " " +
                                                shape_to_string(state_.profile.input_shape) +
                                                " float32");
-            state_.tensor_info_lines.push_back("output: " + state_.profile.output_name + " [1, " +
-                                               std::to_string(state_.profile.labels.size()) +
-                                               "] float32");
+            state_.tensor_info_lines.push_back("output: " + state_.profile.output_name + " " +
+                                               shape_to_string(algorithm->output_shape()) +
+                                               " float32");
             onnx_ = std::move(algorithm);
         } else {
             auto algorithm = std::make_unique<fogrescue::algorithms::TfliteModelAlgorithm>(

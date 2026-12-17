@@ -23,11 +23,13 @@ struct ClassificationOutput
 /// Throws std::invalid_argument when logits is empty.
 auto softmax_stable(std::vector<float> const& logits) -> std::vector<double>;
 
-/// Wraps an ONNX classification model + ModelProfile as an IAlgorithm.
-/// The algorithm receives only ObservationBundle frames, applies profile-driven
+/// Wraps an ONNX model + ModelProfile as an IAlgorithm. Supports classification
+/// (schema v1/v2, output [1, num_labels]) and single-head yolo_grid detection
+/// (schema v2, output [1, grid_h, grid_w, anchors * (5 + labels)]) with the
+/// same preprocessing and decode semantics as TfliteModelAlgorithm. The
+/// algorithm receives only ObservationBundle frames, applies profile-driven
 /// preprocessing, executes real ONNX Runtime inference and emits frame-bound
-/// DebugOutput (full-frame detection box with predicted label/confidence when
-/// confidence reaches the profile threshold). It never reads world ground truth.
+/// DebugOutput. It never reads world ground truth.
 class OnnxModelAlgorithm : public fogrescue::core::IAlgorithm
 {
    public:
@@ -43,16 +45,26 @@ class OnnxModelAlgorithm : public fogrescue::core::IAlgorithm
 
     auto frames_processed() const noexcept -> std::uint64_t;
     auto profile() const noexcept -> fogrescue::core::ModelProfile const&;
+    auto output_shape() const noexcept -> std::vector<std::int64_t> const&;
     auto runtime_version() const -> std::string;
 
     /// Details of the most recent successful classification step (label,
     /// confidence and real softmax probabilities). Cleared on reset, empty
-    /// frame or error; never populated from fabricated data.
+    /// frame or error; never populated from fabricated data. Always empty for
+    /// detection profiles (use DebugOutput detections instead).
     auto last_classification() const noexcept -> std::optional<ClassificationOutput> const&;
 
    private:
+    auto run_classification(std::vector<float> const& logits, fogrescue::core::Frame const& frame,
+                            fogrescue::core::DebugOutput& debug) -> void;
+    auto run_detection(std::vector<float> const& output_values, fogrescue::core::Frame const& frame,
+                       fogrescue::core::DebugOutput& debug) -> void;
+
     fogrescue::core::ModelProfile profile_;
     fogrescue::core::OnnxModel model_;
+    std::vector<std::int64_t> output_shape_;
+    int grid_height_ = 0;
+    int grid_width_ = 0;
     std::uint64_t frames_processed_ = 0;
     std::optional<ClassificationOutput> last_classification_;
 };

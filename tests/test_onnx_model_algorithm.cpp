@@ -42,6 +42,31 @@ const char* kProfileJson = R"json({
   "confidence_threshold": 0.5
 })json";
 
+const char* kDetectionProfileJson = R"json({
+  "schema_version": 2,
+  "id": "tiny_yolo_detection",
+  "task": "detection",
+  "input_name": "images",
+  "output_name": "grid",
+  "input_shape": [1, 3, 8, 8],
+  "layout": "nchw",
+  "color_order": "rgb",
+  "resize": "nearest",
+  "normalize": { "scale": 0.00392156862745098, "mean": [0, 0, 0], "std": [1, 1, 1] },
+  "labels": ["blue", "red"],
+  "confidence_threshold": 0.6,
+  "letterbox": { "enabled": false, "pad_value": 114 },
+  "detection": {
+    "format": "yolo_grid",
+    "anchors": [[2.0, 2.0]],
+    "objectness_threshold": 0.25,
+    "nms_iou_threshold": 0.5,
+    "max_detections": 4,
+    "min_box_size_px": 0.0,
+    "filter_invalid_boxes": false
+  }
+})json";
+
 std::filesystem::path find_runtime_library()
 {
 #ifdef FOGRE_ORT_LIBRARY_PATH
@@ -244,6 +269,98 @@ int main()
         FOGRE_CHECK(fresh.frames_processed() == 0);
         FOGRE_CHECK(!fresh.last_classification().has_value());
         fresh.on_shutdown();
+    }
+
+    // ModelProfile v2 yolo_grid detection parity with the TFLite path: the same
+    // preprocessing, decode, per-class NMS and DebugOutput contract.
+    {
+        const std::filesystem::path detection_model = std::filesystem::path(FOGRE_SOURCE_DIR) /
+                                                      "tests" / "models" /
+                                                      "tiny_yolo_detection.onnx";
+        ModelProfile detection_profile = load_model_profile_from_json(kDetectionProfileJson);
+        OnnxModelAlgorithm detector(detection_profile, runtime, detection_model);
+        FOGRE_CHECK(detector.on_init() == AlgorithmStatus::kOk);
+        FOGRE_CHECK(detector.profile().task == fogrescue::core::ModelTask::kDetection);
+        const auto shape = detector.output_shape();
+        FOGRE_CHECK(shape.size() == 4U);
+        if (shape.size() == 4U) {
+            FOGRE_CHECK(shape[0] == 1 && shape[1] == 2 && shape[2] == 2 && shape[3] == 7);
+        }
+
+        Frame red_frame = make_solid_frame(8, 255, 0, 0, PixelFormat::kRgb8, 101);
+        auto det_red_result = detector.on_step(bundle_for(red_frame), 0);
+        FOGRE_CHECK(det_red_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(det_red_result.debug.matches_frame(red_frame));
+        FOGRE_CHECK(has_text_containing(det_red_result.debug, "task=detection"));
+        FOGRE_CHECK(has_text_containing(det_red_result.debug, "grid=2x2"));
+        FOGRE_CHECK(det_red_result.debug.detections.size() == 1U);
+        FOGRE_CHECK(!detector.last_classification().has_value());
+        if (det_red_result.debug.detections.size() == 1U) {
+            const auto& det = det_red_result.debug.detections[0];
+            FOGRE_CHECK(det.label == "red");
+            FOGRE_CHECK(det.confidence > 0.9);
+            FOGRE_CHECK_NEAR(det.x_px, 1.0, 1e-3);
+            FOGRE_CHECK_NEAR(det.y_px, 1.0, 1e-3);
+            FOGRE_CHECK_NEAR(det.width_px, 2.0, 1e-3);
+            FOGRE_CHECK_NEAR(det.height_px, 2.0, 1e-3);
+        }
+
+        // Varying input (blue frame) changes the real model output to "blue".
+        Frame blue_frame = make_solid_frame(8, 0, 0, 255, PixelFormat::kRgb8, 102);
+        auto det_blue_result = detector.on_step(bundle_for(blue_frame), 0);
+        FOGRE_CHECK(det_blue_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(det_blue_result.debug.matches_frame(blue_frame));
+        FOGRE_CHECK(det_blue_result.debug.detections.size() == 1U);
+        if (det_blue_result.debug.detections.size() == 1U) {
+            FOGRE_CHECK(det_blue_result.debug.detections[0].label == "blue");
+        }
+
+        // BGR8 source channel order follows the profile color_order.
+        Frame red_bgr_frame = make_solid_frame(8, 255, 0, 0, PixelFormat::kBgr8, 103);
+        auto det_bgr_result = detector.on_step(bundle_for(red_bgr_frame), 0);
+        FOGRE_CHECK(det_bgr_result.status == AlgorithmStatus::kOk);
+        FOGRE_CHECK(det_bgr_result.debug.detections.size() == 1U);
+        if (det_bgr_result.debug.detections.size() == 1U) {
+            FOGRE_CHECK(det_bgr_result.debug.detections[0].label == "red");
+        }
+        FOGRE_CHECK(detector.frames_processed() == 3U);
+
+        // High score threshold suppresses detections without fabricating output.
+        {
+            ModelProfile strict = detection_profile;
+            strict.confidence_threshold = 1.0;
+            OnnxModelAlgorithm strict_detector(strict, runtime, detection_model);
+            auto strict_result = strict_detector.on_step(bundle_for(red_frame), 0);
+            FOGRE_CHECK(strict_result.status == AlgorithmStatus::kOk);
+            FOGRE_CHECK(strict_result.debug.detections.empty());
+            FOGRE_CHECK(has_text_containing(strict_result.debug, "detections=0"));
+        }
+
+        // Missing frame returns ok without detections; reset clears the counter.
+        {
+            ObservationBundle empty_bundle;
+            empty_bundle.session_generation = 1;
+            auto empty_result = detector.on_step(empty_bundle, 0);
+            FOGRE_CHECK(empty_result.status == AlgorithmStatus::kOk);
+            FOGRE_CHECK(empty_result.debug.detections.empty());
+            FOGRE_CHECK(has_text_containing(empty_result.debug, "no_frame"));
+            FOGRE_CHECK(detector.frames_processed() == 3U);
+            detector.on_reset();
+            FOGRE_CHECK(detector.frames_processed() == 0U);
+            detector.on_shutdown();
+        }
+
+        // Profile/model contract mismatches are rejected at construction.
+        {
+            ModelProfile wrong_anchors = detection_profile;
+            wrong_anchors.detection.anchors = {{2.0, 2.0}, {4.0, 4.0}};
+            FOGRE_CHECK(throws_as<ModelProfileError>(
+                [&] { OnnxModelAlgorithm bad(wrong_anchors, runtime, detection_model); }));
+        }
+        {
+            FOGRE_CHECK(throws_as<ModelProfileError>(
+                [&] { OnnxModelAlgorithm bad(detection_profile, runtime, model_path); }));
+        }
     }
 
     return fogrescue::test::summary("test_onnx_model_algorithm");

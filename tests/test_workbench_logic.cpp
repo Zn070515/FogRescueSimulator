@@ -27,6 +27,7 @@
 #include "latest_wins_task_runner.hpp"
 #include "model_workspace.hpp"
 #include "replay_workspace.hpp"
+#include "scene_workspace.hpp"
 
 using fogrescue::core::Frame;
 using fogrescue::core::ObservationBundle;
@@ -39,6 +40,8 @@ using fogrescue::workbench_ui::ModelWorkspace;
 using fogrescue::workbench_ui::ModelWorkspaceConfig;
 using fogrescue::workbench_ui::ReplayWorkspace;
 using fogrescue::workbench_ui::ReplayWorkspaceConfig;
+using fogrescue::workbench_ui::SceneWorkspace;
+using fogrescue::workbench_ui::SceneWorkspaceConfig;
 
 namespace {
 
@@ -62,6 +65,19 @@ struct TaskGate
     bool release = false;
     std::vector<std::uint64_t> executed;
 };
+
+template <typename Exception, typename Fn>
+bool throws_as(Fn&& fn)
+{
+    try {
+        fn();
+        return false;
+    } catch (Exception const&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 }  // namespace
 
@@ -293,8 +309,7 @@ int main()
         ModelWorkspace workspace(config);
         FOGRE_CHECK(workspace.state().status == "error");
         FOGRE_CHECK(workspace.state().has_profile);
-        FOGRE_CHECK(workspace.state().error_message.find(
-                        "ONNX backend supports classification only") != std::string::npos);
+        FOGRE_CHECK(workspace.state().error_message.find("model load error") != std::string::npos);
         FOGRE_CHECK(workspace.state().attempt_count == 0);
         const std::string json = workspace.state_json(true, 1, 1);
         FOGRE_CHECK(json.find("\"has_profile\": true") != std::string::npos);
@@ -558,6 +573,82 @@ int main()
         const std::string replay_json = workspace.state_json();
         FOGRE_CHECK(replay_json.find("\"selected_generation\": 1") != std::string::npos);
         FOGRE_CHECK(replay_json.find("\"loaded\": true") != std::string::npos);
+
+        // Playback rate scales wall-clock advance; invalid rates are rejected.
+        workspace.seek_start();
+        workspace.set_playback_rate(2.0);
+        FOGRE_CHECK_NEAR(workspace.state().playback_rate, 2.0, 1e-12);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 0);
+        workspace.toggle_playing();
+        workspace.advance_playback(5'000'000);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 10'000'000);
+        FOGRE_CHECK(workspace.state().playing);
+        workspace.advance_playback(10'000'000);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 20'000'000);
+        FOGRE_CHECK(!workspace.state().playing);
+        FOGRE_CHECK(throws_as<std::invalid_argument>([&] { workspace.set_playback_rate(0.1); }));
+        FOGRE_CHECK(throws_as<std::invalid_argument>([&] { workspace.set_playback_rate(9.0); }));
+        FOGRE_CHECK(throws_as<std::invalid_argument>(
+            [&] { workspace.set_playback_rate(std::numeric_limits<double>::quiet_NaN()); }));
+        FOGRE_CHECK_NEAR(workspace.state().playback_rate, 2.0, 1e-12);
+
+        // Recorded-frame stepping jumps between observation events with pixels.
+        workspace.seek_start();
+        FOGRE_CHECK(workspace.state().recorded_frame_events == 1U);
+        FOGRE_CHECK(workspace.state().frame_step_index == 0U);
+        workspace.step_frame(1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 10'000'000);
+        FOGRE_CHECK(workspace.state().frame_step_index == 1U);
+        FOGRE_CHECK(!workspace.state().frame.rgb.empty());
+        workspace.step_frame(1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 10'000'000);
+        workspace.seek_end();
+        FOGRE_CHECK(workspace.state().frame_step_index == 1U);
+        workspace.step_frame(-1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 10'000'000);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "observation");
+
+        // Event kind filter and search restrict matching events/stepping.
+        workspace.set_event_filter("effective_command", "");
+        FOGRE_CHECK(workspace.state().event_kind_filter == "effective_command");
+        FOGRE_CHECK(workspace.state().matching_event_count == 1U);
+        workspace.seek_start();
+        workspace.step_matching_event(1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 20'000'000);
+        FOGRE_CHECK(workspace.state().selected_event_kind == "effective_command");
+        workspace.step_matching_event(-1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 0);
+
+        workspace.set_event_filter("", "original_speed");
+        FOGRE_CHECK(workspace.state().matching_event_count == 1U);
+        workspace.set_event_filter("", "EFFECTIVE_COMMAND");
+        FOGRE_CHECK(workspace.state().matching_event_count == 1U);
+        workspace.set_event_filter("observation", "no-such-text");
+        FOGRE_CHECK(workspace.state().matching_event_count == 0U);
+        workspace.seek_start();
+        workspace.step_matching_event(1);
+        FOGRE_CHECK(workspace.state().cursor_time_ns == 0);
+
+        // Filter cycling: all -> each kind present -> all.
+        workspace.set_event_filter("", "");
+        FOGRE_CHECK(workspace.state().matching_event_count == 3U);
+        FOGRE_CHECK(workspace.state().event_kinds.size() == 3U);
+        workspace.cycle_event_kind_filter();
+        FOGRE_CHECK(workspace.state().event_kind_filter == "session_start");
+        workspace.cycle_event_kind_filter();
+        FOGRE_CHECK(workspace.state().event_kind_filter == "observation");
+        workspace.cycle_event_kind_filter();
+        FOGRE_CHECK(workspace.state().event_kind_filter == "effective_command");
+        workspace.cycle_event_kind_filter();
+        FOGRE_CHECK(workspace.state().event_kind_filter.empty());
+        FOGRE_CHECK(workspace.state().matching_event_count == 3U);
+
+        const std::string enhanced_json = workspace.state_json();
+        FOGRE_CHECK(enhanced_json.find("\"playback_rate\": 2") != std::string::npos);
+        FOGRE_CHECK(enhanced_json.find("\"recorded_frame_events\": 1") != std::string::npos);
+        FOGRE_CHECK(enhanced_json.find("\"frame_step_index\"") != std::string::npos);
+        FOGRE_CHECK(enhanced_json.find("\"matching_event_count\": 3") != std::string::npos);
+        FOGRE_CHECK(enhanced_json.find("\"event_kinds\"") != std::string::npos);
         workspace.reload();
         FOGRE_CHECK(workspace.state().status == "loaded");
 
@@ -909,6 +1000,151 @@ int main()
         workspace.step_event(-1);
         FOGRE_CHECK(workspace.state().selected_event_kind == "middle_event");
         std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+    }
+
+    // Scene workspace (phase-1 parameter editing): strict load, validated edits,
+    // rejections leave state unchanged, save/round-trip and error states.
+    {
+        SceneWorkspace unconfigured(SceneWorkspaceConfig{});
+        FOGRE_CHECK(unconfigured.state().status == "not_configured");
+        FOGRE_CHECK(unconfigured.scene() == nullptr);
+        FOGRE_CHECK(!unconfigured.adjust_position(0, 0.1));
+        FOGRE_CHECK(!unconfigured.adjust_yaw(0.1));
+        FOGRE_CHECK(!unconfigured.adjust_extent(0, 0.1));
+        FOGRE_CHECK(!unconfigured.adjust_arena(0, 0.1));
+        FOGRE_CHECK(!unconfigured.toggle_visible());
+        FOGRE_CHECK(!unconfigured.toggle_observation_visible());
+        FOGRE_CHECK(!unconfigured.toggle_sensor_visible());
+        FOGRE_CHECK(!unconfigured.toggle_collidable());
+        FOGRE_CHECK(!unconfigured.toggle_virtual_collidable());
+        FOGRE_CHECK(!unconfigured.reset_edits());
+        FOGRE_CHECK(!unconfigured.validate());
+        FOGRE_CHECK(!unconfigured.save());
+        FOGRE_CHECK(unconfigured.state_json().find("\"status\": \"not_configured\"") !=
+                    std::string::npos);
+
+        SceneWorkspaceConfig missing;
+        missing.scene_path = "missing_scene_file.json";
+        missing.supplied_any_option = true;
+        SceneWorkspace broken(missing);
+        FOGRE_CHECK(broken.state().status == "error");
+        FOGRE_CHECK(!broken.state().error.empty());
+        FOGRE_CHECK(broken.state_json().find("\"loaded\": false") != std::string::npos);
+
+        const auto temp_dir =
+            std::filesystem::temp_directory_path() / "fogrescue_scene_workspace_test";
+        std::error_code ignored;
+        std::filesystem::remove_all(temp_dir, ignored);
+        std::filesystem::create_directories(temp_dir);
+        const auto save_path = temp_dir / "edited_scene.json";
+
+        SceneWorkspaceConfig config;
+        config.scene_path =
+            std::filesystem::path(FOGRE_SOURCE_DIR) / "config" / "scenes" / "demo_fog_rescue.json";
+        config.save_path = save_path;
+        config.supplied_any_option = true;
+        SceneWorkspace workspace(config);
+        FOGRE_CHECK(workspace.state().status == "loaded");
+        FOGRE_CHECK(workspace.state().loaded);
+        FOGRE_CHECK(workspace.state().scene_id == "demo_fog_rescue");
+        FOGRE_CHECK(workspace.state().entities.size() == 7U);
+        FOGRE_CHECK(workspace.scene() != nullptr);
+        FOGRE_CHECK(!workspace.state().dirty);
+        FOGRE_CHECK(workspace.state().validation_ok);
+        FOGRE_CHECK(!workspace.state().saved);
+
+        workspace.select_delta(1);
+        FOGRE_CHECK(workspace.state().selected_index == 1U);
+        workspace.select_delta(-1);
+        FOGRE_CHECK(workspace.state().selected_index == 0U);
+        workspace.select_delta(-1);
+        FOGRE_CHECK(workspace.state().selected_index == 6U);
+        workspace.select_index(4);  // obstacle_barrel_1
+        FOGRE_CHECK(workspace.state().selected_index == 4U);
+        workspace.select_index(999);
+        FOGRE_CHECK(workspace.state().selected_index == 6U);
+        workspace.select_delta(0);
+
+        workspace.select_index(4);
+        FOGRE_CHECK(workspace.adjust_position(0, 0.05));
+        FOGRE_CHECK(workspace.adjust_position(1, -0.05));
+        FOGRE_CHECK(workspace.adjust_position(2, 0.01));
+        FOGRE_CHECK(workspace.adjust_yaw(0.05));
+        FOGRE_CHECK(workspace.adjust_extent(0, 0.05));
+        FOGRE_CHECK(workspace.adjust_extent(1, -0.05));
+        FOGRE_CHECK(workspace.adjust_extent(2, 0.05));
+        FOGRE_CHECK(workspace.adjust_arena(0, 0.1));
+        FOGRE_CHECK(workspace.adjust_arena(1, -0.1));
+        FOGRE_CHECK(workspace.state().dirty);
+        FOGRE_CHECK(workspace.state().edit_count == 9U);
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].x_m, 2.4, 1e-9);
+        FOGRE_CHECK_NEAR(workspace.state().arena_width_m, 3.3, 1e-9);
+        FOGRE_CHECK(!workspace.adjust_position(3, 0.1));
+        FOGRE_CHECK(!workspace.adjust_position(-1, 0.1));
+        FOGRE_CHECK(!workspace.adjust_extent(4, 0.1));
+        FOGRE_CHECK(!workspace.adjust_arena(2, 0.1));
+        FOGRE_CHECK(workspace.state().edit_count == 9U);
+
+        FOGRE_CHECK(workspace.toggle_visible());
+        FOGRE_CHECK(!workspace.state().entities[4].visible);
+        FOGRE_CHECK(workspace.toggle_observation_visible());
+        FOGRE_CHECK(!workspace.state().entities[4].observation_visible);
+        FOGRE_CHECK(workspace.toggle_sensor_visible());
+        FOGRE_CHECK(!workspace.state().entities[4].sensor_visible);
+        FOGRE_CHECK(workspace.toggle_virtual_collidable());
+        FOGRE_CHECK(!workspace.state().entities[4].virtual_collidable);
+        FOGRE_CHECK(workspace.toggle_collidable());
+        FOGRE_CHECK(!workspace.state().entities[4].collidable);
+        FOGRE_CHECK(workspace.state().edit_count == 14U);
+
+        // Invalid physics-collision edit on a virtual entity is rejected and leaves state intact.
+        workspace.select_index(5);  // pedestrian_1 (virtual layer)
+        FOGRE_CHECK(!workspace.toggle_collidable());
+        FOGRE_CHECK(!workspace.state().error.empty());
+        FOGRE_CHECK(!workspace.state().entities[5].collidable);
+        FOGRE_CHECK(workspace.state().edit_count == 14U);
+        FOGRE_CHECK(workspace.toggle_sensor_visible());
+        FOGRE_CHECK(workspace.state().edit_count == 15U);
+
+        FOGRE_CHECK(workspace.validate());
+        FOGRE_CHECK(workspace.state().validation_ok);
+        const std::string state_json = workspace.state_json();
+        FOGRE_CHECK(state_json.find("\"validation_state\": \"valid\"") != std::string::npos);
+        FOGRE_CHECK(state_json.find("\"dirty\": true") != std::string::npos);
+        FOGRE_CHECK(state_json.find("\"selected_entity\"") != std::string::npos);
+
+        // Save writes validated JSON; reload discards edits and restores the source.
+        FOGRE_CHECK(workspace.save());
+        FOGRE_CHECK(workspace.state().saved);
+        FOGRE_CHECK(workspace.state().save_count == 1U);
+        FOGRE_CHECK(workspace.state().save_error.empty());
+        FOGRE_CHECK(std::filesystem::exists(save_path));
+        const auto saved_scene = fogrescue::core::load_scene_from_file(save_path.string());
+        FOGRE_CHECK(saved_scene.id == "demo_fog_rescue");
+        FOGRE_CHECK_NEAR(saved_scene.arena_width_m, 3.3, 1e-9);
+        FOGRE_CHECK(workspace.state_json().find("\"saved\": true") != std::string::npos);
+
+        FOGRE_CHECK(workspace.reset_edits());
+        FOGRE_CHECK(!workspace.state().dirty);
+        FOGRE_CHECK(workspace.state().edit_count == 0U);
+        FOGRE_CHECK_NEAR(workspace.state().entities[4].x_m, 2.35, 1e-9);
+        FOGRE_CHECK(workspace.state().entities[4].visible);
+        FOGRE_CHECK(workspace.reload());
+        FOGRE_CHECK(workspace.state().loaded);
+        FOGRE_CHECK(!workspace.state().dirty);
+
+        // Save without a configured destination fails explicitly.
+        SceneWorkspaceConfig no_save;
+        no_save.scene_path = config.scene_path;
+        no_save.supplied_any_option = true;
+        SceneWorkspace no_save_workspace(no_save);
+        FOGRE_CHECK(no_save_workspace.state().status == "loaded");
+        FOGRE_CHECK(no_save_workspace.adjust_position(0, 0.1));
+        FOGRE_CHECK(!no_save_workspace.save());
+        FOGRE_CHECK(no_save_workspace.state().save_error.find("--scene-save") != std::string::npos);
+        FOGRE_CHECK(!no_save_workspace.state().saved);
+
         std::filesystem::remove_all(temp_dir, ignored);
     }
 

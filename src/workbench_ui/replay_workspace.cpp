@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -88,6 +89,42 @@ auto parse_payload(std::string const& text) -> Json
     } catch (Json::exception const&) {
         return Json::object();
     }
+}
+
+auto lower_ascii(char ch) noexcept -> char
+{
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+auto contains_case_insensitive(std::string const& haystack, std::string const& needle) -> bool
+{
+    if (needle.empty()) {
+        return true;
+    }
+    if (needle.size() > haystack.size()) {
+        return false;
+    }
+    for (std::size_t start = 0; start + needle.size() <= haystack.size(); ++start) {
+        bool equal = true;
+        for (std::size_t i = 0; i < needle.size(); ++i) {
+            if (lower_ascii(haystack[start + i]) != lower_ascii(needle[i])) {
+                equal = false;
+                break;
+            }
+        }
+        if (equal) {
+            return true;
+        }
+    }
+    return false;
+}
+
+auto has_recorded_frame_marker(std::string const& payload) -> bool
+{
+    return payload.find("\"frame_store\"") != std::string::npos ||
+           payload.find("\"frame_pixels_base64\"") != std::string::npos ||
+           payload.find("\"frame_pixels_recorded\":true") != std::string::npos ||
+           payload.find("\"frame_pixels_recorded\": true") != std::string::npos;
 }
 
 auto json_number_matches_u64(Json const& object, char const* key, std::uint64_t expected) -> bool
@@ -205,6 +242,9 @@ ReplayWorkspace::ReplayWorkspace(ReplayWorkspaceConfig config) : config_(std::mo
 {
     state_.configured = config_.supplied_any_option;
     state_.log_file = config_.log_path.filename().string();
+    set_playback_rate(config_.playback_rate);
+    state_.event_kind_filter = config_.event_kind_filter;
+    state_.event_search = config_.event_search;
     if (config_.supplied_any_option) {
         (void)reload();
     }
@@ -238,8 +278,14 @@ auto ReplayWorkspace::reload() -> bool
     state_.total_events = 0;
     state_.dropped_events = 0;
     state_.frames_with_pixels = 0;
+    state_.matching_event_count = 0;
+    state_.event_kinds.clear();
+    state_.recorded_frame_events = 0;
+    state_.frame_step_index = 0;
     generation_events_.clear();
     event_times_.clear();
+    matching_event_times_.clear();
+    recorded_frame_times_.clear();
     cached_frame_id_ = 0;
     cached_generation_ = 0;
     cached_record_index_ = -1;
@@ -354,9 +400,15 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
     const fogrescue::core::TimeNs previous_time = state_.cursor_time_ns;
     generation_events_.clear();
     event_times_.clear();
+    matching_event_times_.clear();
+    recorded_frame_times_.clear();
+    state_.event_kinds.clear();
     state_.frame = ReplayFramePreview{};
     state_.has_selected_event = false;
     state_.frames_with_pixels = 0;
+    state_.matching_event_count = 0;
+    state_.recorded_frame_events = 0;
+    state_.frame_step_index = 0;
     cached_frame_id_ = 0;
     cached_generation_ = 0;
     cached_record_index_ = -1;
@@ -379,16 +431,13 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
             continue;
         }
         generation_events_.push_back(event);
-        if (event.kind == "observation") {
-            const std::string& payload = event.payload_json;
-            const bool has_marker =
-                payload.find("\"frame_store\"") != std::string::npos ||
-                payload.find("\"frame_pixels_base64\"") != std::string::npos ||
-                payload.find("\"frame_pixels_recorded\":true") != std::string::npos ||
-                payload.find("\"frame_pixels_recorded\": true") != std::string::npos;
-            if (has_marker) {
-                ++state_.frames_with_pixels;
-            }
+        if (std::find(state_.event_kinds.begin(), state_.event_kinds.end(), event.kind) ==
+            state_.event_kinds.end()) {
+            state_.event_kinds.push_back(event.kind);
+        }
+        if (event.kind == "observation" && has_recorded_frame_marker(event.payload_json)) {
+            ++state_.frames_with_pixels;
+            recorded_frame_times_.push_back(event.sim_time_ns);
         }
     }
     // FRS-34: build a chronological replay index by (sim_time_ns, sequence)
@@ -406,6 +455,7 @@ void ReplayWorkspace::rebuild_generation(bool preserve_time)
         event_times_.push_back(event.sim_time_ns);
     }
     state_.event_count_in_generation = generation_events_.size();
+    rebuild_event_filter();
     if (generation_events_.empty()) {
         state_.start_time_ns = 0;
         state_.end_time_ns = 0;
@@ -510,6 +560,114 @@ void ReplayWorkspace::step_event(int direction)
     update_cursor_state();
 }
 
+void ReplayWorkspace::rebuild_event_filter()
+{
+    matching_event_times_.clear();
+    state_.matching_event_count = 0;
+    for (auto const& event : generation_events_) {
+        if (!event_matches_filter(event)) {
+            continue;
+        }
+        matching_event_times_.push_back(event.sim_time_ns);
+        ++state_.matching_event_count;
+    }
+}
+
+auto ReplayWorkspace::event_matches_filter(fogrescue::core::ExperimentEvent const& event) const
+    -> bool
+{
+    if (!state_.event_kind_filter.empty() && event.kind != state_.event_kind_filter) {
+        return false;
+    }
+    if (state_.event_search.empty()) {
+        return true;
+    }
+    return contains_case_insensitive(event.kind, state_.event_search) ||
+           contains_case_insensitive(event.payload_json, state_.event_search);
+}
+
+void ReplayWorkspace::set_event_filter(std::string kind_filter, std::string search_text)
+{
+    state_.event_kind_filter = std::move(kind_filter);
+    state_.event_search = std::move(search_text);
+    rebuild_event_filter();
+}
+
+void ReplayWorkspace::cycle_event_kind_filter()
+{
+    if (state_.event_kind_filter.empty()) {
+        if (!state_.event_kinds.empty()) {
+            set_event_filter(state_.event_kinds.front(), state_.event_search);
+        }
+        return;
+    }
+    const auto it =
+        std::find(state_.event_kinds.begin(), state_.event_kinds.end(), state_.event_kind_filter);
+    if (it == state_.event_kinds.end() || std::next(it) == state_.event_kinds.end()) {
+        set_event_filter({}, state_.event_search);
+    } else {
+        set_event_filter(*(std::next(it)), state_.event_search);
+    }
+}
+
+void ReplayWorkspace::set_playback_rate(double rate)
+{
+    if (!std::isfinite(rate) || rate < 0.25 || rate > 8.0) {
+        throw std::invalid_argument("replay playback rate must be finite and in [0.25, 8.0]");
+    }
+    state_.playback_rate = rate;
+}
+
+void ReplayWorkspace::step_frame(int direction)
+{
+    if (!state_.loaded || recorded_frame_times_.empty() || direction == 0) {
+        return;
+    }
+    state_.playing = false;
+    if (direction > 0) {
+        auto it = std::upper_bound(recorded_frame_times_.begin(), recorded_frame_times_.end(),
+                                   state_.cursor_time_ns);
+        if (it != recorded_frame_times_.end()) {
+            state_.cursor_time_ns = *it;
+        }
+    } else {
+        auto it = std::lower_bound(recorded_frame_times_.begin(), recorded_frame_times_.end(),
+                                   state_.cursor_time_ns);
+        if (it != recorded_frame_times_.begin()) {
+            --it;
+            state_.cursor_time_ns = *it;
+        }
+    }
+    update_cursor_state();
+}
+
+void ReplayWorkspace::step_matching_event(int direction)
+{
+    if (!state_.loaded || matching_event_times_.empty() || direction == 0) {
+        return;
+    }
+    state_.playing = false;
+    if (direction > 0) {
+        auto it = std::upper_bound(matching_event_times_.begin(), matching_event_times_.end(),
+                                   state_.cursor_time_ns);
+        if (it != matching_event_times_.end()) {
+            state_.cursor_time_ns = *it;
+        } else {
+            state_.cursor_time_ns = state_.end_time_ns;
+        }
+    } else {
+        auto it = std::lower_bound(matching_event_times_.begin(), matching_event_times_.end(),
+                                   state_.cursor_time_ns);
+        if (it != matching_event_times_.begin()) {
+            --it;
+            state_.cursor_time_ns = *it;
+        } else {
+            state_.cursor_time_ns = state_.start_time_ns;
+        }
+    }
+    update_cursor_state();
+}
+
 void ReplayWorkspace::toggle_playing()
 {
     if (!state_.loaded || generation_events_.empty()) {
@@ -537,11 +695,13 @@ void ReplayWorkspace::advance_playback(fogrescue::core::DurationNs wall_delta_ns
         return;
     }
     const fogrescue::core::TimeNs remaining = state_.end_time_ns - state_.cursor_time_ns;
-    if (remaining <= wall_delta_ns) {
+    const long double scaled =
+        static_cast<long double>(wall_delta_ns) * static_cast<long double>(state_.playback_rate);
+    if (scaled >= static_cast<long double>(remaining)) {
         state_.cursor_time_ns = state_.end_time_ns;
         state_.playing = false;
-    } else {
-        state_.cursor_time_ns += wall_delta_ns;
+    } else if (scaled > 0.0L) {
+        state_.cursor_time_ns += static_cast<fogrescue::core::TimeNs>(scaled);
     }
     update_cursor_state();
 }
@@ -551,6 +711,11 @@ void ReplayWorkspace::update_cursor_state()
     state_.cursor_event_count = 0;
     state_.selected_event_index = 0;
     state_.has_selected_event = false;
+    state_.recorded_frame_events = recorded_frame_times_.size();
+    state_.frame_step_index = static_cast<std::size_t>(
+        std::upper_bound(recorded_frame_times_.begin(), recorded_frame_times_.end(),
+                         state_.cursor_time_ns) -
+        recorded_frame_times_.begin());
     for (std::size_t i = 0; i < generation_events_.size(); ++i) {
         if (generation_events_[i].sim_time_ns <= state_.cursor_time_ns) {
             ++state_.cursor_event_count;
@@ -786,6 +951,13 @@ auto ReplayWorkspace::state_json() const -> std::string
     root["end_time_ns"] = state_.end_time_ns;
     root["cursor_time_ns"] = state_.cursor_time_ns;
     root["playing"] = state_.playing;
+    root["playback_rate"] = state_.playback_rate;
+    root["event_kind_filter"] = state_.event_kind_filter;
+    root["event_search"] = state_.event_search;
+    root["matching_event_count"] = state_.matching_event_count;
+    root["event_kinds"] = state_.event_kinds;
+    root["recorded_frame_events"] = state_.recorded_frame_events;
+    root["frame_step_index"] = state_.frame_step_index;
     root["event_count_in_generation"] = state_.event_count_in_generation;
     root["cursor_event_count"] = state_.cursor_event_count;
     if (state_.has_selected_event) {

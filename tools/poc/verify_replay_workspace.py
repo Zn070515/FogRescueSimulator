@@ -28,6 +28,10 @@ def main() -> int:
     parser.add_argument("--expect-frame-store", action="store_true")
     parser.add_argument("--expect-frame-source", choices=["store", "inline"], default=None)
     parser.add_argument("--expect-generation", type=int, default=None)
+    parser.add_argument("--expect-playback-rate", type=float, default=None)
+    parser.add_argument("--expect-filter-kind", type=str, default=None)
+    parser.add_argument("--expect-min-matching-events", type=int, default=None)
+    parser.add_argument("--expect-recorded-frames", type=int, default=None)
     parser.add_argument("--width", type=int, default=1600)
     parser.add_argument("--height", type=int, default=900)
     args = parser.parse_args()
@@ -86,6 +90,27 @@ def main() -> int:
         if args.expect_generation is not None:
             check(int(state.get("selected_generation", -1)) == args.expect_generation,
                   f"selected_generation == {args.expect_generation}")
+        if args.expect_playback_rate is not None:
+            rate = float(state.get("playback_rate", -1.0))
+            check(abs(rate - args.expect_playback_rate) < 1e-9,
+                  f"playback_rate = {rate} expected {args.expect_playback_rate}")
+        if args.expect_filter_kind is not None:
+            check(state.get("event_kind_filter") == args.expect_filter_kind,
+                  f"event_kind_filter = {state.get('event_kind_filter')!r} "
+                  f"expected {args.expect_filter_kind!r}")
+        if args.expect_min_matching_events is not None:
+            matching = int(state.get("matching_event_count", 0))
+            check(matching >= args.expect_min_matching_events,
+                  f"matching_event_count {matching} >= {args.expect_min_matching_events}")
+        if args.expect_recorded_frames is not None:
+            recorded = int(state.get("recorded_frame_events", -1))
+            check(recorded == args.expect_recorded_frames,
+                  f"recorded_frame_events = {recorded} expected {args.expect_recorded_frames}")
+            step_index = int(state.get("frame_step_index", -1))
+            check(0 <= step_index <= recorded,
+                  f"frame_step_index {step_index} within [0, {recorded}]")
+        check(isinstance(state.get("event_kinds", None), list),
+              "event_kinds list recorded in replay state")
         metadata_lines = state.get("metadata_lines") or []
         check(len(metadata_lines) >= 6, "manifest metadata lines present")
         frame = state.get("frame") or {}

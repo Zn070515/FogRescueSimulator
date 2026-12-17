@@ -31,6 +31,7 @@
 #include "model_workspace.hpp"
 #include "raylib.h"
 #include "replay_workspace.hpp"
+#include "scene_workspace.hpp"
 #include "ui_canvas.hpp"
 #include "workbench_session.hpp"
 
@@ -80,6 +81,9 @@ using fogrescue::workbench_ui::RectF;
 using fogrescue::workbench_ui::ReplayWorkspace;
 using fogrescue::workbench_ui::ReplayWorkspaceConfig;
 using fogrescue::workbench_ui::ReplayWorkspaceState;
+using fogrescue::workbench_ui::SceneWorkspace;
+using fogrescue::workbench_ui::SceneWorkspaceConfig;
+using fogrescue::workbench_ui::SceneWorkspaceState;
 using fogrescue::workbench_ui::text_width;
 using fogrescue::workbench_ui::TextureSlot;
 using fogrescue::workbench_ui::WorkbenchSession;
@@ -124,6 +128,10 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     std::string page = "main";
     std::filesystem::path replay_log_path;
     bool replay_log_supplied = false;
+    double replay_rate = 1.0;
+    std::string replay_filter_kind;
+    std::string replay_search;
+    std::filesystem::path scene_save_path;
     std::filesystem::path algorithm_plugin_path;
     std::string active_algorithm = "demo";
     std::string algorithm_mode = "sync";
@@ -274,7 +282,25 @@ struct UiActions
     bool replay_seek_start = false;
     bool replay_seek_end = false;
     bool replay_cycle_generation = false;
+    bool replay_speed_down = false;
+    bool replay_speed_up = false;
+    bool replay_frame_prev = false;
+    bool replay_frame_next = false;
+    bool replay_match_prev = false;
+    bool replay_match_next = false;
+    bool replay_filter_cycle = false;
     double replay_seek_fraction = -1.0;
+    // Scene workspace actions (offline validated parameter editing).
+    bool scene_toggle_page = false;
+    int scene_select_delta = 0;
+    int scene_select_index = -1;
+    std::string scene_edit;
+    double scene_delta = 0.0;
+    std::string scene_toggle;
+    bool scene_reset = false;
+    bool scene_validate = false;
+    bool scene_save = false;
+    bool scene_reload = false;
 };
 
 auto fmt(char const* format, ...) -> std::string
@@ -363,7 +389,10 @@ CliOptions parse_args(int argc, char** argv)
             "[--seed=N] [--obs-delay-ms=F] [--obs-jitter-ms=F] [--cmd-delay-ms=F] "
             "[--cmd-jitter-ms=F] [--speed-sigma=F] [--steer-sigma=F] [--window=WxH] "
             "[--font=path] [--auto-steps=N] [--auto-param=name=value]... [--auto-reset] "
-            "[--tab=0..4] [--page=main|model|algorithm|replay] [--replay-log=<experiment.json>] "
+            "[--tab=0..4] [--page=main|model|algorithm|replay|scene] "
+            "[--replay-log=<experiment.json>] "
+            "[--replay-rate=F] [--replay-filter-kind=KIND] [--replay-search=TEXT] "
+            "[--scene-save=<path>] "
             "[--screenshot=path] [--hidden] "
             "[--model-backend=onnx|tflite] [--model-profile=path] [--model-path=path] "
             "[--ort-library=path] [--litert-library=path] "
@@ -448,14 +477,32 @@ CliOptions parse_args(int argc, char** argv)
         } else if (arg.rfind("--page=", 0) == 0) {
             options.page = arg.substr(7U);
             if (options.page != "main" && options.page != "model" && options.page != "algorithm" &&
-                options.page != "replay") {
-                throw std::invalid_argument("--page must be main, model, algorithm or replay");
+                options.page != "replay" && options.page != "scene") {
+                throw std::invalid_argument(
+                    "--page must be main, model, algorithm, replay or scene");
             }
         } else if (arg.rfind("--replay-log=", 0) == 0) {
             options.replay_log_path = arg.substr(13U);
             options.replay_log_supplied = true;
             if (options.replay_log_path.empty()) {
                 throw std::invalid_argument("--replay-log requires an experiment JSON path");
+            }
+        } else if (arg.rfind("--replay-rate=", 0) == 0) {
+            options.replay_rate = parse_double(arg.substr(14U), "replay rate");
+            if (!(options.replay_rate >= 0.25 && options.replay_rate <= 8.0)) {
+                throw std::invalid_argument("--replay-rate must be in [0.25, 8.0]");
+            }
+        } else if (arg.rfind("--replay-filter-kind=", 0) == 0) {
+            options.replay_filter_kind = arg.substr(21U);
+            if (options.replay_filter_kind.empty()) {
+                throw std::invalid_argument("--replay-filter-kind requires a non-empty event kind");
+            }
+        } else if (arg.rfind("--replay-search=", 0) == 0) {
+            options.replay_search = arg.substr(16U);
+        } else if (arg.rfind("--scene-save=", 0) == 0) {
+            options.scene_save_path = arg.substr(13U);
+            if (options.scene_save_path.empty()) {
+                throw std::invalid_argument("--scene-save requires an output JSON path");
             }
         } else if (arg.rfind("--algorithm-plugin=", 0) == 0) {
             options.algorithm_plugin_path = arg.substr(19U);
@@ -1019,6 +1066,9 @@ auto build_algorithm_config(CliOptions const& options) -> AlgorithmWorkspaceConf
 auto build_replay_config(CliOptions const& options) -> ReplayWorkspaceConfig
 {
     ReplayWorkspaceConfig config;
+    config.playback_rate = options.replay_rate;
+    config.event_kind_filter = options.replay_filter_kind;
+    config.event_search = options.replay_search;
     if (options.replay_log_supplied) {
         config.log_path = options.replay_log_path;
         config.supplied_any_option = true;
@@ -1027,6 +1077,15 @@ auto build_replay_config(CliOptions const& options) -> ReplayWorkspaceConfig
     const std::filesystem::path default_log = options.out_dir / "experiment.json";
     config.log_path = default_log;
     config.supplied_any_option = std::filesystem::exists(default_log);
+    return config;
+}
+
+auto build_scene_workspace_config(CliOptions const& options) -> SceneWorkspaceConfig
+{
+    SceneWorkspaceConfig config;
+    config.scene_path = options.scene_path;
+    config.save_path = options.scene_save_path;
+    config.supplied_any_option = true;
     return config;
 }
 
@@ -2452,9 +2511,10 @@ void draw_replay_events_panel(Font font, ReplayWorkspace const* workspace, RectF
         return;
     }
     const auto& rs = workspace->state();
-    RectF const content = draw_panel(font, rect,
-                                     fmt("REPLAY EVENTS (prefix %zu / total %zu)",
-                                         rs.cursor_event_count, rs.event_count_in_generation));
+    RectF const content =
+        draw_panel(font, rect,
+                   fmt("REPLAY EVENTS (prefix %zu / total %zu, match %zu)", rs.cursor_event_count,
+                       rs.event_count_in_generation, rs.matching_event_count));
     BeginScissorMode(static_cast<int>(content.x), static_cast<int>(content.y),
                      static_cast<int>(content.w), static_cast<int>(content.h));
     if (rs.status != "loaded" || rs.event_count_in_generation == 0) {
@@ -2512,6 +2572,7 @@ void draw_replay_controls_panel(Font font, ReplayWorkspace const* workspace, Rec
     float x = content.x;
     const float row1 = content.y;
     const float row2 = content.y + 31.0f;
+    const float row3 = content.y + 62.0f;
     const float h = 26.0f;
     const float gap = 5.0f;
     auto next = [&](float y, float width) -> RectF {
@@ -2536,6 +2597,12 @@ void draw_replay_controls_panel(Font font, ReplayWorkspace const* workspace, Rec
                     rs != nullptr && rs->playing, loaded, interactive, kColorGreen)) {
         actions.replay_toggle_play = true;
     }
+    if (draw_button(font, next(row1, 52.0f), "Spd-", false, loaded, interactive)) {
+        actions.replay_speed_down = true;
+    }
+    if (draw_button(font, next(row1, 52.0f), "Spd+", false, loaded, interactive)) {
+        actions.replay_speed_up = true;
+    }
     x = content.x;
     if (draw_button(font, next(row2, 48.0f), "Prev", false, loaded, interactive)) {
         actions.replay_step_prev = true;
@@ -2555,8 +2622,34 @@ void draw_replay_controls_panel(Font font, ReplayWorkspace const* workspace, Rec
     if (draw_button(font, next(row2, 40.0f), "End", false, loaded, interactive)) {
         actions.replay_seek_end = true;
     }
+    x = content.x;
+    const bool has_recorded_frames = rs != nullptr && rs->recorded_frame_events > 0;
+    const bool has_matches = rs != nullptr && rs->matching_event_count > 0;
+    if (draw_button(font, next(row3, 62.0f), "Frame<", false, loaded && has_recorded_frames,
+                    interactive)) {
+        actions.replay_frame_prev = true;
+    }
+    if (draw_button(font, next(row3, 62.0f), "Frame>", false, loaded && has_recorded_frames,
+                    interactive)) {
+        actions.replay_frame_next = true;
+    }
+    if (draw_button(font, next(row3, 62.0f), "Match<", false, loaded && has_matches, interactive)) {
+        actions.replay_match_prev = true;
+    }
+    if (draw_button(font, next(row3, 62.0f), "Match>", false, loaded && has_matches, interactive)) {
+        actions.replay_match_next = true;
+    }
+    const std::string kind_label =
+        rs != nullptr && !rs->event_kind_filter.empty() ? rs->event_kind_filter : "all";
+    if (draw_button(
+            font,
+            next(row3, std::max(110.0f, 30.0f + static_cast<float>(kind_label.size()) * 7.0f)),
+            "Kind: " + kind_label, !(rs != nullptr && rs->event_kind_filter.empty()), loaded,
+            interactive)) {
+        actions.replay_filter_cycle = true;
+    }
 
-    const float track_y = content.y + 64.0f;
+    const float track_y = content.y + 96.0f;
     if (track_y + 14.0f > content.bottom()) {
         return;
     }
@@ -2581,8 +2674,14 @@ void draw_replay_controls_panel(Font font, ReplayWorkspace const* workspace, Rec
         }
         draw_text(
             font,
-            fmt("cursor %.1f / %.1f ms (%.1f%%)", static_cast<double>(rs->cursor_time_ns) / 1.0e6,
-                static_cast<double>(rs->end_time_ns) / 1.0e6, fraction * 100.0),
+            trim_to_width(
+                font,
+                fmt("cursor %.1f / %.1f ms (%.1f%%) | rate x%.2f | frames %zu/%zu | matches %zu",
+                    static_cast<double>(rs->cursor_time_ns) / 1.0e6,
+                    static_cast<double>(rs->end_time_ns) / 1.0e6, fraction * 100.0,
+                    rs->playback_rate, rs->frame_step_index, rs->recorded_frame_events,
+                    rs->matching_event_count),
+                11.0f, track.w),
             content.x, track_y + 14.0f, 11.0f, kColorMuted);
     }
 }
@@ -2748,8 +2847,8 @@ void draw_replay_page(Font font, WorkbenchSession& session, UiState& state,
                               RectF{left_x, content_y, left_w, left_top_h});
     draw_replay_events_panel(font, workspace, RectF{left_x, lower_y, left_w, lower_h});
 
-    const float controls_h = 136.0f;
-    const float info_h = content_h * 0.30f;
+    const float controls_h = 168.0f;
+    const float info_h = content_h * 0.26f;
     const float detail_h = std::max(80.0f, content_h - controls_h - info_h - margin * 2.0f);
     float ry = content_y;
     draw_replay_controls_panel(font, workspace, RectF{right_x, ry, right_w_col, controls_h},
@@ -2758,6 +2857,229 @@ void draw_replay_page(Font font, WorkbenchSession& session, UiState& state,
     draw_replay_info_panel(font, workspace, RectF{right_x, ry, right_w_col, info_h});
     ry += info_h + margin;
     draw_replay_detail_panel(font, workspace, RectF{right_x, ry, right_w_col, detail_h});
+}
+
+void draw_scene_page(Font font, SceneWorkspace const* workspace, float width, float height,
+                     float top_h, float bottom_h, float margin, bool interactive,
+                     UiActions& actions)
+{
+    const float content_y = top_h + margin;
+    const float content_h = height - top_h - bottom_h - margin * 2.0f;
+    const float usable_w = width - margin * 3.0f;
+    const float list_w = usable_w * 0.38f;
+    const float right_w = usable_w - list_w;
+    const float left_x = margin;
+    const float right_x = margin * 2.0f + list_w;
+    if (content_h < 120.0f || usable_w < 320.0f) {
+        draw_text(font, "window too small", margin, content_y, 14.0f, kColorRed);
+        return;
+    }
+    const SceneWorkspaceState* sw = workspace != nullptr ? &workspace->state() : nullptr;
+    const bool loaded = sw != nullptr && sw->loaded;
+
+    // Left: scene entity list with click selection.
+    RectF const list_title_rect{left_x, content_y, list_w, content_h};
+    RectF const list_content =
+        draw_panel(font, list_title_rect,
+                   fmt("SCENE ENTITIES (%zu) %s", sw != nullptr ? sw->entities.size() : 0U,
+                       sw != nullptr ? sw->scene_file.c_str() : ""));
+    BeginScissorMode(static_cast<int>(list_content.x), static_cast<int>(list_content.y),
+                     static_cast<int>(list_content.w), static_cast<int>(list_content.h));
+    if (!loaded) {
+        draw_text(font,
+                  sw == nullptr ? "scene workspace unavailable"
+                                : (sw->status == "not_configured" ? "no scene loaded"
+                                                                  : "scene error: " + sw->error),
+                  list_content.x + 4.0f, list_content.y + 4.0f, 13.0f, kColorMuted);
+        EndScissorMode();
+    } else {
+        const float line_h = 22.0f;
+        const int max_rows = std::max(1, static_cast<int>((list_content.h - 4.0f) / line_h));
+        const std::size_t selected = sw->selected_index;
+        const std::size_t total = sw->entities.size();
+        const std::size_t start = total > static_cast<std::size_t>(max_rows) &&
+                                          selected >= static_cast<std::size_t>(max_rows)
+                                      ? std::min(selected - static_cast<std::size_t>(max_rows) + 1U,
+                                                 total - static_cast<std::size_t>(max_rows))
+                                      : 0U;
+        const std::size_t end = std::min(total, start + static_cast<std::size_t>(max_rows));
+        float y = list_content.y;
+        const Vector2 mouse = GetMousePosition();
+        for (std::size_t i = start; i < end; ++i) {
+            const auto& entity = sw->entities[i];
+            const RectF row{list_content.x, y - 1.0f, list_content.w, line_h - 1.0f};
+            const bool is_selected = i == selected;
+            if (is_selected) {
+                DrawRectangleRec(Rectangle{row.x, row.y, row.w, row.h}, Color{42, 58, 82, 255});
+            } else if (interactive && row.contains(mouse) &&
+                       IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                DrawRectangleRec(Rectangle{row.x, row.y, row.w, row.h}, Color{34, 42, 56, 255});
+            }
+            if (interactive && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && row.contains(mouse)) {
+                actions.scene_select_index = static_cast<int>(i);
+            }
+            const std::string line =
+                fmt("%s [%s/%s/%s]%s", entity.id.c_str(), entity.kind.c_str(), entity.layer.c_str(),
+                    entity.shape.c_str(), entity.visible ? "" : " hidden");
+            draw_text(font, trim_to_width(font, line, 12.0f, row.w - 4.0f), list_content.x + 2.0f,
+                      y, 12.0f, is_selected ? kColorAccent : kColorText);
+            y += line_h;
+        }
+        EndScissorMode();
+    }
+
+    // Right: selected entity parameters and flags.
+    RectF const detail = draw_panel(font, RectF{right_x, content_y, right_w, content_h},
+                                    "SCENE PARAMETERS (offline edit, experimental)");
+    float y = detail.y;
+    const float row_gap = 26.0f;
+    if (sw == nullptr) {
+        draw_text(font, "scene workspace unavailable", detail.x, y, 13.0f, kColorMuted);
+        return;
+    }
+    draw_text(font,
+              trim_to_width(font,
+                            fmt("scene=%s status=%s arena=%.2fx%.2f edits=%zu dirty=%d",
+                                sw->scene_id.c_str(), sw->scene_status.c_str(), sw->arena_width_m,
+                                sw->arena_height_m, sw->edit_count, sw->dirty ? 1 : 0),
+                            13.0f, detail.w),
+              detail.x, y, 13.0f, kColorText);
+    y += 20.0f;
+    draw_text(font,
+              trim_to_width(font,
+                            fmt("validation=%s save=%s", sw->validation_ok ? "VALID" : "INVALID",
+                                sw->save_file.empty() ? "(not configured)" : sw->save_file.c_str()),
+                            12.0f, detail.w),
+              detail.x, y, 12.0f, sw->validation_ok ? kColorGreen : kColorRed);
+    if (!sw->validation_error.empty()) {
+        y += 18.0f;
+        draw_text(font,
+                  trim_to_width(font, "validation error: " + sw->validation_error, 12.0f, detail.w),
+                  detail.x, y, 12.0f, kColorRed);
+    }
+    y += 20.0f;
+    if (!sw->error.empty()) {
+        draw_text(font, trim_to_width(font, "last error: " + sw->error, 12.0f, detail.w), detail.x,
+                  y, 12.0f, kColorRed);
+        y += 18.0f;
+    }
+    if (!sw->save_error.empty()) {
+        draw_text(font, trim_to_width(font, "save error: " + sw->save_error, 12.0f, detail.w),
+                  detail.x, y, 12.0f, kColorRed);
+        y += 18.0f;
+    }
+    if (!loaded) {
+        draw_text(font, "no scene loaded; edits unavailable", detail.x, y, 13.0f, kColorMuted);
+        return;
+    }
+    if (const auto* selected = workspace->state().selected_index < sw->entities.size()
+                                   ? &sw->entities[sw->selected_index]
+                                   : nullptr;
+        selected != nullptr) {
+        float bx = detail.x;
+        if (draw_button(font, RectF{bx, y, 54.0f, 24.0f}, "Prev", false, true, interactive)) {
+            actions.scene_select_delta = -1;
+        }
+        bx += 59.0f;
+        if (draw_button(font, RectF{bx, y, 54.0f, 24.0f}, "Next", false, true, interactive)) {
+            actions.scene_select_delta = 1;
+        }
+        bx += 64.0f;
+        draw_text(
+            font,
+            trim_to_width(font,
+                          fmt("#%zu %s [%s/%s/%s] label=%s", sw->selected_index,
+                              selected->id.c_str(), selected->kind.c_str(), selected->layer.c_str(),
+                              selected->shape.c_str(), selected->label.c_str()),
+                          13.0f, detail.right() - bx),
+            bx, y + 5.0f, 13.0f, kColorYellow);
+        y += 30.0f;
+
+        auto numeric_row = [&](char const* label, double value, char const* edit_key, double step) {
+            if (y + row_gap > detail.bottom() - 60.0f) {
+                return;
+            }
+            draw_text(font, fmt("%s = %.3f", label, value), detail.x, y + 4.0f, 12.5f, kColorText);
+            const RectF minus_rect{detail.right() - 112.0f, y, 48.0f, 23.0f};
+            const RectF plus_rect{detail.right() - 56.0f, y, 48.0f, 23.0f};
+            if (draw_button(font, minus_rect, "-", false, true, interactive)) {
+                actions.scene_edit = edit_key;
+                actions.scene_delta = -step;
+            }
+            if (draw_button(font, plus_rect, "+", false, true, interactive)) {
+                actions.scene_edit = edit_key;
+                actions.scene_delta = step;
+            }
+            y += row_gap;
+        };
+        numeric_row("position.x_m", selected->x_m, "pos_x", 0.05);
+        numeric_row("position.y_m", selected->y_m, "pos_y", 0.05);
+        numeric_row("position.z_m", selected->z_m, "pos_z", 0.05);
+        numeric_row("yaw_rad", selected->yaw_rad, "yaw", 0.05);
+        numeric_row("extent_x_m", selected->extent_x_m, "extent_x", 0.05);
+        numeric_row("extent_y_m", selected->extent_y_m, "extent_y", 0.05);
+        numeric_row("extent_z_m", selected->extent_z_m, "extent_z", 0.05);
+        numeric_row("arena.width_m", sw->arena_width_m, "arena_w", 0.1);
+        numeric_row("arena.height_m", sw->arena_height_m, "arena_h", 0.1);
+
+        auto flag_button = [&](char const* label, bool active, char const* toggle_key, float bx_in,
+                               float by) {
+            if (draw_button(font, RectF{bx_in, by, 118.0f, 24.0f},
+                            fmt("%s %s", label, active ? "ON" : "OFF"), active, true, interactive,
+                            active ? kColorGreen : kColorMuted)) {
+                actions.scene_toggle = toggle_key;
+            }
+        };
+        if (y + 30.0f <= detail.bottom() - 40.0f) {
+            flag_button("Visible", selected->visible, "visible", detail.x, y);
+            flag_button("ObsVisible", selected->observation_visible, "obs_visible",
+                        detail.x + 124.0f, y);
+            flag_button("SensorVisible", selected->sensor_visible, "sensor_visible",
+                        detail.x + 248.0f, y);
+            if (detail.w >= 520.0f) {
+                flag_button("Collidable", selected->collidable, "collidable", detail.x + 372.0f, y);
+            }
+            y += 30.0f;
+        }
+        if (y + 30.0f <= detail.bottom() - 34.0f) {
+            flag_button("VirtualCollidable", selected->virtual_collidable, "virtual_collidable",
+                        detail.x, y);
+            y += 30.0f;
+        }
+    } else {
+        draw_text(font, "scene has no entities", detail.x, y, 13.0f, kColorMuted);
+        y += 24.0f;
+    }
+    y += 4.0f;
+    if (y + 28.0f <= detail.bottom()) {
+        float bx = detail.x;
+        if (draw_button(font, RectF{bx, y, 68.0f, 25.0f}, "Reset", false, true, interactive)) {
+            actions.scene_reset = true;
+        }
+        bx += 74.0f;
+        if (draw_button(font, RectF{bx, y, 74.0f, 25.0f}, "Validate", false, true, interactive)) {
+            actions.scene_validate = true;
+        }
+        bx += 80.0f;
+        if (draw_button(font, RectF{bx, y, 64.0f, 25.0f}, "Save", false, true, interactive,
+                        kColorYellow)) {
+            actions.scene_save = true;
+        }
+        bx += 70.0f;
+        if (draw_button(font, RectF{bx, y, 68.0f, 25.0f}, "Reload", false, true, interactive)) {
+            actions.scene_reload = true;
+        }
+        y += 32.0f;
+    }
+    if (y + 16.0f <= detail.bottom()) {
+        draw_text(
+            font,
+            trim_to_width(font,
+                          "Offline editing: source file is authoritative; Save writes a new "
+                          "validated scene JSON (--scene-save) applied on next scene load/run.",
+                          11.5f, detail.w),
+            detail.x, y, 11.5f, kColorMuted);
+    }
 }
 
 void draw_model_page(Font font, WorkbenchSession& session, ModelWorkspace const* workspace,
@@ -2802,8 +3124,8 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
                     TextureSlot const& model_preview_tex, TextureSlot const& replay_tex,
                     ModelWorkspace const* model_workspace,
                     AlgorithmWorkspace const* algorithm_workspace,
-                    ReplayWorkspace const* replay_workspace, int width, int height,
-                    bool interactive, UiActions& actions)
+                    ReplayWorkspace const* replay_workspace, SceneWorkspace const* scene_workspace,
+                    int width, int height, bool interactive, UiActions& actions)
 {
     const Font font = font_handle.get();
     const float top_h = 46.0f;
@@ -2881,6 +3203,9 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         draw_replay_page(font, session, state, replay_workspace, replay_tex,
                          static_cast<float>(width), static_cast<float>(height), top_h, bottom_h,
                          margin, interactive, actions);
+    } else if (state.page == 4) {
+        draw_scene_page(font, scene_workspace, static_cast<float>(width),
+                        static_cast<float>(height), top_h, bottom_h, margin, interactive, actions);
     } else {
         const float left_top_h = content_h * 0.58f;
         const float lower_y = content_y + left_top_h + margin;
@@ -2922,9 +3247,11 @@ void draw_workbench(FontHandle const& font_handle, WorkbenchSession& session, Ui
         state.page == 1   ? "M Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
         : state.page == 2 ? "A Main  F7 Run  F8 Reload  Space Run/Pause  F5/F6 Save  Esc Quit"
         : state.page == 3
-            ? "P Main  Space Play/Pause  Prev/Next event  Drag timeline  Reload  Esc Quit"
+            ? "P Main  Space Play/Pause  [ ] Speed  , . Frame  F Filter  Drag timeline  Esc Quit"
+        : state.page == 4
+            ? "C Main  Click entity / Prev Next  +/- Edit  Toggle Flags  Save  Esc Quit"
             : "Space Run/Pause  S Step  R Reset  1-5/Tab View  F5/F6 Save  M Model  A Algo  "
-              "P Replay  Esc Quit";
+              "P Replay  C Scene  Esc Quit";
     const float hint_w = text_width(font, hint, 12.0f);
     draw_text(font, hint, static_cast<float>(width) - hint_w - margin,
               static_cast<float>(height) - bottom_h + 8.0f, 12.0f, kColorMuted);
@@ -2949,7 +3276,8 @@ auto save_experiments(WorkbenchSession& session, CliOptions const& options, bool
 
 void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& actions,
                    CliOptions const& options, ModelWorkspace* model_workspace,
-                   AlgorithmWorkspace* algorithm_workspace, ReplayWorkspace* replay_workspace)
+                   AlgorithmWorkspace* algorithm_workspace, ReplayWorkspace* replay_workspace,
+                   SceneWorkspace* scene_workspace)
 {
     if (actions.select_tab >= 0 && actions.select_tab < kTabCount &&
         actions.select_tab != state.active_tab) {
@@ -3045,6 +3373,30 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
         if (actions.replay_cycle_generation) {
             replay_workspace->cycle_generation();
         }
+        if (actions.replay_speed_down || actions.replay_speed_up) {
+            const double current = replay_workspace->state().playback_rate;
+            const double updated = actions.replay_speed_up ? current * 1.25 : current / 1.25;
+            try {
+                replay_workspace->set_playback_rate(std::clamp(updated, 0.25, 8.0));
+            } catch (std::exception const&) {
+                // Value is clamped into the valid range above; ignore defensive failure.
+            }
+        }
+        if (actions.replay_frame_prev) {
+            replay_workspace->step_frame(-1);
+        }
+        if (actions.replay_frame_next) {
+            replay_workspace->step_frame(1);
+        }
+        if (actions.replay_match_prev) {
+            replay_workspace->step_matching_event(-1);
+        }
+        if (actions.replay_match_next) {
+            replay_workspace->step_matching_event(1);
+        }
+        if (actions.replay_filter_cycle) {
+            replay_workspace->cycle_event_kind_filter();
+        }
         if (actions.replay_seek_fraction >= 0.0) {
             const auto& rs = replay_workspace->state();
             if (rs.loaded) {
@@ -3055,6 +3407,103 @@ void apply_actions(WorkbenchSession& session, UiState& state, UiActions const& a
                                                          actions.replay_seek_fraction);
                 replay_workspace->set_cursor_time(target);
             }
+        }
+    }
+    if (actions.scene_toggle_page) {
+        state.page = state.page == 4 ? 0 : 4;
+        if (state.page == 0) {
+            state.direct_rendered = false;
+            state.force_direct_render = true;
+        }
+        if (scene_workspace != nullptr && state.page == 4 &&
+            scene_workspace->state().status != "loaded") {
+            (void)scene_workspace->reload();
+        }
+        state.status_message =
+            state.page == 4 ? "Scene workspace (offline parameter editing)" : "Main workspace";
+        state.status_error = false;
+    }
+    if (scene_workspace != nullptr) {
+        if (actions.scene_reload) {
+            const bool ok = scene_workspace->reload();
+            state.status_message = ok ? fmt("Scene reloaded: %s (%zu entities)",
+                                            scene_workspace->state().scene_file.c_str(),
+                                            scene_workspace->state().entities.size())
+                                      : "Scene reload error: " + scene_workspace->state().error;
+            state.status_error = !ok;
+        }
+        if (actions.scene_select_index >= 0) {
+            scene_workspace->select_index(static_cast<std::size_t>(actions.scene_select_index));
+        }
+        if (actions.scene_select_delta != 0) {
+            scene_workspace->select_delta(actions.scene_select_delta);
+        }
+        if (!actions.scene_edit.empty()) {
+            bool ok = false;
+            const double delta = actions.scene_delta;
+            if (actions.scene_edit == "pos_x") {
+                ok = scene_workspace->adjust_position(0, delta);
+            } else if (actions.scene_edit == "pos_y") {
+                ok = scene_workspace->adjust_position(1, delta);
+            } else if (actions.scene_edit == "pos_z") {
+                ok = scene_workspace->adjust_position(2, delta);
+            } else if (actions.scene_edit == "yaw") {
+                ok = scene_workspace->adjust_yaw(delta);
+            } else if (actions.scene_edit == "extent_x") {
+                ok = scene_workspace->adjust_extent(0, delta);
+            } else if (actions.scene_edit == "extent_y") {
+                ok = scene_workspace->adjust_extent(1, delta);
+            } else if (actions.scene_edit == "extent_z") {
+                ok = scene_workspace->adjust_extent(2, delta);
+            } else if (actions.scene_edit == "arena_w") {
+                ok = scene_workspace->adjust_arena(0, delta);
+            } else if (actions.scene_edit == "arena_h") {
+                ok = scene_workspace->adjust_arena(1, delta);
+            }
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene edit %s %+.3f (edits=%zu)", actions.scene_edit.c_str(), delta,
+                         scene_workspace->state().edit_count)
+                   : "Scene edit rejected: " + scene_workspace->state().error;
+        }
+        if (!actions.scene_toggle.empty()) {
+            bool ok = false;
+            if (actions.scene_toggle == "visible") {
+                ok = scene_workspace->toggle_visible();
+            } else if (actions.scene_toggle == "obs_visible") {
+                ok = scene_workspace->toggle_observation_visible();
+            } else if (actions.scene_toggle == "sensor_visible") {
+                ok = scene_workspace->toggle_sensor_visible();
+            } else if (actions.scene_toggle == "collidable") {
+                ok = scene_workspace->toggle_collidable();
+            } else if (actions.scene_toggle == "virtual_collidable") {
+                ok = scene_workspace->toggle_virtual_collidable();
+            }
+            state.status_error = !ok;
+            state.status_message =
+                ok ? fmt("Scene flag %s toggled (edits=%zu)", actions.scene_toggle.c_str(),
+                         scene_workspace->state().edit_count)
+                   : "Scene toggle rejected: " + scene_workspace->state().error;
+        }
+        if (actions.scene_reset) {
+            const bool ok = scene_workspace->reset_edits();
+            state.status_message = ok ? "Scene edits reset to loaded file"
+                                      : "Scene reset failed: " + scene_workspace->state().error;
+            state.status_error = !ok;
+        }
+        if (actions.scene_validate) {
+            const bool ok = scene_workspace->validate();
+            state.status_message =
+                ok ? "Scene validation PASS (strict round-trip)"
+                   : "Scene validation FAIL: " + scene_workspace->state().validation_error;
+            state.status_error = !ok;
+        }
+        if (actions.scene_save) {
+            const bool ok = scene_workspace->save();
+            state.status_message =
+                ok ? fmt("Scene saved (validated): %s", scene_workspace->state().save_file.c_str())
+                   : "Scene save failed: " + scene_workspace->state().save_error;
+            state.status_error = !ok;
         }
     }
     if (actions.algorithm_reload && algorithm_workspace != nullptr) {
@@ -3512,7 +3961,7 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
                    TextureSlot& view_tex, TextureSlot& obs_tex, TextureSlot& model_preview_tex,
                    TextureSlot& replay_tex, ModelWorkspace& model_workspace,
                    AlgorithmWorkspace& algorithm_workspace, ReplayWorkspace& replay_workspace,
-                   CliOptions const& options) -> int
+                   SceneWorkspace& scene_workspace, CliOptions const& options) -> int
 {
     session.set_paused(false);
     state.running = false;
@@ -3520,6 +3969,7 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     state.page = options.page == "model"       ? 1
                  : options.page == "algorithm" ? 2
                  : options.page == "replay"    ? 3
+                 : options.page == "scene"     ? 4
                                                : 0;
     const int param_step = options.auto_steps > 0 ? options.auto_steps / 2 : 0;
     for (int step = 0; step < options.auto_steps; ++step) {
@@ -3574,6 +4024,18 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
         replay_workspace.seek_end();
     }
     update_replay_preview_texture(&replay_workspace, state, replay_tex);
+    if (state.page == 4) {
+        if (scene_workspace.state().status != "loaded") {
+            (void)scene_workspace.reload();
+        }
+        if (scene_workspace.state().loaded && !options.scene_save_path.empty()) {
+            // Deterministic auto-mode edit + validated save for verification runs.
+            scene_workspace.select_index(4);
+            (void)scene_workspace.adjust_position(0, 0.05);
+            (void)scene_workspace.validate();
+            (void)scene_workspace.save();
+        }
+    }
 
     const int width = options.window_width;
     const int height = options.window_height;
@@ -3586,8 +4048,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
     BeginTextureMode(target);
     ClearBackground(kColorBackground);
     draw_workbench(fonts, session, state, view_tex, obs_tex, model_preview_tex, replay_tex,
-                   &model_workspace, &algorithm_workspace, &replay_workspace, width, height, false,
-                   actions);
+                   &model_workspace, &algorithm_workspace, &replay_workspace, &scene_workspace,
+                   width, height, false, actions);
     EndTextureMode();
 
     Image image = LoadImageFromTexture(target.texture);
@@ -3654,6 +4116,11 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
             if (!replay_file) {
                 throw std::runtime_error("failed to write replay_state.json");
             }
+            std::ofstream scene_file(options.out_dir / "scene_state.json");
+            scene_file << scene_workspace.state_json() << '\n';
+            if (!scene_file) {
+                throw std::runtime_error("failed to write scene_state.json");
+            }
         }
         const std::string save_error = save_experiments(session, options, true, true);
         if (!save_error.empty()) {
@@ -3678,6 +4145,8 @@ auto run_auto_mode(WorkbenchSession& session, UiState& state, FontHandle const& 
               << " algorithm_status=" << algorithm_workspace.state().status
               << " replay_state=" << (options.out_dir / "replay_state.json").string()
               << " replay_status=" << replay_workspace.state().status
+              << " scene_state=" << (options.out_dir / "scene_state.json").string()
+              << " scene_status=" << scene_workspace.state().status
               << " calibrated=0 optics_calibrated=0\n";
     return 0;
 }
@@ -3765,10 +4234,12 @@ auto run_application(int argc, char** argv) -> int
     std::unique_ptr<ModelWorkspace> model_workspace;
     std::unique_ptr<AlgorithmWorkspace> algorithm_workspace;
     std::unique_ptr<ReplayWorkspace> replay_workspace;
+    std::unique_ptr<SceneWorkspace> scene_workspace;
     try {
         model_workspace = std::make_unique<ModelWorkspace>(build_model_config(options));
         algorithm_workspace = std::make_unique<AlgorithmWorkspace>(build_algorithm_config(options));
         replay_workspace = std::make_unique<ReplayWorkspace>(build_replay_config(options));
+        scene_workspace = std::make_unique<SceneWorkspace>(build_scene_workspace_config(options));
     } catch (std::exception const& error) {
         std::cerr << "workspace init error: " << error.what() << '\n';
         view_tex.clear();
@@ -3776,6 +4247,7 @@ auto run_application(int argc, char** argv) -> int
         model_preview_tex.clear();
         replay_tex.clear();
         fonts.unload();
+        scene_workspace.reset();
         replay_workspace.reset();
         algorithm_workspace.reset();
         model_workspace.reset();
@@ -3789,15 +4261,16 @@ auto run_application(int argc, char** argv) -> int
     state.page = options.page == "model"       ? 1
                  : options.page == "algorithm" ? 2
                  : options.page == "replay"    ? 3
+                 : options.page == "scene"     ? 4
                                                : 0;
     state.running = false;
     session->set_paused(true);
 
     int exit_code = 0;
     if (auto_mode) {
-        exit_code =
-            run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex, replay_tex,
-                          *model_workspace, *algorithm_workspace, *replay_workspace, options);
+        exit_code = run_auto_mode(*session, state, fonts, view_tex, obs_tex, model_preview_tex,
+                                  replay_tex, *model_workspace, *algorithm_workspace,
+                                  *replay_workspace, *scene_workspace, options);
     } else {
         auto last_wall = std::chrono::steady_clock::now();
         while (!WindowShouldClose()) {
@@ -3858,6 +4331,26 @@ auto run_application(int argc, char** argv) -> int
             if (IsKeyPressed(KEY_P)) {
                 actions.replay_toggle_page = true;
             }
+            if (IsKeyPressed(KEY_C)) {
+                actions.scene_toggle_page = true;
+            }
+            if (state.page == 3) {
+                if (IsKeyPressed(KEY_LEFT_BRACKET)) {
+                    actions.replay_speed_down = true;
+                }
+                if (IsKeyPressed(KEY_RIGHT_BRACKET)) {
+                    actions.replay_speed_up = true;
+                }
+                if (IsKeyPressed(KEY_COMMA)) {
+                    actions.replay_frame_prev = true;
+                }
+                if (IsKeyPressed(KEY_PERIOD)) {
+                    actions.replay_frame_next = true;
+                }
+                if (IsKeyPressed(KEY_F)) {
+                    actions.replay_filter_cycle = true;
+                }
+            }
             if (IsKeyPressed(KEY_F7)) {
                 if (state.page == 2) {
                     actions.algorithm_run = true;
@@ -3873,7 +4366,7 @@ auto run_application(int argc, char** argv) -> int
                 }
             }
             apply_actions(*session, state, actions, options, model_workspace.get(),
-                          algorithm_workspace.get(), replay_workspace.get());
+                          algorithm_workspace.get(), replay_workspace.get(), scene_workspace.get());
             poll_workspaces(model_workspace.get(), algorithm_workspace.get(), state);
             if (state.page == 3) {
                 replay_workspace->advance_playback(
@@ -3944,10 +4437,10 @@ auto run_application(int argc, char** argv) -> int
             ClearBackground(kColorBackground);
             draw_workbench(fonts, *session, state, view_tex, obs_tex, model_preview_tex, replay_tex,
                            model_workspace.get(), algorithm_workspace.get(), replay_workspace.get(),
-                           screen_w, screen_h, true, mouse_actions);
+                           scene_workspace.get(), screen_w, screen_h, true, mouse_actions);
             EndDrawing();
             apply_actions(*session, state, mouse_actions, options, model_workspace.get(),
-                          algorithm_workspace.get(), replay_workspace.get());
+                          algorithm_workspace.get(), replay_workspace.get(), scene_workspace.get());
         }
     }
 
@@ -3956,6 +4449,7 @@ auto run_application(int argc, char** argv) -> int
     model_preview_tex.clear();
     replay_tex.clear();
     fonts.unload();
+    scene_workspace.reset();
     replay_workspace.reset();
     algorithm_workspace.reset();
     model_workspace.reset();
