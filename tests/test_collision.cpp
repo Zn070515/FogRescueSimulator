@@ -251,6 +251,7 @@ int main()
             [&](EntityCollisionEvent const& event) { callback_events.push_back(event); },
             {},
             {},
+            {},
         });
         FOGRE_CHECK(runtime.collision_events().empty());
         FOGRE_CHECK(runtime.collision_event_count() == 0U);

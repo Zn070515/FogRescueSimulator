@@ -437,8 +437,10 @@ int main()
             const auto a0 = a.update(0);
             const auto b0 = b.update(0);
             FOGRE_CHECK(a0.has_value() && a0->valid);
-            if (a0.has_value()) {
+            FOGRE_CHECK(b0.has_value() && b0->valid);
+            if (a0.has_value() && b0.has_value()) {
                 FOGRE_CHECK_NEAR(a0->x_m, 0.0, 1e-12);
+                FOGRE_CHECK(a0->x_m == b0->x_m);
             }
             bool moved = false;
             for (int i = 1; i <= 4; ++i) {
