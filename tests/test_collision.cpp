@@ -11,6 +11,7 @@
 #include "check.hpp"
 #include "fogrescue/core/collision.hpp"
 #include "fogrescue/core/entity_dynamics.hpp"
+#include "fogrescue/core/geometry.hpp"
 #include "fogrescue/core/mission.hpp"
 #include "fogrescue/core/runtime.hpp"
 #include "fogrescue/core/workbench.hpp"
@@ -20,8 +21,10 @@ using fogrescue::core::CollisionDetector;
 using fogrescue::core::EntityCollisionEvent;
 using fogrescue::core::EntityDefinition;
 using fogrescue::core::EntityDynamicsConfig;
+using fogrescue::core::EntityEntityOverlap;
 using fogrescue::core::EntityKind;
 using fogrescue::core::EntityMotionSpec;
+using fogrescue::core::EntityPairCollisionEvent;
 using fogrescue::core::EntityRuntimeState;
 using fogrescue::core::EntityShape;
 using fogrescue::core::InteractionKind;
@@ -352,6 +355,171 @@ int main()
         FOGRE_CHECK(exported.find("\"collisions\"") != std::string::npos);
         FOGRE_CHECK(exported.find("\"calibrated\": false") != std::string::npos ||
                     exported.find("\"calibrated\":false") != std::string::npos);
+    }
+
+    // Experimental entity-entity pair overlap: geometry (box/box, rotated box,
+    // cylinder, vertical separation) and edge-triggered detector events.
+    {
+        EntityDefinition box_a = make_entity("a", WorldLayer::kPhysical, EntityKind::kRealObstacle,
+                                             Vec3{0.0, 0.0, 0.0}, Vec3{1.0, 0.5, 0.5}, true, false);
+        EntityDefinition box_b = make_entity("b", WorldLayer::kPhysical, EntityKind::kRealObstacle,
+                                             Vec3{0.0, 0.0, 0.0}, Vec3{1.0, 0.5, 0.5}, true, false);
+        // Axis-aligned overlap: centers 0.8 apart along x -> overlap 0.2.
+        EntityEntityOverlap overlap = fogrescue::core::entity_vs_entity_xy(
+            box_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b, Vec3{0.8, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(overlap.overlapping);
+        FOGRE_CHECK_NEAR(overlap.penetration_m, 0.2, 1e-9);
+        // Touching exactly (distance 1.0) is not overlapping.
+        overlap = fogrescue::core::entity_vs_entity_xy(box_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{1.0, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(!overlap.overlapping);
+        // Vertical separation prevents overlap.
+        overlap = fogrescue::core::entity_vs_entity_xy(box_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{0.2, 0.0, 0.5}, 0.0);
+        FOGRE_CHECK(!overlap.overlapping);
+        // Rotated box (45 deg) vs axis-aligned box near corner.
+        overlap = fogrescue::core::entity_vs_entity_xy(box_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{1.2, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(!overlap.overlapping);
+        overlap = fogrescue::core::entity_vs_entity_xy(box_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{1.0, 0.0, 0.0}, 0.5);
+        FOGRE_CHECK(overlap.overlapping);
+        // Cylinder vs cylinder and cylinder vs box.
+        EntityDefinition cyl_a = make_entity("ca", WorldLayer::kPhysical, EntityKind::kRealObstacle,
+                                             Vec3{0.0, 0.0, 0.0}, Vec3{0.4, 0.4, 0.5}, true, false);
+        cyl_a.shape = EntityShape::kCylinder;
+        EntityDefinition cyl_b = cyl_a;
+        overlap = fogrescue::core::entity_vs_entity_xy(cyl_a, Vec3{0.0, 0.0, 0.0}, 0.0, cyl_b,
+                                                       Vec3{0.3, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(overlap.overlapping);
+        FOGRE_CHECK_NEAR(overlap.penetration_m, 0.1, 1e-9);
+        overlap = fogrescue::core::entity_vs_entity_xy(cyl_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{0.65, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(overlap.overlapping);
+        FOGRE_CHECK_NEAR(overlap.penetration_m, 0.05, 1e-9);
+        // Circle-inside-box penetration includes distance to nearest edge.
+        overlap = fogrescue::core::entity_vs_entity_xy(cyl_a, Vec3{0.0, 0.0, 0.0}, 0.0, box_b,
+                                                       Vec3{0.0, 0.0, 0.0}, 0.0);
+        FOGRE_CHECK(overlap.overlapping);
+        FOGRE_CHECK_NEAR(overlap.penetration_m, 0.45, 1e-9);
+
+        // Detector edge triggering, static-static exclusion, layer separation.
+        auto pair_scene = make_scene(Vec3{1.0, 0.0, 0.0}, Vec3{0.0, 1.0, 0.0});
+        pair_scene->entities.push_back(make_entity("barrel_2", WorldLayer::kPhysical,
+                                                   EntityKind::kRealObstacle, Vec3{2.0, 0.0, 0.0},
+                                                   Vec3{0.4, 0.4, 0.5}, true, false));
+        pair_scene->entities.push_back(make_entity("pedestrian_2", WorldLayer::kVirtual,
+                                                   EntityKind::kVirtualEntity, Vec3{0.0, 2.0, 0.0},
+                                                   Vec3{0.2, 0.2, 0.6}, false, true));
+        CollisionConfig pair_config;
+        pair_config.enabled = true;
+        pair_config.detect_entity_pairs = true;
+        CollisionDetector pair_detector(*pair_scene, pair_config);
+        std::vector<EntityRuntimeState> physical_states;
+        std::vector<EntityRuntimeState> virtual_states;
+        auto make_states = [&](double barrel1_x, double pedestrian1_y) {
+            physical_states.clear();
+            virtual_states.clear();
+            physical_states.push_back(
+                EntityRuntimeState{"barrel_1", Vec3{barrel1_x, 0.0, 0.0}, 0.0, true});
+            physical_states.push_back(
+                EntityRuntimeState{"barrel_2", Vec3{2.0, 0.0, 0.0}, 0.0, true});
+            virtual_states.push_back(
+                EntityRuntimeState{"pedestrian_1", Vec3{0.0, pedestrian1_y, 0.0}, 0.0, true});
+            virtual_states.push_back(
+                EntityRuntimeState{"pedestrian_2", Vec3{0.0, 2.0, 0.0}, 0.0, true});
+        };
+        // All at static positions: no pair events (excluded as static overlaps).
+        make_states(1.5, 1.0);
+        FOGRE_CHECK(pair_detector.update_entity_pairs(0, physical_states, virtual_states).empty());
+        // Move barrel_1 to overlap barrel_2 -> edge event once.
+        make_states(1.7, 1.0);
+        auto pair_events = pair_detector.update_entity_pairs(10, physical_states, virtual_states);
+        FOGRE_CHECK(pair_events.size() == 1U);
+        if (pair_events.size() == 1U) {
+            FOGRE_CHECK(pair_events[0].entity_a_id == "barrel_1");
+            FOGRE_CHECK(pair_events[0].entity_b_id == "barrel_2");
+            FOGRE_CHECK(pair_events[0].layer == WorldLayer::kPhysical);
+            FOGRE_CHECK(pair_events[0].interaction == InteractionKind::kPhysical);
+            FOGRE_CHECK(pair_events[0].penetration_m > 0.0);
+            FOGRE_CHECK(pair_events[0].time_ns == 10);
+        }
+        // Still overlapping: no repeat.
+        make_states(1.75, 1.0);
+        FOGRE_CHECK(pair_detector.update_entity_pairs(20, physical_states, virtual_states).empty());
+        // Separate and overlap again -> new event.
+        make_states(1.0, 1.0);
+        FOGRE_CHECK(pair_detector.update_entity_pairs(30, physical_states, virtual_states).empty());
+        make_states(1.75, 1.0);
+        FOGRE_CHECK(pair_detector.update_entity_pairs(40, physical_states, virtual_states).size() ==
+                    1U);
+        // Moving virtual pedestrian overlaps static pedestrian_2 -> virtual task pair event.
+        make_states(1.0, 1.9);
+        pair_events = pair_detector.update_entity_pairs(50, physical_states, virtual_states);
+        FOGRE_CHECK(pair_events.size() == 1U);
+        if (pair_events.size() == 1U) {
+            FOGRE_CHECK(pair_events[0].layer == WorldLayer::kVirtual);
+            FOGRE_CHECK(pair_events[0].interaction == InteractionKind::kVirtualTask);
+        }
+        // Reset clears edge-trigger memory.
+        pair_detector.reset();
+        make_states(1.75, 1.9);
+        FOGRE_CHECK(pair_detector.update_entity_pairs(60, physical_states, virtual_states).size() ==
+                    2U);
+        // Disabled pair detection produces no events.
+        CollisionConfig disabled_pairs;
+        disabled_pairs.enabled = true;
+        CollisionDetector no_pairs(*pair_scene, disabled_pairs);
+        make_states(1.75, 1.9);
+        FOGRE_CHECK(no_pairs.update_entity_pairs(0, physical_states, virtual_states).empty());
+    }
+
+    // Runtime integration + Workbench logging for entity-entity pair events.
+    {
+        auto pair_scene = make_scene(Vec3{1.0, 0.0, 0.0}, Vec3{0.0, 3.0, 0.0});
+        pair_scene->entities.push_back(make_entity("barrel_2", WorldLayer::kPhysical,
+                                                   EntityKind::kRealObstacle, Vec3{2.0, 0.0, 0.0},
+                                                   Vec3{0.4, 0.4, 0.5}, true, false));
+        EntityDynamicsConfig dynamics;
+        EntityMotionSpec moving;
+        moving.entity_id = "barrel_1";
+        moving.velocity_mps = Vec3{0.5, 0.0, 0.0};
+        dynamics.motions.push_back(moving);
+        WorkbenchConfig config;
+        config.runtime.session.scene = pair_scene;
+        config.runtime.session.physics_step_ns = 100'000'000;
+        config.runtime.entity_dynamics = dynamics;
+        CollisionConfig collisions;
+        collisions.enabled = true;
+        collisions.detect_entity_pairs = true;
+        config.runtime.collisions = collisions;
+        NoopAlgorithm algorithm;
+        WorkbenchController controller(config, algorithm);
+        for (int step = 0; step < 20; ++step) {
+            FOGRE_CHECK(controller.run_step());
+        }
+        FOGRE_CHECK(controller.runtime().entity_pair_collision_event_count() >= 1U);
+        FOGRE_CHECK(controller.telemetry().entity_pair_collision_events_recorded >= 1U);
+        bool saw_pair_event = false;
+        for (auto const& event : controller.recorder().events()) {
+            if (event.kind == "entity_pair_collision") {
+                saw_pair_event = true;
+                FOGRE_CHECK(event.payload_json.find("\"entity_a_id\":\"barrel_1\"") !=
+                            std::string::npos);
+                FOGRE_CHECK(event.payload_json.find("\"entity_b_id\":\"barrel_2\"") !=
+                            std::string::npos);
+                FOGRE_CHECK(event.payload_json.find("\"interaction\":\"physical\"") !=
+                            std::string::npos);
+                FOGRE_CHECK(event.payload_json.find("\"uncalibrated\":true") != std::string::npos);
+            }
+        }
+        FOGRE_CHECK(saw_pair_event);
+        const std::string exported = controller.export_json();
+        FOGRE_CHECK(exported.find("\"entity_pairs_enabled\": true") != std::string::npos ||
+                    exported.find("\"entity_pairs_enabled\":true") != std::string::npos);
+        controller.reset(0);
+        FOGRE_CHECK(controller.runtime().entity_pair_collision_event_count() == 0U);
+        FOGRE_CHECK(controller.runtime().entity_pair_collision_events().empty());
     }
 
     return fogrescue::test::summary("test_collision");

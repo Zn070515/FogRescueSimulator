@@ -639,6 +639,17 @@ auto SimulationRuntime::collision_event_count() const noexcept -> std::uint64_t
     return total_collision_events_;
 }
 
+auto SimulationRuntime::entity_pair_collision_events() const noexcept
+    -> std::vector<EntityPairCollisionEvent> const&
+{
+    return entity_pair_collision_events_;
+}
+
+auto SimulationRuntime::entity_pair_collision_event_count() const noexcept -> std::uint64_t
+{
+    return total_entity_pair_collision_events_;
+}
+
 auto SimulationRuntime::target_timing_dropped_jobs() const noexcept -> std::uint64_t
 {
     return target_timing_ ? target_timing_->scheduler.dropped_jobs() : 0U;
@@ -813,6 +824,11 @@ auto SimulationRuntime::step_physics() -> bool
                 virtual_vehicle_radius);
         }
     }
+    std::vector<EntityPairCollisionEvent> new_pair_collision_events;
+    if (collision_detector_ != nullptr) {
+        new_pair_collision_events = collision_detector_->update_entity_pairs(
+            step_target, entity_update.physical_entities, entity_update.virtual_entities);
+    }
     std::vector<MissionEvent> new_mission_events;
     std::uint64_t mission_count =
         session_.current_snapshot()->virtual_world.mission_events_recorded;
@@ -852,6 +868,14 @@ auto SimulationRuntime::step_physics() -> bool
         ++total_collision_events_;
         if (callbacks_.on_collision) {
             callbacks_.on_collision(collision);
+        }
+    }
+    for (auto const& pair_event : new_pair_collision_events) {
+        push_bounded(entity_pair_collision_events_, pair_event,
+                     config_.history.max_collision_events, history_dropped_count_);
+        ++total_entity_pair_collision_events_;
+        if (callbacks_.on_entity_pair_collision) {
+            callbacks_.on_entity_pair_collision(pair_event);
         }
     }
     if (callbacks_.on_mission_event) {
@@ -1080,6 +1104,8 @@ void SimulationRuntime::reset(TimeNs start_ns)
     observation_history_bytes_ = 0;
     collision_events_.clear();
     total_collision_events_ = 0;
+    entity_pair_collision_events_.clear();
+    total_entity_pair_collision_events_ = 0;
     debug_outputs_.clear();
     effective_commands_.clear();
     algorithm_timings_.clear();

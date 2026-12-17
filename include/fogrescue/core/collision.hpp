@@ -39,6 +39,27 @@ struct CollisionConfig
 {
     bool enabled = false;
     double vehicle_radius_m = 0.15;
+    /// Experimental opt-in edge-triggered entity-entity overlap events between
+    /// same-layer collidable entities where at least one entity has moved from
+    /// its static placement. No physics response is applied.
+    bool detect_entity_pairs = false;
+};
+
+/// Experimental objective entity-entity overlap event (e.g. two physical
+/// obstacles/actors overlapping). Records the onset only; does not apply
+/// physical collision response or official rules/penalties.
+struct EntityPairCollisionEvent
+{
+    TimeNs time_ns = 0;
+    std::string entity_a_id;
+    std::string entity_b_id;
+    WorldLayer layer = WorldLayer::kPhysical;
+    EntityKind kind_a = EntityKind::kRealObstacle;
+    EntityKind kind_b = EntityKind::kRealObstacle;
+    InteractionKind interaction = InteractionKind::kPhysical;
+    double penetration_m = 0.0;
+    Vec3 entity_a_position_m{};
+    Vec3 entity_b_position_m{};
 };
 
 /// Detects edge-triggered vehicle/entity overlap events from authoritative
@@ -68,6 +89,17 @@ class CollisionDetector
 
     auto update(TimeNs time_ns, WorldSnapshot const& snapshot) -> std::vector<EntityCollisionEvent>;
 
+    /// Edge-triggered entity-entity overlaps (requires config.detect_entity_pairs).
+    /// Same-layer physical-collidable pairs produce physical events; same-layer
+    /// virtual-collidable pairs produce virtual task events. Pairs where neither
+    /// entity has moved from its static placement are ignored (static scene
+    /// authoring overlaps are not collision events). Deterministic entity-order
+    /// pair enumeration.
+    auto update_entity_pairs(TimeNs time_ns,
+                             std::vector<EntityRuntimeState> const& physical_entities,
+                             std::vector<EntityRuntimeState> const& virtual_entities)
+        -> std::vector<EntityPairCollisionEvent>;
+
     auto config() const noexcept -> CollisionConfig const&;
 
    private:
@@ -82,6 +114,7 @@ class CollisionDetector
 
     CollisionConfig config_;
     std::vector<TrackedEntity> entities_;
+    std::vector<std::uint8_t> pair_was_overlapping_;
 };
 
 }  // namespace fogrescue::core

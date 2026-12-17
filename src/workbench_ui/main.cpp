@@ -167,6 +167,7 @@ struct CliOptions  // NOLINT(bugprone-exception-escape)
     double kinematic_servo_to_wheel_rad = 0.0;
     std::string virtual_task_pose = "ground_truth";
     bool collisions_enabled = false;
+    bool entity_collisions_enabled = false;
     std::filesystem::path mission_path;
     double target_service_ms = 0.0;
     double target_observation_service_ms = 0.0;
@@ -410,7 +411,8 @@ CliOptions parse_args(int argc, char** argv)
             "[--virtual-task-pose=ground_truth|observed] "
             "[--vehicle-model=stub|kinematic_test] [--wheelbase-m=F] "
             "[--max-front-wheel-rad=F] [--max-speed-mps=F] [--servo-to-wheel-rad=F] "
-            "[--collisions=on|off] [--mission=<path>] [--target-service-ms=<ms>] "
+            "[--collisions=on|off] [--entity-collisions=on|off] [--mission=<path>] "
+            "[--target-service-ms=<ms>] "
             "[--target-observation-service-ms=<ms>] [--target-decision-service-ms=<ms>] "
             "[--target-control-service-ms=<ms>] [--target-emergency-service-ms=<ms>] "
             "[--target-late-policy=apply|drop] [--target-realtime] "
@@ -761,6 +763,15 @@ CliOptions parse_args(int argc, char** argv)
                 options.collisions_enabled = false;
             } else {
                 throw std::invalid_argument("--collisions must be on or off");
+            }
+        } else if (arg.rfind("--entity-collisions=", 0) == 0) {
+            const std::string value = arg.substr(20U);
+            if (value == "on") {
+                options.entity_collisions_enabled = true;
+            } else if (value == "off") {
+                options.entity_collisions_enabled = false;
+            } else {
+                throw std::invalid_argument("--entity-collisions must be on or off");
             }
         } else if (arg.rfind("--mission=", 0) == 0) {
             options.mission_path = arg.substr(10U);
@@ -1269,6 +1280,11 @@ auto summarize_event(std::string const& kind, std::string const& payload_json) -
     if (kind == "collision") {
         return fmt("entity=%s interaction=%s penetration=%.3f", string_field("entity_id").c_str(),
                    string_field("interaction").c_str(), number_field("penetration_m"));
+    }
+    if (kind == "entity_pair_collision") {
+        return fmt("a=%s b=%s interaction=%s penetration=%.3f", string_field("entity_a_id").c_str(),
+                   string_field("entity_b_id").c_str(), string_field("interaction").c_str(),
+                   number_field("penetration_m"));
     }
     if (kind == "error") {
         return string_field("message");
@@ -3856,10 +3872,11 @@ auto build_session_config(CliOptions const& options,
                                                : fogrescue::core::TargetLateResultPolicy::kApply;
         config.target_timing = target_timing;
     }
-    if (options.collisions_enabled) {
+    if (options.collisions_enabled || options.entity_collisions_enabled) {
         fogrescue::core::CollisionConfig collisions;
         collisions.enabled = true;
         collisions.vehicle_radius_m = 0.15;  // uncalibrated experimental envelope
+        collisions.detect_entity_pairs = options.entity_collisions_enabled;
         config.collisions = collisions;
     }
     if (options.localization_enabled) {

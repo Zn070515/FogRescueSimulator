@@ -1,5 +1,6 @@
 #include "fogrescue/core/collision.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -50,6 +51,7 @@ CollisionDetector::CollisionDetector(SceneDefinition const& scene, CollisionConf
         tracked.interaction = physical ? InteractionKind::kPhysical : InteractionKind::kVirtualTask;
         entities_.push_back(std::move(tracked));
     }
+    pair_was_overlapping_.assign(entities_.size() * entities_.size(), 0U);
 }
 
 void CollisionDetector::reset()
@@ -57,6 +59,7 @@ void CollisionDetector::reset()
     for (auto& entity : entities_) {
         entity.was_overlapping = false;
     }
+    std::fill(pair_was_overlapping_.begin(), pair_was_overlapping_.end(), 0U);
 }
 
 auto CollisionDetector::update(TimeNs time_ns, Pose2D const& vehicle_pose,
@@ -126,6 +129,76 @@ auto CollisionDetector::update(TimeNs time_ns, WorldSnapshot const& snapshot)
     }
     return update(time_ns, snapshot->physical.vehicle_pose, snapshot->physical.entity_states,
                   snapshot->virtual_world.entity_states);
+}
+
+auto CollisionDetector::update_entity_pairs(
+    TimeNs time_ns, std::vector<EntityRuntimeState> const& physical_entities,
+    std::vector<EntityRuntimeState> const& virtual_entities)
+    -> std::vector<EntityPairCollisionEvent>
+{
+    std::vector<EntityPairCollisionEvent> events;
+    if (!config_.enabled || !config_.detect_entity_pairs) {
+        return events;
+    }
+    const std::size_t count = entities_.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const TrackedEntity& a = entities_[i];
+        for (std::size_t j = i + 1U; j < count; ++j) {
+            const TrackedEntity& b = entities_[j];
+            const std::size_t flag_index = i * count + j;
+            if (a.definition.layer != b.definition.layer || a.interaction != b.interaction) {
+                pair_was_overlapping_[flag_index] = 0U;
+                continue;
+            }
+            const bool physical = a.definition.layer == WorldLayer::kPhysical;
+            const auto& states = physical ? physical_entities : virtual_entities;
+            EntityRuntimeState const* state_a = find_state(states, a.definition.id);
+            EntityRuntimeState const* state_b = find_state(states, b.definition.id);
+            const Vec3 pos_a = state_a != nullptr ? state_a->position_m : a.static_position_m;
+            const Vec3 pos_b = state_b != nullptr ? state_b->position_m : b.static_position_m;
+            const double yaw_a = state_a != nullptr ? state_a->yaw_rad : a.static_yaw_rad;
+            const double yaw_b = state_b != nullptr ? state_b->yaw_rad : b.static_yaw_rad;
+            const bool active_a = state_a != nullptr ? state_a->active : true;
+            const bool active_b = state_b != nullptr ? state_b->active : true;
+            if (!active_a || !active_b) {
+                pair_was_overlapping_[flag_index] = 0U;
+                continue;
+            }
+            const auto moved_from_static = [](TrackedEntity const& entity,
+                                              EntityRuntimeState const* state) noexcept {
+                if (state == nullptr) {
+                    return false;
+                }
+                constexpr double kEpsilon = 1e-12;
+                return std::fabs(state->position_m.x - entity.static_position_m.x) > kEpsilon ||
+                       std::fabs(state->position_m.y - entity.static_position_m.y) > kEpsilon ||
+                       std::fabs(state->position_m.z - entity.static_position_m.z) > kEpsilon ||
+                       std::fabs(state->yaw_rad - entity.static_yaw_rad) > kEpsilon;
+            };
+            if (!moved_from_static(a, state_a) && !moved_from_static(b, state_b)) {
+                pair_was_overlapping_[flag_index] = 0U;
+                continue;
+            }
+            const EntityEntityOverlap overlap =
+                entity_vs_entity_xy(a.definition, pos_a, yaw_a, b.definition, pos_b, yaw_b);
+            if (overlap.overlapping && pair_was_overlapping_[flag_index] == 0U) {
+                EntityPairCollisionEvent event;
+                event.time_ns = time_ns;
+                event.entity_a_id = a.definition.id;
+                event.entity_b_id = b.definition.id;
+                event.layer = a.definition.layer;
+                event.kind_a = a.definition.kind;
+                event.kind_b = b.definition.kind;
+                event.interaction = a.interaction;
+                event.penetration_m = overlap.penetration_m;
+                event.entity_a_position_m = pos_a;
+                event.entity_b_position_m = pos_b;
+                events.push_back(std::move(event));
+            }
+            pair_was_overlapping_[flag_index] = overlap.overlapping ? 1U : 0U;
+        }
+    }
+    return events;
 }
 
 auto CollisionDetector::config() const noexcept -> CollisionConfig const&

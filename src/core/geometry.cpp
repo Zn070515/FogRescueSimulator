@@ -106,7 +106,148 @@ auto ray_cylinder_hit(LocalPoint const& origin, LocalPoint const& dir, double ra
     return t;
 }
 
+struct Footprint
+{
+    bool circle = false;
+    double center_x = 0.0;
+    double center_y = 0.0;
+    double radius = 0.0;
+    double half_x = 0.0;
+    double half_y = 0.0;
+    double axis_x_x = 1.0;
+    double axis_x_y = 0.0;
+    double axis_y_x = 0.0;
+    double axis_y_y = 1.0;
+};
+
+auto make_footprint(EntityDefinition const& entity, Vec3 const& position_m, double yaw_rad)
+    -> Footprint
+{
+    Footprint fp;
+    fp.center_x = position_m.x;
+    fp.center_y = position_m.y;
+    if (entity.shape == EntityShape::kCylinder) {
+        fp.circle = true;
+        fp.radius = entity.extent_x_m * 0.5;
+        return fp;
+    }
+    fp.half_x = entity.extent_x_m * 0.5;
+    fp.half_y = entity.extent_y_m * 0.5;
+    const double c = std::cos(yaw_rad);
+    const double s = std::sin(yaw_rad);
+    fp.axis_x_x = c;
+    fp.axis_x_y = s;
+    fp.axis_y_x = -s;
+    fp.axis_y_y = c;
+    return fp;
+}
+
+auto circle_vs_box_overlap(double cx, double cy, double radius, Footprint const& box) noexcept
+    -> EntityEntityOverlap
+{
+    EntityEntityOverlap result;
+    const double dx = cx - box.center_x;
+    const double dy = cy - box.center_y;
+    const double local_x = box.axis_x_x * dx + box.axis_x_y * dy;
+    const double local_y = box.axis_y_x * dx + box.axis_y_y * dy;
+    const double clamped_x = std::clamp(local_x, -box.half_x, box.half_x);
+    const double clamped_y = std::clamp(local_y, -box.half_y, box.half_y);
+    const double ddx = local_x - clamped_x;
+    const double ddy = local_y - clamped_y;
+    if (ddx == 0.0 && ddy == 0.0) {
+        const double edge =
+            std::min(box.half_x - std::fabs(local_x), box.half_y - std::fabs(local_y));
+        const double penetration = radius + edge;
+        if (penetration > 0.0) {
+            result.overlapping = true;
+            result.penetration_m = penetration;
+        }
+        return result;
+    }
+    const double distance = std::sqrt(ddx * ddx + ddy * ddy);
+    if (distance < radius) {
+        result.overlapping = true;
+        result.penetration_m = radius - distance;
+    }
+    return result;
+}
+
+auto box_vs_box_overlap(Footprint const& a, Footprint const& b) noexcept -> EntityEntityOverlap
+{
+    EntityEntityOverlap result;
+    const double center_dx = b.center_x - a.center_x;
+    const double center_dy = b.center_y - a.center_y;
+    const double axes[4][2] = {{a.axis_x_x, a.axis_x_y},
+                               {a.axis_y_x, a.axis_y_y},
+                               {b.axis_x_x, b.axis_x_y},
+                               {b.axis_y_x, b.axis_y_y}};
+    double min_overlap = std::numeric_limits<double>::infinity();
+    for (const auto& axis : axes) {
+        const double distance = std::fabs(center_dx * axis[0] + center_dy * axis[1]);
+        const double radius_a = a.half_x * std::fabs(a.axis_x_x * axis[0] + a.axis_x_y * axis[1]) +
+                                a.half_y * std::fabs(a.axis_y_x * axis[0] + a.axis_y_y * axis[1]);
+        const double radius_b = b.half_x * std::fabs(b.axis_x_x * axis[0] + b.axis_x_y * axis[1]) +
+                                b.half_y * std::fabs(b.axis_y_x * axis[0] + b.axis_y_y * axis[1]);
+        const double overlap = radius_a + radius_b - distance;
+        if (!(overlap > 0.0)) {
+            return result;
+        }
+        min_overlap = std::min(min_overlap, overlap);
+    }
+    if (std::isfinite(min_overlap) && min_overlap > 0.0) {
+        result.overlapping = true;
+        result.penetration_m = min_overlap;
+    }
+    return result;
+}
+
 }  // namespace
+
+auto entity_vs_entity_xy(EntityDefinition const& a, Vec3 const& position_a_m, double yaw_a,
+                         EntityDefinition const& b, Vec3 const& position_b_m, double yaw_b)
+    -> EntityEntityOverlap
+{
+    EntityEntityOverlap result;
+    if (!finite(position_a_m.x) || !finite(position_a_m.y) || !finite(position_a_m.z) ||
+        !finite(position_b_m.x) || !finite(position_b_m.y) || !finite(position_b_m.z) ||
+        !finite(yaw_a) || !finite(yaw_b)) {
+        return result;
+    }
+    if (!(a.extent_z_m > 0.0) || !(b.extent_z_m > 0.0)) {
+        return result;
+    }
+    const double a_bottom = position_a_m.z;
+    const double a_top = position_a_m.z + a.extent_z_m;
+    const double b_bottom = position_b_m.z;
+    const double b_top = position_b_m.z + b.extent_z_m;
+    if (!(a_bottom < b_top && b_bottom < a_top)) {
+        return result;
+    }
+    const Footprint fa = make_footprint(a, position_a_m, yaw_a);
+    const Footprint fb = make_footprint(b, position_b_m, yaw_b);
+    if (!(fa.circle ? fa.radius > 0.0 : fa.half_x > 0.0 && fa.half_y > 0.0) ||
+        !(fb.circle ? fb.radius > 0.0 : fb.half_x > 0.0 && fb.half_y > 0.0)) {
+        return result;
+    }
+    if (fa.circle && fb.circle) {
+        const double dx = fa.center_x - fb.center_x;
+        const double dy = fa.center_y - fb.center_y;
+        const double distance = std::sqrt(dx * dx + dy * dy);
+        const double threshold = fa.radius + fb.radius;
+        if (distance < threshold) {
+            result.overlapping = true;
+            result.penetration_m = threshold - distance;
+        }
+        return result;
+    }
+    if (fa.circle) {
+        return circle_vs_box_overlap(fa.center_x, fa.center_y, fa.radius, fb);
+    }
+    if (fb.circle) {
+        return circle_vs_box_overlap(fb.center_x, fb.center_y, fb.radius, fa);
+    }
+    return box_vs_box_overlap(fa, fb);
+}
 
 auto ray_entity_hit_distance(EntityDefinition const& entity, Vec3 const& position_m, double yaw_rad,
                              double origin_x, double origin_y, double origin_z, double dir_x,

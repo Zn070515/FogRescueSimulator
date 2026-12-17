@@ -206,6 +206,7 @@ struct RuntimeEventCallbacks
     std::function<void(std::string const&)> on_error;
     std::function<void(MissionEvent const&)> on_mission_event;
     std::function<void(EntityCollisionEvent const&)> on_collision;
+    std::function<void(EntityPairCollisionEvent const&)> on_entity_pair_collision;
     std::function<void(AlgorithmTaskEvent const&)> on_task_event;
     std::function<void(MeasurementDeliveryEvent const&)> on_measurement_delivery;
 };
@@ -348,6 +349,11 @@ class SimulationRuntime
     /// Bounded history and monotonic total of objective collision events.
     auto collision_events() const noexcept -> std::vector<EntityCollisionEvent> const&;
     auto collision_event_count() const noexcept -> std::uint64_t;
+    /// Bounded history and monotonic total of entity-entity overlap events
+    /// (requires experimental CollisionConfig::detect_entity_pairs).
+    auto entity_pair_collision_events() const noexcept
+        -> std::vector<EntityPairCollisionEvent> const&;
+    auto entity_pair_collision_event_count() const noexcept -> std::uint64_t;
 
     /// Number of pending target-timing results superseded by latest-wins.
     auto target_timing_dropped_jobs() const noexcept -> std::uint64_t;
@@ -478,6 +484,8 @@ class SimulationRuntime
     std::unique_ptr<CollisionDetector> collision_detector_;
     std::vector<EntityCollisionEvent> collision_events_;
     std::uint64_t total_collision_events_ = 0;
+    std::vector<EntityPairCollisionEvent> entity_pair_collision_events_;
+    std::uint64_t total_entity_pair_collision_events_ = 0;
     std::unique_ptr<TargetTimingState> target_timing_;
     SimulationSession session_;
     std::unique_ptr<ObservationPipeline> observation_pipeline_;

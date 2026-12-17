@@ -14,6 +14,15 @@ struct CircleEntityOverlap
     double penetration_m = 0.0;
 };
 
+/// Result of an entity-versus-entity footprint overlap query (2D footprint AND
+/// overlapping vertical spans). Penetration is the estimated overlap depth in
+/// metres (minimum separating-axis overlap for boxes).
+struct EntityEntityOverlap
+{
+    bool overlapping = false;
+    double penetration_m = 0.0;
+};
+
 /// Shared authoritative entity geometry queries used by both collision detection
 /// and distance sensors so long boxes, rotated boxes and vertical extents are
 /// not approximated by a single bounding circle.
@@ -36,5 +45,14 @@ auto ray_entity_hit_distance(EntityDefinition const& entity, Vec3 const& positio
 auto circle_vs_entity_xy(EntityDefinition const& entity, Vec3 const& position_m, double yaw_rad,
                          double circle_x, double circle_y, double circle_radius)
     -> CircleEntityOverlap;
+
+/// Returns overlap between two entity volumes: cylinders use extent_x_m as
+/// diameter; boxes/zones/planes use oriented rectangles extent_x_m x extent_y_m;
+/// vertical spans [position.z, position.z + extent_z_m] must also overlap.
+/// Touching (zero penetration) is not overlapping. Experimental/uncalibrated
+/// geometry shared by entity-entity collision detection.
+auto entity_vs_entity_xy(EntityDefinition const& a, Vec3 const& position_a_m, double yaw_a,
+                         EntityDefinition const& b, Vec3 const& position_b_m, double yaw_b)
+    -> EntityEntityOverlap;
 
 }  // namespace fogrescue::core

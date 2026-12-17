@@ -1001,6 +1001,8 @@ auto WorkbenchSession::export_state_json() const -> std::string
     telemetry_json["mission_status"] = t.mission_status;
     telemetry_json["mission_events_recorded"] = t.mission_events_recorded;
     telemetry_json["collision_events_recorded"] = t.collision_events_recorded;
+    telemetry_json["entity_pair_collision_events_recorded"] =
+        t.entity_pair_collision_events_recorded;
     telemetry_json["target_timing_enabled"] = t.target_timing_enabled;
     telemetry_json["target_timing_dropped_jobs"] = t.target_timing_dropped_jobs;
     if (t.last_target_service_time_ns.has_value()) {
@@ -1230,6 +1232,7 @@ auto WorkbenchSession::export_state_json() const -> std::string
         root["sensors"] = std::move(sensors);
     }
     root["collision_events_recorded"] = runtime().collision_event_count();
+    root["entity_pair_collision_events_recorded"] = runtime().entity_pair_collision_event_count();
     root["collisions_calibrated"] = false;
     if (!runtime().collision_events().empty()) {
         const auto& collision = runtime().collision_events().back();

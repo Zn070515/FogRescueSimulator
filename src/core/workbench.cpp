@@ -298,6 +298,8 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         config.runtime.collisions.has_value() && config.runtime.collisions->enabled;
     collisions["vehicle_radius_m"] =
         config.runtime.collisions.has_value() ? config.runtime.collisions->vehicle_radius_m : 0.0;
+    collisions["entity_pairs_enabled"] =
+        config.runtime.collisions.has_value() && config.runtime.collisions->detect_entity_pairs;
     collisions["calibrated"] = false;
     run["collisions"] = std::move(collisions);
 
@@ -452,15 +454,25 @@ auto build_metadata_json(WorkbenchConfig const& config) -> std::string
         for (auto const& behavior : config.runtime.entity_dynamics->behaviors) {
             Json item = Json::object();
             item["entity_id"] = behavior.entity_id;
-            item["behavior"] = behavior.behavior == EntityBehaviorMode::kYieldToVehicle
-                                   ? "yield_to_vehicle"
-                                   : "dwell_patrol";
+            item["behavior"] = [&]() -> char const* {
+                switch (behavior.behavior) {
+                    case EntityBehaviorMode::kYieldToVehicle:
+                        return "yield_to_vehicle";
+                    case EntityBehaviorMode::kAvoidEntities:
+                        return "avoid_entities";
+                    case EntityBehaviorMode::kDwellPatrol:
+                        return "dwell_patrol";
+                }
+                return "dwell_patrol";
+            }();
             item["path_mode"] =
                 behavior.path_mode == EntityPathMode::kPingPong ? "pingpong" : "loop";
             item["speed_mps"] = behavior.speed_mps;
             item["start_delay_s"] = behavior.start_delay_s;
             item["yield_distance_m"] = behavior.yield_distance_m;
             item["resume_delay_s"] = behavior.resume_delay_s;
+            item["avoid_distance_m"] = behavior.avoid_distance_m;
+            item["avoid_entity_ids"] = behavior.avoid_entity_ids;
             item["dwell_times_s"] = behavior.dwell_times_s;
             Json points = Json::array();
             for (auto const& point : behavior.waypoints) {
@@ -617,6 +629,9 @@ WorkbenchController::WorkbenchController(WorkbenchConfig config, IAlgorithm& alg
         [this](std::string const& message) { record_error_event(runtime_.now_ns(), message); },
         [this](MissionEvent const& event) { record_mission_event(event.time_ns, event); },
         [this](EntityCollisionEvent const& event) { record_collision_event(event.time_ns, event); },
+        [this](EntityPairCollisionEvent const& event) {
+            record_entity_pair_collision_event(event.time_ns, event);
+        },
         [this](AlgorithmTaskEvent const& event) { record_task_event(event.time_ns, event); },
         [this](MeasurementDeliveryEvent const& event) {
             record_measurement_delivery(event.time_ns, event);
@@ -818,6 +833,7 @@ auto WorkbenchController::telemetry() const -> WorkbenchTelemetry
     }
     telemetry.mission_events_recorded = runtime_.mission_events_recorded();
     telemetry.collision_events_recorded = runtime_.collision_event_count();
+    telemetry.entity_pair_collision_events_recorded = runtime_.entity_pair_collision_event_count();
     telemetry.target_timing_enabled =
         config_.runtime.target_timing.has_value() && config_.runtime.target_timing->enabled;
     telemetry.target_timing_dropped_jobs = runtime_.target_timing_dropped_jobs();
@@ -1193,6 +1209,27 @@ void WorkbenchController::record_collision_event(TimeNs event_time_ns,
     payload["entity_y_m"] = event.entity_position_m.y;
     payload["uncalibrated"] = true;
     recorder_.record(event_time_ns, "collision", payload.dump(), runtime_.generation());
+}
+
+void WorkbenchController::record_entity_pair_collision_event(TimeNs event_time_ns,
+                                                             EntityPairCollisionEvent const& event)
+{
+    Json payload = Json::object();
+    payload["entity_a_id"] = event.entity_a_id;
+    payload["entity_b_id"] = event.entity_b_id;
+    payload["entity_a_kind"] = entity_kind_name(event.kind_a);
+    payload["entity_b_kind"] = entity_kind_name(event.kind_b);
+    payload["layer"] = collision_layer_name(event.layer);
+    payload["interaction"] = interaction_name(event.interaction);
+    payload["penetration_m"] = event.penetration_m;
+    payload["entity_a_x_m"] = event.entity_a_position_m.x;
+    payload["entity_a_y_m"] = event.entity_a_position_m.y;
+    payload["entity_a_z_m"] = event.entity_a_position_m.z;
+    payload["entity_b_x_m"] = event.entity_b_position_m.x;
+    payload["entity_b_y_m"] = event.entity_b_position_m.y;
+    payload["entity_b_z_m"] = event.entity_b_position_m.z;
+    payload["uncalibrated"] = true;
+    recorder_.record(event_time_ns, "entity_pair_collision", payload.dump(), runtime_.generation());
 }
 
 void WorkbenchController::record_observation(TimeNs event_time_ns,

@@ -444,6 +444,8 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
             behavior.behavior = EntityBehaviorMode::kYieldToVehicle;
         } else if (behavior_kind == "dwell_patrol") {
             behavior.behavior = EntityBehaviorMode::kDwellPatrol;
+        } else if (behavior_kind == "avoid_entities") {
+            behavior.behavior = EntityBehaviorMode::kAvoidEntities;
         } else {
             std::string message(context);
             message += ": unsupported entity behavior '";
@@ -467,6 +469,15 @@ auto parse_entity_dynamics(Json const& run, std::string const& context)
         behavior.start_delay_s = number_or(item, "start_delay_s", 0.0);
         behavior.yield_distance_m = number_or(item, "yield_distance_m", 0.0);
         behavior.resume_delay_s = number_or(item, "resume_delay_s", 0.0);
+        behavior.avoid_distance_m = number_or(item, "avoid_distance_m", 0.0);
+        for (const Json& target : array_or(item, "avoid_entity_ids")) {
+            if (!target.is_string() || target.get<std::string>().empty()) {
+                fail(context +
+                     ": entity_dynamics.behaviors avoid_entity_ids entries must be non-empty "
+                     "strings");
+            }
+            behavior.avoid_entity_ids.push_back(target.get<std::string>());
+        }
         for (const Json& dwell : array_or(item, "dwell_times_s")) {
             if (!dwell.is_number()) {
                 fail(context + ": entity_dynamics.behaviors dwell_times_s must be numbers");
@@ -1154,10 +1165,12 @@ auto load_resimulation_plan(ResimulationOptions const& options) -> ResimulationP
     workbench.runtime.mission = parse_mission(metadata, "manifest");
 
     const Json collisions = object_or(run, "collisions");
-    if (bool_or(collisions, "enabled", false)) {
+    const bool entity_pairs_enabled = bool_or(collisions, "entity_pairs_enabled", false);
+    if (bool_or(collisions, "enabled", false) || entity_pairs_enabled) {
         CollisionConfig config;
         config.enabled = true;
         config.vehicle_radius_m = number_or(collisions, "vehicle_radius_m", 0.15);
+        config.detect_entity_pairs = entity_pairs_enabled;
         if (!finite(config.vehicle_radius_m) || !(config.vehicle_radius_m > 0.0)) {
             fail("manifest collisions.vehicle_radius_m must be positive");
         }

@@ -126,6 +126,7 @@ struct WorkbenchTelemetry
     std::string mission_status;
     std::uint64_t mission_events_recorded = 0;
     std::uint64_t collision_events_recorded = 0;
+    std::uint64_t entity_pair_collision_events_recorded = 0;
     bool target_timing_enabled = false;
     std::uint64_t target_timing_dropped_jobs = 0;
     std::optional<DurationNs> last_target_service_time_ns;
@@ -212,6 +213,8 @@ class WorkbenchController
     void record_error_event(TimeNs event_time_ns, std::string const& message);
     void record_mission_event(TimeNs event_time_ns, MissionEvent const& event);
     void record_collision_event(TimeNs event_time_ns, EntityCollisionEvent const& event);
+    void record_entity_pair_collision_event(TimeNs event_time_ns,
+                                            EntityPairCollisionEvent const& event);
     void record_task_event(TimeNs event_time_ns, AlgorithmTaskEvent const& event);
     void record_measurement_delivery(TimeNs event_time_ns, MeasurementDeliveryEvent const& event);
     void sync_frame_store_receipts() const;

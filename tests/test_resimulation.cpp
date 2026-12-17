@@ -1271,6 +1271,12 @@ int main()
              "extent_m": [0.2, 0.2, 0.5], "collidable": false,
              "virtual_collidable": true, "visible": true,
              "observation_visible": true, "sensor_visible": false,
+             "label": "pedestrian"},
+            {"id": "pedestrian_2", "layer": "virtual", "kind": "virtual_entity",
+             "shape": "box", "position_m": [2.5, 1.7, 0.0], "yaw_rad": 0.0,
+             "extent_m": [0.2, 0.2, 0.5], "collidable": false,
+             "virtual_collidable": true, "visible": true,
+             "observation_visible": true, "sensor_visible": false,
              "label": "pedestrian"}
           ]
         })";
@@ -1285,6 +1291,16 @@ int main()
         behavior.yield_distance_m = 0.5;
         behavior.resume_delay_s = 0.1;
         dynamics.behaviors.push_back(behavior);
+        EntityBehaviorSpec avoider;
+        avoider.entity_id = "pedestrian_2";
+        avoider.behavior = EntityBehaviorMode::kAvoidEntities;
+        avoider.path_mode = EntityPathMode::kPingPong;
+        avoider.speed_mps = 0.2;
+        avoider.waypoints = {Vec3{2.5, 1.6, 0.0}, Vec3{2.5, 1.9, 0.0}};
+        avoider.avoid_distance_m = 0.4;
+        avoider.avoid_entity_ids = {"pedestrian_1"};
+        avoider.resume_delay_s = 0.1;
+        dynamics.behaviors.push_back(avoider);
 
         TestVehicleStub stub(TestVehicleStubConfig{1.0}, Pose2D{0.0, 0.0, 0.0});
         WorkbenchConfig config;
@@ -1301,6 +1317,7 @@ int main()
         CollisionConfig collisions;
         collisions.enabled = true;
         collisions.vehicle_radius_m = 0.15;
+        collisions.detect_entity_pairs = true;
         config.runtime.collisions = collisions;
         config.log.max_events = 1024;
         config.frame_store.enabled = true;
@@ -1330,14 +1347,26 @@ int main()
         if (behavior_plan.workbench_config.runtime.entity_dynamics.has_value()) {
             const auto& behaviors =
                 behavior_plan.workbench_config.runtime.entity_dynamics->behaviors;
-            FOGRE_CHECK(behaviors.size() == 1U);
-            if (behaviors.size() == 1U) {
+            FOGRE_CHECK(behaviors.size() == 2U);
+            if (behaviors.size() == 2U) {
                 FOGRE_CHECK(behaviors[0].entity_id == "pedestrian_1");
                 FOGRE_CHECK(behaviors[0].behavior == EntityBehaviorMode::kYieldToVehicle);
                 FOGRE_CHECK_NEAR(behaviors[0].yield_distance_m, 0.5, 1e-12);
                 FOGRE_CHECK_NEAR(behaviors[0].resume_delay_s, 0.1, 1e-12);
                 FOGRE_CHECK(behaviors[0].waypoints.size() == 2U);
+                FOGRE_CHECK(behaviors[1].entity_id == "pedestrian_2");
+                FOGRE_CHECK(behaviors[1].behavior == EntityBehaviorMode::kAvoidEntities);
+                FOGRE_CHECK_NEAR(behaviors[1].avoid_distance_m, 0.4, 1e-12);
+                FOGRE_CHECK(behaviors[1].avoid_entity_ids.size() == 1U);
+                if (behaviors[1].avoid_entity_ids.size() == 1U) {
+                    FOGRE_CHECK(behaviors[1].avoid_entity_ids[0] == "pedestrian_1");
+                }
+                FOGRE_CHECK_NEAR(behaviors[1].resume_delay_s, 0.1, 1e-12);
             }
+        }
+        FOGRE_CHECK(behavior_plan.workbench_config.runtime.collisions.has_value());
+        if (behavior_plan.workbench_config.runtime.collisions.has_value()) {
+            FOGRE_CHECK(behavior_plan.workbench_config.runtime.collisions->detect_entity_pairs);
         }
         FOGRE_CHECK(has_event_kind(behavior_plan, "collision"));
         ConstantSteerAlgorithm resim_algorithm;

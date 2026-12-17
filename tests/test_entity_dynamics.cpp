@@ -612,5 +612,156 @@ int main()
             R"({"schema_version":2,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"dwell_patrol"}]})"));
     }
 
+    // Experimental avoid_entities behavior: pauses while a listed target entity
+    // is within avoid_distance_m and resumes after resume_delay_s once clear.
+    {
+        auto avoid_scene = std::make_shared<SceneDefinition>();
+        avoid_scene->schema_version = 1;
+        avoid_scene->id = "avoid_test";
+        avoid_scene->status = "experimental";
+        avoid_scene->arena_width_m = 4.0;
+        avoid_scene->arena_height_m = 3.0;
+        avoid_scene->entities.push_back(make_entity("pedestrian_1", WorldLayer::kVirtual,
+                                                    EntityKind::kVirtualEntity, Vec3{1.0, 1.0, 0.0},
+                                                    Vec3{0.2, 0.2, 0.5}));
+        avoid_scene->entities.push_back(make_entity("pedestrian_2", WorldLayer::kVirtual,
+                                                    EntityKind::kVirtualEntity, Vec3{2.0, 1.0, 0.0},
+                                                    Vec3{0.2, 0.2, 0.5}));
+        EntityDynamicsConfig avoid_config;
+        EntityBehaviorSpec avoidor;
+        avoidor.entity_id = "pedestrian_1";
+        avoidor.behavior = EntityBehaviorMode::kAvoidEntities;
+        avoidor.path_mode = EntityPathMode::kPingPong;
+        avoidor.speed_mps = 1.0;
+        avoidor.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{3.0, 1.0, 0.0}};
+        avoidor.avoid_distance_m = 0.8;
+        avoidor.avoid_entity_ids = {"pedestrian_2"};
+        avoidor.resume_delay_s = 0.5;
+        avoid_config.behaviors.push_back(avoidor);
+        EntityBehaviorSpec target;
+        target.entity_id = "pedestrian_2";
+        target.behavior = EntityBehaviorMode::kDwellPatrol;
+        target.path_mode = EntityPathMode::kPingPong;
+        target.speed_mps = 1.0;
+        target.waypoints = {Vec3{2.0, 1.0, 0.0}, Vec3{2.0, 3.0, 0.0}};
+        avoid_config.behaviors.push_back(target);
+        EntityDynamicsEngine engine(*avoid_scene, avoid_config, 0);
+        auto x_after = [&](TimeNs dt_ns) -> double {
+            const auto update = engine.update_step(0, dt_ns, fogrescue::core::Pose2D{});
+            const EntityRuntimeState* state = find_state(update.virtual_entities, "pedestrian_1");
+            FOGRE_CHECK(state != nullptr);
+            return state != nullptr ? state->position_m.x : -1.0;
+        };
+        FOGRE_CHECK_NEAR(x_after(0), 1.0, 1e-12);
+        // Step 1: both move (distance 1.0 > 0.8); after step target is 0.79 m away.
+        FOGRE_CHECK_NEAR(x_after(250'000'000), 1.25, 1e-12);
+        // Step 2: target within 0.8 m -> avoidor pauses; target keeps moving.
+        FOGRE_CHECK_NEAR(x_after(250'000'000), 1.25, 1e-12);
+        // Steps 3-4: target now clear, resume_delay_s (0.5 s) holds before moving.
+        FOGRE_CHECK_NEAR(x_after(250'000'000), 1.25, 1e-12);
+        FOGRE_CHECK_NEAR(x_after(250'000'000), 1.25, 1e-12);
+        // Step 5: resume delay elapsed, movement resumes.
+        FOGRE_CHECK_NEAR(x_after(250'000'000), 1.5, 1e-12);
+        engine.reset(0);
+        FOGRE_CHECK_NEAR(x_after(0), 1.0, 1e-12);
+    }
+
+    // avoid_entities validation and JSON example loading.
+    {
+        auto rejects = [](EntityDynamicsConfig const& config) {
+            try {
+                auto avoid_scene = std::make_shared<SceneDefinition>();
+                avoid_scene->schema_version = 1;
+                avoid_scene->id = "avoid_validation";
+                avoid_scene->status = "experimental";
+                avoid_scene->arena_width_m = 4.0;
+                avoid_scene->arena_height_m = 3.0;
+                avoid_scene->entities.push_back(
+                    make_entity("pedestrian_1", WorldLayer::kVirtual, EntityKind::kVirtualEntity,
+                                Vec3{1.0, 1.0, 0.0}, Vec3{0.2, 0.2, 0.5}));
+                avoid_scene->entities.push_back(
+                    make_entity("pedestrian_2", WorldLayer::kVirtual, EntityKind::kVirtualEntity,
+                                Vec3{2.0, 1.0, 0.0}, Vec3{0.2, 0.2, 0.5}));
+                EntityDynamicsEngine engine(*avoid_scene, config, 0);
+                (void)engine;
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+        EntityBehaviorSpec valid;
+        valid.entity_id = "pedestrian_1";
+        valid.behavior = EntityBehaviorMode::kAvoidEntities;
+        valid.speed_mps = 1.0;
+        valid.waypoints = {Vec3{1.0, 1.0, 0.0}, Vec3{2.0, 1.0, 0.0}};
+        valid.avoid_distance_m = 0.8;
+        valid.avoid_entity_ids = {"pedestrian_2"};
+        EntityDynamicsConfig base;
+        base.behaviors.push_back(valid);
+        FOGRE_CHECK(!rejects(base));
+        auto bad = base;
+        bad.behaviors[0].avoid_distance_m = 0.0;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_entity_ids.clear();
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_entity_ids = {"pedestrian_1"};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_entity_ids = {"pedestrian_2", "pedestrian_2"};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_entity_ids = {"pedestrian_2", ""};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_entity_ids = {"missing_entity"};
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].yield_distance_m = 0.5;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].avoid_distance_m = -1.0;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].behavior = EntityBehaviorMode::kYieldToVehicle;
+        bad.behaviors[0].yield_distance_m = 0.5;
+        FOGRE_CHECK(rejects(bad));
+        bad = base;
+        bad.behaviors[0].behavior = EntityBehaviorMode::kDwellPatrol;
+        FOGRE_CHECK(rejects(bad));
+
+        const auto loaded = fogrescue::core::load_entity_behaviors_from_file(
+            std::filesystem::path(FOGRE_SOURCE_DIR) / "config" / "behaviors" /
+            "exp_crossing_avoidance.json");
+        FOGRE_CHECK(loaded.size() == 2U);
+        if (loaded.size() == 2U) {
+            FOGRE_CHECK(loaded[0].entity_id == "pedestrian_1");
+            FOGRE_CHECK(loaded[0].behavior == EntityBehaviorMode::kAvoidEntities);
+            FOGRE_CHECK_NEAR(loaded[0].avoid_distance_m, 0.6, 1e-12);
+            FOGRE_CHECK(loaded[0].avoid_entity_ids.size() == 1U);
+            if (loaded[0].avoid_entity_ids.size() == 1U) {
+                FOGRE_CHECK(loaded[0].avoid_entity_ids[0] == "pedestrian_2");
+            }
+            FOGRE_CHECK_NEAR(loaded[0].resume_delay_s, 0.2, 1e-12);
+            FOGRE_CHECK(loaded[1].behavior == EntityBehaviorMode::kDwellPatrol);
+        }
+        auto rejects_json = [](std::string const& text) {
+            try {
+                (void)fogrescue::core::load_entity_behaviors_from_json(text);
+                return false;
+            } catch (std::invalid_argument const&) {
+                return true;
+            }
+        };
+        // avoid_entities without distance or targets is rejected.
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":1,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"avoid_entities","avoid_entity_ids":["b"]}]})"));
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":1,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"avoid_entities","avoid_distance_m":0.5}]})"));
+        FOGRE_CHECK(rejects_json(
+            R"({"schema_version":1,"status":"experimental","behaviors":[{"entity_id":"a","waypoints":[[0,0],[1,0]],"speed_mps":1.0,"path_mode":"loop","behavior":"avoid_entities","avoid_distance_m":0.5,"avoid_entity_ids":[1]}]})"));
+    }
+
     return fogrescue::test::summary("test_entity_dynamics");
 }

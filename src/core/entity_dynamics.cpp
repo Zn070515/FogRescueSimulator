@@ -110,14 +110,51 @@ auto validate_behavior_spec(EntityBehaviorSpec const& spec) -> double
     if (spec.path_mode != EntityPathMode::kLoop && spec.path_mode != EntityPathMode::kPingPong) {
         throw std::invalid_argument("unknown entity behavior path_mode");
     }
+    if (!finite_non_negative(spec.avoid_distance_m)) {
+        throw std::invalid_argument("entity behavior avoid_distance_m must be finite and >= 0");
+    }
     if (spec.behavior == EntityBehaviorMode::kYieldToVehicle) {
         if (!(spec.yield_distance_m > 0.0)) {
             throw std::invalid_argument("yield_to_vehicle behavior requires yield_distance_m > 0");
+        }
+        if (spec.avoid_distance_m != 0.0 || !spec.avoid_entity_ids.empty()) {
+            throw std::invalid_argument(
+                "yield_to_vehicle behavior does not accept avoid parameters");
         }
     } else if (spec.behavior == EntityBehaviorMode::kDwellPatrol) {
         if (spec.yield_distance_m != 0.0) {
             throw std::invalid_argument(
                 "dwell_patrol behavior does not accept a non-zero yield_distance_m");
+        }
+        if (spec.avoid_distance_m != 0.0 || !spec.avoid_entity_ids.empty()) {
+            throw std::invalid_argument("dwell_patrol behavior does not accept avoid parameters");
+        }
+    } else if (spec.behavior == EntityBehaviorMode::kAvoidEntities) {
+        if (spec.yield_distance_m != 0.0) {
+            throw std::invalid_argument(
+                "avoid_entities behavior does not accept a non-zero yield_distance_m");
+        }
+        if (!(spec.avoid_distance_m > 0.0)) {
+            throw std::invalid_argument("avoid_entities behavior requires avoid_distance_m > 0");
+        }
+        if (spec.avoid_entity_ids.empty()) {
+            throw std::invalid_argument(
+                "avoid_entities behavior requires at least one avoid_entity_ids target");
+        }
+        std::unordered_set<std::string> seen_targets;
+        for (auto const& target : spec.avoid_entity_ids) {
+            if (target.empty()) {
+                throw std::invalid_argument(
+                    "avoid_entities behavior avoid_entity_ids must be non-empty");
+            }
+            if (target == spec.entity_id) {
+                throw std::invalid_argument(
+                    "avoid_entities behavior cannot reference its own entity id");
+            }
+            if (!seen_targets.insert(target).second) {
+                throw std::invalid_argument(
+                    "avoid_entities behavior contains duplicate avoid_entity_ids target");
+            }
         }
     } else {
         throw std::invalid_argument("unknown entity behavior mode");
@@ -189,11 +226,11 @@ auto json_number(Json const& value, std::string const& path) -> double
 
 auto parse_behavior_json(Json const& value, std::string const& path) -> EntityBehaviorSpec
 {
-    require_allowed_json_keys(
-        value,
-        {"entity_id", "waypoints", "speed_mps", "path_mode", "behavior", "dwell_times_s",
-         "start_delay_s", "yield_distance_m", "resume_delay_s"},
-        path);
+    require_allowed_json_keys(value,
+                              {"entity_id", "waypoints", "speed_mps", "path_mode", "behavior",
+                               "dwell_times_s", "start_delay_s", "yield_distance_m",
+                               "resume_delay_s", "avoid_distance_m", "avoid_entity_ids"},
+                              path);
     EntityBehaviorSpec spec;
     auto const& entity_id = require_json_field(value, "entity_id", path);
     if (!entity_id.is_string() || entity_id.get<std::string>().empty()) {
@@ -236,8 +273,11 @@ auto parse_behavior_json(Json const& value, std::string const& path) -> EntityBe
         spec.behavior = EntityBehaviorMode::kDwellPatrol;
     } else if (behavior == "yield_to_vehicle") {
         spec.behavior = EntityBehaviorMode::kYieldToVehicle;
+    } else if (behavior == "avoid_entities") {
+        spec.behavior = EntityBehaviorMode::kAvoidEntities;
     } else {
-        throw std::invalid_argument(path + ".behavior: expected dwell_patrol or yield_to_vehicle");
+        throw std::invalid_argument(
+            path + ".behavior: expected dwell_patrol, yield_to_vehicle or avoid_entities");
     }
     if (value.contains("dwell_times_s")) {
         auto const& dwells = value.at("dwell_times_s");
@@ -258,6 +298,23 @@ auto parse_behavior_json(Json const& value, std::string const& path) -> EntityBe
     }
     if (value.contains("resume_delay_s")) {
         spec.resume_delay_s = json_number(value.at("resume_delay_s"), path + ".resume_delay_s");
+    }
+    if (value.contains("avoid_distance_m")) {
+        spec.avoid_distance_m =
+            json_number(value.at("avoid_distance_m"), path + ".avoid_distance_m");
+    }
+    if (value.contains("avoid_entity_ids")) {
+        auto const& targets = value.at("avoid_entity_ids");
+        if (!targets.is_array()) {
+            throw std::invalid_argument(path + ".avoid_entity_ids: expected array of strings");
+        }
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            if (!targets[i].is_string() || targets[i].get<std::string>().empty()) {
+                throw std::invalid_argument(path + ".avoid_entity_ids[" + std::to_string(i) +
+                                            "]: expected non-empty string");
+            }
+            spec.avoid_entity_ids.push_back(targets[i].get<std::string>());
+        }
     }
     (void)validate_behavior_spec(spec);
     return spec;
@@ -354,7 +411,12 @@ EntityDynamicsEngine::EntityDynamicsEngine(SceneDefinition const& scene,
         double path_length_m = 0.0;
         double cycle_length_m = 0.0;
         std::vector<BehaviorEvent> events;
+        std::vector<std::size_t> avoid_target_indices;
     };
+    std::unordered_map<std::string, std::size_t> scene_entity_indices;
+    for (std::size_t i = 0; i < scene.entities.size(); ++i) {
+        scene_entity_indices.emplace(scene.entities[i].id, i);
+    }
     std::unordered_map<std::string, PreparedBehavior> prepared_behaviors;
     for (std::size_t i = 0; i < config_.behaviors.size(); ++i) {
         EntityBehaviorSpec const& spec = config_.behaviors[i];
@@ -366,19 +428,20 @@ EntityDynamicsEngine::EntityDynamicsEngine(SceneDefinition const& scene,
             throw std::invalid_argument("entity '" + spec.entity_id +
                                         "' cannot combine behavior with path/motion");
         }
-        bool entity_exists = false;
-        for (auto const& entity : scene.entities) {
-            if (entity.id == spec.entity_id) {
-                entity_exists = true;
-                break;
-            }
-        }
-        if (!entity_exists) {
+        if (!scene_entity_indices.contains(spec.entity_id)) {
             throw std::invalid_argument("entity behavior references unknown entity '" +
                                         spec.entity_id + "'");
         }
         PreparedBehavior prepared;
         prepared.spec = spec;
+        for (auto const& target_id : spec.avoid_entity_ids) {
+            const auto it = scene_entity_indices.find(target_id);
+            if (it == scene_entity_indices.end()) {
+                throw std::invalid_argument("entity behavior references unknown avoid target '" +
+                                            target_id + "'");
+            }
+            prepared.avoid_target_indices.push_back(it->second);
+        }
         prepared.path_length_m = path_length;
         if (spec.path_mode == EntityPathMode::kLoop) {
             prepared.cycle_length_m = path_length;
@@ -450,6 +513,7 @@ EntityDynamicsEngine::EntityDynamicsEngine(SceneDefinition const& scene,
             const PreparedBehavior& prepared = behavior_it->second;
             tracked.has_behavior = true;
             tracked.behavior = prepared.spec;
+            tracked.avoid_target_indices = prepared.avoid_target_indices;
             tracked.behavior_events = prepared.events;
             tracked.behavior_cycle_length_m = prepared.cycle_length_m;
             tracked.waypoints = prepared.spec.waypoints;
@@ -605,6 +669,30 @@ auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns,
     EntityStateUpdate update;
     const double elapsed_s = static_cast<double>(time_ns - start_ns_) / 1.0e9;
     const double step_s = static_cast<double>(dt_ns) / 1.0e9;
+    // Pre-step overview of every entity's position so avoid_entities behaviors
+    // can observe other entities deterministically; entries updated as the loop
+    // advances each entity (later entities observe the target's pre-step pose).
+    std::vector<EntityRuntimeState> current_states(entities_.size());
+    for (std::size_t index = 0; index < entities_.size(); ++index) {
+        const TrackedEntity& tracked_entity = entities_[index];
+        if (tracked_entity.has_behavior && index < behavior_states_.size()) {
+            current_states[index] =
+                path_pose(tracked_entity, behavior_states_[index].path_distance_m);
+        } else if (tracked_entity.has_path) {
+            current_states[index] =
+                path_pose(tracked_entity, tracked_entity.path_speed_mps * std::max(0.0, elapsed_s));
+        } else {
+            EntityRuntimeState prefill;
+            prefill.entity_id = tracked_entity.entity_id;
+            prefill.position_m = Vec3{
+                tracked_entity.initial_position_m.x + tracked_entity.velocity_mps.x * elapsed_s,
+                tracked_entity.initial_position_m.y + tracked_entity.velocity_mps.y * elapsed_s,
+                tracked_entity.initial_position_m.z + tracked_entity.velocity_mps.z * elapsed_s};
+            prefill.yaw_rad = tracked_entity.yaw_rad;
+            prefill.active = true;
+            current_states[index] = std::move(prefill);
+        }
+    }
     for (std::size_t entity_index = 0; entity_index < entities_.size(); ++entity_index) {
         TrackedEntity const& entity = entities_[entity_index];
         EntityRuntimeState state;
@@ -623,6 +711,7 @@ auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns,
                 }
                 if (remaining_s > 1e-12) {
                     bool paused = false;
+                    bool avoid_trigger = false;
                     if (entity.behavior.behavior == EntityBehaviorMode::kYieldToVehicle) {
                         const EntityRuntimeState current =
                             path_pose(entity, runtime.path_distance_m);
@@ -631,20 +720,40 @@ auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns,
                         const double dx = current.position_m.x - vehicle_pose.x_m;
                         const double dy = current.position_m.y - vehicle_pose.y_m;
                         const double vehicle_distance = std::sqrt(dx * dx + dy * dy);
-                        if (std::isfinite(vehicle_distance) &&
-                            vehicle_distance <= entity.behavior.yield_distance_m) {
-                            runtime.yielded = true;
-                            runtime.yield_hold_remaining_s = entity.behavior.resume_delay_s;
-                            paused = true;
-                        } else if (runtime.yielded) {
-                            if (remaining_s <= runtime.yield_hold_remaining_s) {
-                                runtime.yield_hold_remaining_s -= remaining_s;
-                                paused = true;
-                            } else {
-                                remaining_s -= runtime.yield_hold_remaining_s;
-                                runtime.yield_hold_remaining_s = 0.0;
-                                runtime.yielded = false;
+                        avoid_trigger = std::isfinite(vehicle_distance) &&
+                                        vehicle_distance <= entity.behavior.yield_distance_m;
+                    } else if (entity.behavior.behavior == EntityBehaviorMode::kAvoidEntities) {
+                        const EntityRuntimeState& current = current_states[entity_index];
+                        for (std::size_t target_index : entity.avoid_target_indices) {
+                            if (target_index >= current_states.size()) {
+                                continue;
                             }
+                            const EntityRuntimeState& target = current_states[target_index];
+                            if (!target.active) {
+                                continue;
+                            }
+                            const double dx = current.position_m.x - target.position_m.x;
+                            const double dy = current.position_m.y - target.position_m.y;
+                            const double distance = std::sqrt(dx * dx + dy * dy);
+                            if (std::isfinite(distance) &&
+                                distance <= entity.behavior.avoid_distance_m) {
+                                avoid_trigger = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (avoid_trigger) {
+                        runtime.yielded = true;
+                        runtime.yield_hold_remaining_s = entity.behavior.resume_delay_s;
+                        paused = true;
+                    } else if (runtime.yielded) {
+                        if (remaining_s <= runtime.yield_hold_remaining_s) {
+                            runtime.yield_hold_remaining_s -= remaining_s;
+                            paused = true;
+                        } else {
+                            remaining_s -= runtime.yield_hold_remaining_s;
+                            runtime.yield_hold_remaining_s = 0.0;
+                            runtime.yielded = false;
                         }
                     }
                     if (!paused && remaining_s > 1e-12 && runtime.dwell_remaining_s > 0.0) {
@@ -714,10 +823,11 @@ auto EntityDynamicsEngine::update_step(TimeNs time_ns, DurationNs dt_ns,
             state.active = true;
         }
         if (entity.physical) {
-            update.physical_entities.push_back(std::move(state));
+            update.physical_entities.push_back(state);
         } else {
-            update.virtual_entities.push_back(std::move(state));
+            update.virtual_entities.push_back(state);
         }
+        current_states[entity_index] = std::move(state);
     }
     return update;
 }

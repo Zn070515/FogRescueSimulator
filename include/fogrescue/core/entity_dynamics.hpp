@@ -45,12 +45,16 @@ enum class EntityBehaviorMode : std::uint8_t {
     /// Follow waypoints, pausing while the vehicle is within yield_distance_m
     /// and resuming after resume_delay_s once the vehicle leaves that radius.
     kYieldToVehicle = 2,
+    /// Follow waypoints, pausing while any explicitly listed target entity is
+    /// within avoid_distance_m (experimental discrete-step social avoidance;
+    /// uses the other entity's current step pose, not full intent planning).
+    kAvoidEntities = 3,
 };
 
 /// Experimental stateful waypoint actor behavior. Deterministic under fixed
 /// physics steps; requires stepwise update_step() (pure update() remains for
-/// stateless motions/paths). All dwell/yield parameters are uncalibrated test
-/// assumptions, not official pedestrian rules.
+/// stateless motions/paths). All dwell/yield/avoid parameters are uncalibrated
+/// test assumptions, not official pedestrian rules.
 struct EntityBehaviorSpec
 {
     std::string entity_id;
@@ -64,6 +68,12 @@ struct EntityBehaviorSpec
     /// Yield behavior requires > 0; dwell patrol requires 0.
     double yield_distance_m = 0.0;
     double resume_delay_s = 0.0;
+    /// avoid_entities requires > 0; other modes require 0.
+    double avoid_distance_m = 0.0;
+    /// avoid_entities requires a non-empty list of other scene entity IDs;
+    /// other modes require an empty list. Reuses resume_delay_s as post-avoid
+    /// hold time before movement resumes.
+    std::vector<std::string> avoid_entity_ids;
 };
 
 struct EntityDynamicsConfig
@@ -138,6 +148,7 @@ class EntityDynamicsEngine
         bool has_path = false;
         bool has_behavior = false;
         EntityBehaviorSpec behavior{};
+        std::vector<std::size_t> avoid_target_indices;
         std::vector<BehaviorEvent> behavior_events;
         double behavior_cycle_length_m = 0.0;
         std::vector<Vec3> waypoints;

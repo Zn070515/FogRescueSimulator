@@ -95,14 +95,14 @@ Linux 下动态库后缀为 `.so`。工作台状态 `workbench_state.json` 与�
 | `config/scenes/exp_intersection_signs.json` | 十字交叉道路、斑马线、停止线、3 个标牌（STOP/SPEED_30/FOG_ZONE_AHEAD）、二维码、雾区、物理桶、两名虚拟行人 | `config/missions/exp_intersection_signs_experimental.json` | `EXP-INT-0001` |
 | `config/scenes/exp_fog_corridor.json` | 雾区走廊、路肩、近/深双雾区、2 个标牌、二维码、物理路障/锥桶、两名虚拟行人 | `config/missions/exp_fog_corridor_experimental.json` | `EXP-COR-0002` |
 
-动态行人/实体路径通过命令行配置；带停留/让行等实验行为可通过 `--entity-behaviors=<json>` 加载严格校验配置（schema v1，`experimental_not_official`），示例 `config/behaviors/exp_intersection_pedestrians.json` 为 `pedestrian_1` 配置 yield_to_vehicle、为 `pedestrian_2` 配置 dwell_patrol：
+动态行人/实体路径通过命令行配置；带停留/让行/实体避让等实验行为可通过 `--entity-behaviors=<json>` 加载严格校验配置（schema v1，`experimental_not_official`），示例 `config/behaviors/exp_intersection_pedestrians.json` 为 `pedestrian_1` 配置 yield_to_vehicle、为 `pedestrian_2` 配置 dwell_patrol；`config/behaviors/exp_crossing_avoidance.json` 为 `pedestrian_1` 配置 `avoid_entities`（`avoid_distance_m`、`avoid_entity_ids`、`resume_delay_s`）示例：
 
 ```powershell
 # 交叉口虚拟行人往返穿越（路径脚本 + 停留/让行行为；可观察实体状态与碰撞/任务事件）
 build/render-poc/src/workbench_ui/fogrescue_workbench_gui.exe config/scenes/exp_intersection_signs.json build/scene_int "EXP-INT-0001=build/qr_exp_int.png" --entity-behaviors=config/behaviors/exp_intersection_pedestrians.json --mission=config/missions/exp_intersection_signs_experimental.json --collisions=on --sensors=on --range-fog=0.4 --auto-steps=200 --hidden
 ```
 
-行为语义仅在 Runtime/`EntityDynamicsEngine::update_step()` 固定物理步路径中完整生效（起始延迟、逐路点 dwell、车辆进入 yield 半径暂停、离开后 resume 延迟恢复）；旧纯函数 `update(time)` 对行为实体按普通路点路径求值。行为参数全部是未标定实验假设，不是完整行人行为机或官方信号灯/交通规则；同一实体不能同时配置 path/motion/behavior，未知实体/非法参数会导致启动报错。
+行为语义仅在 Runtime/`EntityDynamicsEngine::update_step()` 固定物理步路径中完整生效（起始延迟、逐路点 dwell、车辆进入 yield 半径暂停、离开后 resume 延迟恢复、`avoid_entities` 在任一显式目标实体进入 `avoid_distance_m` 时暂停并经 `resume_delay_s` 冷却恢复）；旧纯函数 `update(time)` 对行为实体按普通路点路径求值。`avoid_entities` 必须配置正 `avoid_distance_m` 与非空、去重、非自身且存在于场景的 `avoid_entity_ids`，使用目标实体当前步位姿（确定性的离散步社交避让近似），不构成完整行人行为机/意图规划；行为参数全部是未标定实验假设，不是官方信号灯/交通规则；同一实体不能同时配置 path/motion/behavior，未知实体/非法参数会导致启动报错。
 
 场景语法严格校验，未知字段/非法层归属会拒绝加载；完整 schema 见 `docs/03_WORLD.md` 与 `include/fogrescue/core/scene.hpp`。
 
@@ -216,6 +216,7 @@ start build/video_export_out/video.mp4
 - **ONNX 检测后处理**：`ModelProfile` schema v2 `detection`（`yolo_grid`）现同时被 `OnnxModelAlgorithm` 支持，与 `TfliteModelAlgorithm` 共用 letterbox、YOLO 网格解码、逐类 NMS 与源帧绑定 `DebugOutput`；检测 Profile 不输出分类概率（`last_classification()` 为空），非有限模型输出显式报错。仓库提供 8×8 → 2×2 网格检测夹具 `tests/models/tiny_yolo_detection.onnx`（生成脚本 `tools/poc/generate_tiny_yolo_detection_onnx.py`）与 Profile `config/models/yolo_grid_detection_onnx_tiny.example.json`，模型工作区、活动模型与 `fogrescue_resim --algorithm=model --model-backend=onnx` 均可加载检测 Profile。单输入/单输出 float32 与固定形状仍是 ONNX 后端边界。
 - **场景参数编辑工作区（Scene Workspace）**：图形工作台按 `C` 或 `--page=scene` 进入。加载当前严格校验的场景，按实体选择并调整位置 x/y/z、朝向 yaw、尺寸 x/y/z 与竞技场宽高（按钮 ± 步进），切换 `visible`/`observation_visible`/`sensor_visible`/`collidable`/`virtual_collidable`；每次修改经 `SceneEditor`（`include/fogrescue/core/scene_editor.hpp`）以 `load_scene_from_json` 严格往返校验，非法修改被拒绝并保留原值。`--scene-save=<path>` 指定输出路径（不隐式覆盖源文件），保存使用临时文件 + `replace_file_safely` 原子替换；状态导出 `scene_state.json`（实体列表、选中参数、`dirty/edit_count/validation_state/last_edit/saved/save_count/save_error`）。自动模式配合 `--scene-save` 会执行确定性示例编辑（选中 `obstacle_barrel_1` 并 `position.x += 0.05`）、校验并保存，供 `tools/poc/verify_scene_workspace.py` 验证。编辑为离线参数修改，修改在下次场景加载/运行时生效，不修改当前运行中的世界会话；暂不支持可视化地图/实体几何拖拽编辑。
 - **回放工作区增强**：离线回放支持倍速（`--replay-rate=<F>`，0.25–8，交互 `[` `]`）、按带录制像素的 observation 帧步进（`Frame<`/`Frame>` 按钮或 `,` `.`）、事件类型过滤与大小写不敏感搜索（`--replay-filter-kind=<kind>`、`--replay-search=<text>`，交互 `F`/按钮循环类型、`Match<`/`Match>` 在匹配事件间步进）。`replay_state.json` 导出 `playback_rate/event_kind_filter/event_search/matching_event_count/event_kinds/recorded_frame_events/frame_step_index`。仍为离线证据检查，不改变仿真世界。
+- **实体-实体重叠事件与实体避让行为（ADR-049）**：`CollisionConfig.detect_entity_pairs`（CLI `--entity-collisions=on|off`）启用同层可碰撞实体对沿触发重叠事件（2D 定向盒 SAT / 圆柱圆-盒、垂直跨度重叠、至少一方偏离静态放置）；物理对产生 `kPhysical`，虚拟对产生 `kVirtualTask`；Runtime 暴露 `entity_pair_collision_events()/count()` 与回调，Workbench 记录 `entity_pair_collision` 事件、遥测/状态计数并写入 Manifest `collisions.entity_pairs_enabled`，`fogrescue_resim` 重建并对比。`EntityBehaviorSpec.behavior = "avoid_entities"` 支持 `avoid_distance_m/avoid_entity_ids`（配合 `resume_delay_s`），示例 `config/behaviors/exp_crossing_avoidance.json`。均为未标定实验语义，无物理碰撞响应。
 - **随机过程与传感器故障/共享源扰动（ADR-048）**：`PeriodicTerm`（确定性正弦周期项，幅值/频率/相位）、`RandomWalkProcess`（`q*sqrt(dt)*xi`，零 q 恒等不消耗随机数）、`BurstFaultModel`（`enter_probability` + 故障持续 `fault_duration_ns` + 恢复冷却 `recovery_delay_ns` 的 Healthy/Fault/Recovering 状态机）；`SensorSuiteConfig.shared_disturbance`（8 通道 `SensorDisturbanceChannel` 顺序、对称半正定协方差、固定周期采样保持；零/非 PSD/非 8×8 配置拒绝）与 `imu/encoder/range` 的 `burst_fault`；`LocalizationConfig` 的随机游走 q、`periodic_error` 与 `burst_fault`。新字段已写入 Manifest v4 `run_config.sensors/localization` 并由 `fogrescue_resim` 重建；全部为未标定工程假设。
 
 ## 12. 验证脚本与已知限制
@@ -230,7 +231,7 @@ uv run python tools/lint_cpp.py
 
 - A11 真实车辆闭环与 A12 实车/光学/传感器标定 **BLOCKED**；`TestVehicleStub`、`ExperimentalKinematicVehicleModel` 与全部实验参数均未标定，运动学测试模型不可作为实车预测。
 - 双视角布局/协议、官方判罚位姿、场景几何与任务规则尚未确认；当前仅为可配置实验契约。
-- 动态行人支持脚本路径与两类实验行为（dwell_patrol / yield_to_vehicle），但不含完整行为机、意图规划/社交避让、信号灯规则或实体-实体物理碰撞；yield 距离为参考点平面距离。
+- 动态行人支持脚本路径与三类实验行为（dwell_patrol / yield_to_vehicle / avoid_entities），不含完整行为机、意图规划、信号灯规则或实体-实体物理碰撞响应；yield/avoid 距离为参考点平面距离；`avoid_entities` 仅针对显式 `avoid_entity_ids` 目标做离散步暂停，不包含相互避让协商或路径重规划；实体-实体重叠事件（`CollisionConfig::detect_entity_pairs`、CLI `--entity-collisions=on|off`）仅记录客观事件，无推挤/阻挡动力学响应或官方判罚。
 - C ABI v1/v2/v3 仍为实验性草案；无场外定位传输、长度化字符串、沙箱隔离或插件崩溃隔离，跨编译器/CRT ABI 需自行保证；多速率任务对重写 `accepts_task_kind()` 的进程内 C++ 算法与声明任务位的 ABI v3 插件开放，v1/v2 插件保持 observation-only。
 - 模型推理需要外部 ONNX Runtime / LiteRT 运行库；FGFS 帧存储是逐帧 FRSQ 帧内/帧间无损压缩（16×16 块 SKIP/整数运动补偿/残差，高熵或 padding stride 帧回退 raw）的有界侧车（支持 `frame_stride` 抽帧与预算淘汰），不是完整 H.264/H.265 视频编码（无亚像素/变换量化/CABAC/B 帧/去块）；链式 P 帧随机访问需自关键帧解码；录制写入仍同步逐帧 flush，异步写队列/分段文件与事务替换尚未实现。
 - 重仿真仅支持确定性同步运行与录制帧输入；不支持异步/中途参数变更/中途切换算法/丢事件/缺像素日志；输出日志默认不录制像素，若要再次重仿真需先开启帧侧车/内联录制。
